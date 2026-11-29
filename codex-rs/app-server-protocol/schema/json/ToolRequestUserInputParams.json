@@ -34,6 +34,10 @@
           "default": false,
           "type": "boolean"
         },
+        "multiSelect": {
+          "description": "When true, the user may pick any number of `options` and every picked label is returned in the answer; otherwise at most one is picked.",
+          "type": "boolean"
+        },
         "options": {
           "items": {
             "$ref": "#/definitions/ToolRequestUserInputOption"
