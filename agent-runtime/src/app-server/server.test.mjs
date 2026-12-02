@@ -820,3 +820,33 @@ test("a thread whose engine has no exec sessions lists none and stops none", asy
   assert.deepEqual(await h["thread/backgroundTerminals/terminate"]({ threadId: thread.id, processId: "1" }), { terminated: false });
   assert.deepEqual(await h["thread/backgroundTerminals/clean"]({ threadId: thread.id }), {});
 });
+
+test("a client reading a thread mid-turn gets the running turn so far, not only finished ones", async () => {
+  let release;
+  const h = createHandlers({
+    createEngineFor: ({ emit }) => ({
+      // The engine writes a turn to history only when it ends.
+      history: async () => [],
+      send: async () => {
+        emit("item/reasoning/textDelta", { delta: "**Looking** at it" });
+        emit("item/agentMessage/delta", { delta: "Running the " });
+        emit("item/agentMessage/delta", { delta: "tests." });
+        await new Promise((resolve) => (release = resolve));
+        return { text: "" };
+      },
+    }),
+    codexHome: "/h",
+  });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const { thread } = await h["thread/start"]({ cwd: "/repo" }, ctx);
+  await h["turn/start"]({ threadId: thread.id, input: [{ type: "text", text: "fix the dates" }] }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const read = await h["thread/read"]({ threadId: thread.id, includeTurns: true }, null);
+  const turn = read.thread.turns.at(-1);
+  assert.equal(turn.status, "inProgress");
+  const types = turn.items.map((item) => item.type);
+  assert.ok(types.includes("userMessage"), `the user's message is there: ${types}`);
+  assert.equal(turn.items.find((item) => item.type === "agentMessage")?.text, "Running the tests.");
+  assert.match(turn.items.find((item) => item.type === "reasoning")?.summary.join("") ?? "", /Looking/);
+  release();
+});
