@@ -839,3 +839,17 @@ test("a resumed thread reports the approval and effort it runs with, not the res
   const again = await h["thread/resume"]({ threadId: id, excludeTurns: true, approvalPolicy: "untrusted" }, ctx);
   assert.equal(again.approvalPolicy, "untrusted");
 });
+
+test("thread/start takes config.toml's effort from the config override, and reports it", async () => {
+  const configured = [];
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async (c) => configured.push(c) }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", config: { model_reasoning_effort: "xhigh" } }, ctx);
+  assert.equal(started.reasoningEffort, "xhigh");
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.reasoningEffort, "xhigh", "a resume that names none keeps the thread's");
+  const raised = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true, config: { model_reasoning_effort: "max" } }, ctx);
+  assert.equal(raised.reasoningEffort, "max");
+  const title = await h["thread/start"]({ cwd: "/repo", ephemeral: true, sandbox: "read-only", config: { model_reasoning_effort: "xhigh" } }, ctx);
+  assert.equal(title.reasoningEffort, null, "a one-shot title thread does not think");
+});
