@@ -107,6 +107,19 @@ const REVIEWERS = { auto_review: "auto", guardian_subagent: "auto", user: "user"
 /** The execution environment every uac thread reports (see threadShape). */
 export const UAC_ENVIRONMENT_ID = "uac";
 
+/**
+ * The protocol's approvalPolicy for a thread: "never" when it never asks;
+ * when it asks, the client's own asking policy (untrusted, on-request, ...)
+ * if it named one that asks, else "on-request".
+ */
+export function approvalShape(thread, params) {
+  const asked = typeof params?.approvalPolicy === "string" ? params.approvalPolicy : null;
+  const approval = thread?.permissions?.approval ?? null;
+  if (approval === "never") return "never";
+  if (approval === "ask") return asked && asked !== "never" ? asked : "on-request";
+  return asked || "on-request";
+}
+
 /** The protocol's approvalsReviewer for a thread's permissions. */
 const reviewerShape = (permissions) => (permissions?.reviewer === "auto" ? "auto_review" : "user");
 
@@ -367,14 +380,18 @@ export function createHandlers({
     cwd: t.cwd,
     runtimeWorkspaceRoots: [t.cwd],
     instructionSources: [],
-    approvalPolicy: params?.approvalPolicy || "on-request",
+    // What the thread runs under, not what this client asked for: a session
+    // set to "never" with /permissions and resumed from another window used
+    // to read "on-request" there while it went on never asking.
+    approvalPolicy: approvalShape(t, params),
     approvalsReviewer: t.permissions ? reviewerShape(t.permissions) : params?.approvalsReviewer || "user",
     // What the thread runs under: its own -s when it has one.
     sandbox: sandboxShape(t),
     activePermissionProfile: permissionProfileShape(t),
-    // rabi decides how much the model thinks; no effort is chosen here, and
-    // "none" would read as thinking turned off.
-    reasoningEffort: null,
+    // The effort the thread's turns run at (its last /model or turn/start
+    // choice). Null when none was chosen: rabi's default, and "none" would
+    // read as thinking turned off.
+    reasoningEffort: t.effort ?? null,
     multiAgentMode: "explicitRequestOnly",
   });
 
@@ -977,6 +994,12 @@ export function createHandlers({
    * history itself (paginated threads), so none is read here;
    * `initialTurnsPage` asks for its first page in the same answer.
    */
+  /** A resumed session takes the -s / -a the launch resuming it named; the rest stays the thread's own. */
+  const resumeWith = (thread, params) => {
+    const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
+    if (Object.keys(wanted).length) thread.permissions = { ...thread.permissions, ...wanted };
+  };
+
   const resumeResponse = async (thread, params, allTurns) => {
     const response = sessionResponse(thread, params, params?.excludeTurns ? [] : await allTurns());
     if (params?.initialTurnsPage) response.initialTurnsPage = await turnsPage(thread.id, { ...params.initialTurnsPage, cursor: null });
@@ -1331,9 +1354,7 @@ export function createHandlers({
       const child = subagentThread(params?.threadId);
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
-      // A resumed session takes the options of the launch resuming it.
-      const wanted = requestedPermissions(params);
-      if (wanted.sandbox || wanted.approval || wanted.reviewer) thread.permissions = { ...thread.permissions, ...Object.fromEntries(Object.entries(wanted).filter(([, v]) => v)) };
+      resumeWith(thread, params);
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     },
@@ -1509,6 +1530,7 @@ export function createHandlers({
       if (child) return sessionResponse(child, params, await subagents.turns(subagents.get(child.id)));
       const thread = threads.get(params?.threadId);
       if (!thread) throw new RpcError(RPC.METHOD_NOT_FOUND, "thread/resume is not supported by this engine");
+      resumeWith(thread, params);
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     };
