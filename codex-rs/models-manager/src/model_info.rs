@@ -161,13 +161,13 @@ pub fn model_info_for_gateway_model(
     info
 }
 
-/// Levels a DeepSeek V4 model on the UnieAI gateway accepts, shallow first.
+/// Levels the UnieAI gateway accepts on `reasoning_effort`, shallow first.
 ///
-/// Verified against the gateway: it answers 400 with "DeepSeek V4.1 reasoning
-/// effort must be none, low, high, xhigh, max or an integer budget from 1 to
-/// 100 (minimal and medium aliases are accepted)" for anything else, and the
-/// same prompt reasons visibly longer on `high` than on `low`.
-const GATEWAY_DEEPSEEK_V4_LEVELS: [(&str, &str); 7] = [
+/// Verified against the gateway: it answers 400 for anything outside none,
+/// minimal, low, medium, high, xhigh, max (or an integer budget), and accepts
+/// all of them for DeepSeek V4, Qwen3.6 and the Claude-named routes (probed
+/// 2026-12-02); `none` turns thinking off on each.
+const GATEWAY_REASONING_LEVELS: [(&str, &str); 7] = [
     ("none", "Answer without deliberating first"),
     ("minimal", "Think briefly"),
     ("low", "Light reasoning"),
@@ -180,11 +180,12 @@ const GATEWAY_DEEPSEEK_V4_LEVELS: [(&str, &str); 7] = [
 /// The reasoning dial a gateway model offers, and where it starts.
 ///
 /// The gateway's own model metadata wins when it names levels. Until a
-/// deployment publishes them, DeepSeek V4 reasoning models get the ladder the
-/// gateway validates on `reasoning_effort`; every other model offers nothing,
-/// so the picker and the shortcuts stay hidden instead of sending a parameter
-/// the model would ignore. `agent-runtime/src/unieai-rabi/config.mjs` declares
-/// the same ladder to the Rabi Harness; keep the two in step.
+/// deployment publishes them, every gateway model gets the ladder the gateway
+/// validates. Offering it only to `deepseek-v4*` ids made the dial come and go
+/// as the user switched models, though the gateway honours it for the others
+/// too. Self-hosted servers are not the gateway: see
+/// [`self_hosted_reasoning_ladder`]. `agent-runtime/src/unieai-rabi/config.mjs`
+/// declares the same ladder to the Rabi Harness; keep the two in step.
 pub fn gateway_reasoning_ladder(
     slug: &str,
     declared: Option<&[String]>,
@@ -196,11 +197,10 @@ pub fn gateway_reasoning_ladder(
         .filter(|level| !level.is_empty())
         .collect();
     let levels: Vec<(&str, String)> = if declared.is_empty() {
-        let slug = slug.to_ascii_lowercase();
-        if !slug.starts_with("deepseek-v4") {
+        if slug.trim().is_empty() {
             return (None, Vec::new());
         }
-        GATEWAY_DEEPSEEK_V4_LEVELS
+        GATEWAY_REASONING_LEVELS
             .iter()
             .map(|(level, description)| (*level, (*description).to_string()))
             .collect()
@@ -227,6 +227,21 @@ pub fn gateway_reasoning_ladder(
         .or_else(|| presets.get(presets.len() / 2))
         .map(|preset| preset.effort.clone());
     (default, presets)
+}
+
+/// The reasoning dial for a model on a self-hosted server (vLLM, Ollama, a
+/// third-party OpenAI-compatible API). Such a server may reject
+/// `reasoning_effort` outright (OpenAI answers 400 for a non-reasoning model),
+/// so only DeepSeek V4, whose servers are known to take it, gets the ladder.
+pub fn self_hosted_reasoning_ladder(
+    slug: &str,
+) -> (Option<ReasoningEffort>, Vec<ReasoningEffortPreset>) {
+    let model = slug.rsplit('/').next().unwrap_or(slug).to_ascii_lowercase();
+    if model.starts_with("deepseek-v4") {
+        gateway_reasoning_ladder(slug, None)
+    } else {
+        (None, Vec::new())
+    }
 }
 
 fn base_model_info(slug: &str) -> ModelInfo {
