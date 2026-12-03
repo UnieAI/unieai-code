@@ -4233,7 +4233,10 @@ mod tests {
         assert!(overlay.done, "expected overlay to be done");
         let (_, _, response) = expect_user_input_answer(rx.try_recv().unwrap());
         assert_eq!(
-            response.answers.get("q1").map(|answer| answer.answers.clone()),
+            response
+                .answers
+                .get("q1")
+                .map(|answer| answer.answers.clone()),
             Some(vec!["Unit tests".to_string(), "E2E".to_string()])
         );
     }
