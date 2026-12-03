@@ -33,6 +33,48 @@ it says how far. Upstream's own changes are listed on the
 "uac" is the UnieAI agent engine (unieai-agent-core, on rabi-harness),
 the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
+## 0.0.48 — 2026-12-03
+
+- Merged upstream Codex through
+  [`c32c14c4a7`](https://github.com/openai/codex/commit/c32c14c4a7) (2026-12-03).
+
+### Fixed
+
+- **同一台機器每個視窗的思考強度不再各自不同。** config.toml 的
+  `model_reasoning_effort` 以前在 uac 新開的工作階段裡被忽略，回合用的是 Rabi
+  的預設強度；只有用 `/model` 調過的視窗才照設定跑。現在新工作階段一律用
+  config.toml 的強度，續接時指定別的強度也會生效。
+- **續接的工作階段顯示它真正的權限與強度。** 以前開啟或續接時回報的是「這個
+  視窗」的設定：用 `/permissions` 設成永不詢問的工作階段，在另一個視窗會顯示
+  on-request（實際上仍然不問）。不使用 thread store 的續接也會套用 `-s` / `-a`。
+- **每個 UnieAI gateway 模型都能調思考強度**，不再只限 deepseek-v4 開頭的
+  模型（Qwen3.6、Claude 名稱的路由也支援 none 到 max）。自架伺服器維持原規則。
+- **Rabi 問問題時可以複選。** `ask_user_question` 的 `multiSelect` 以前在轉給
+  TUI 時被丟掉；現在多選題以 `[ ]`/`[x]` 顯示，空白鍵或數字鍵切換，Enter
+  送出全部勾選項，Tab 寫備註。單選題不變。
+
+### uac engine
+
+- **回合進行中開啟工作階段，看得到這一回合到目前為止的內容。** 以前在回合
+  中途開啟（Remote Control 的瀏覽器或第二個 TUI）只看到「工作中」，連使用者
+  的訊息都沒有，直到回合結束。
+- **Remote Control 的瀏覽器可以讀 TUI 旁邊顯示的資訊**：較早的歷史、執行中
+  指令的輸出、背景終端機、上下文用量與目標。都是唯讀，寫入（例如終止背景
+  終端機）仍被拒絕。
+- **模型連續兩步工具呼叫都沒說話時，會被提醒說明在做什麼**（每回合最多 8
+  次，只在 CLI）。開啟思考的 DeepSeek-V4.1-Flash 常在前幾步之後就只在思考裡
+  說話，畫面上看起來像沒有動靜。
+- **同一個編輯來回改就會被擋下。** 一個回合裡同樣的檔案編輯第三次不會再做；被
+  擋第五次時，回合會收尾並請模型整理目前狀況，不再原地打轉。apply_patch 也接受
+  unified diff 的 hunk 標頭（`@@ -a,b +c,d @@`）。
+- **Rabi 的 DeepSeek 元件一律關閉。** 以前環境或專案 `.env` 有
+  `DEEPSEEK_API_KEY` 時，引擎一啟動就會帶那把 key 連 api.deepseek.com，遙測也會
+  送到 DeepSeek 的收集器。現在不論哪個模式都關掉，升級引擎時若出現新的同類元件，
+  測試會擋下。
+- **npm 安裝與離線包鎖定每個相依套件的版本。** 以前只鎖 `@unieai/*`，其餘約
+  250 個套件會隨時間漂移；現在照 lockfile 的精確版本安裝，離線包偏離 lockfile
+  就會建置失敗。
+
 ## 0.0.47 — 2026-11-26
 
 - Merged upstream Codex through
