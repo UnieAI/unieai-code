@@ -5879,6 +5879,7 @@ fn tool_request_user_input_params_default_legacy_missing_is_blocking_to_true() {
                 question: "Continue?".to_string(),
                 is_other: false,
                 is_secret: false,
+                multi_select: false,
                 options: Some(vec![ToolRequestUserInputOption {
                     label: "Yes".to_string(),
                     description: "Continue.".to_string(),

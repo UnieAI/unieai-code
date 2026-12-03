@@ -572,6 +572,7 @@ async fn request_user_input_notification_overrides_pending_agent_turn_complete_n
             question: "Which reasoning scope should I use?".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![ToolRequestUserInputOption {
                 label: "Plan only".to_string(),
                 description: "Update only Plan mode.".to_string(),
@@ -605,6 +606,7 @@ async fn delayed_user_input_notifies_and_is_discarded_on_disconnect() {
             question: "Which reasoning scope should I use?".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![ToolRequestUserInputOption {
                 label: "Plan only".to_string(),
                 description: "Update only Plan mode.".to_string(),

@@ -1991,6 +1991,10 @@ pub struct ToolRequestUserInputQuestion {
     pub is_other: bool,
     #[serde(default)]
     pub is_secret: bool,
+    /// When true, the user may pick any number of `options` and every picked
+    /// label is returned in the answer; otherwise at most one is picked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
     pub options: Option<Vec<ToolRequestUserInputOption>>,
 }
 

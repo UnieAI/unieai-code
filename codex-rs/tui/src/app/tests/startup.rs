@@ -1143,6 +1143,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         question: "Choose an option.".to_string(),
         is_other: false,
         is_secret: false,
+        multi_select: false,
         options: Some(vec![ToolRequestUserInputOption {
             label: "First".to_string(),
             description: "First option".to_string(),
