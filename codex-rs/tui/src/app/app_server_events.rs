@@ -780,6 +780,7 @@ impl App {
                     request_id,
                     params,
                     buffered_request.reply.clone(),
+                    backend_id,
                 )
             {
                 return;
