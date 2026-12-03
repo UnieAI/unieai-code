@@ -1462,6 +1462,7 @@ async fn agents_overview_details_show_available_attention() -> Result<()> {
                     question: "Which dependency version should I use?".into(),
                     is_other: false,
                     is_secret: false,
+                    multi_select: false,
                     options: None,
                 }],
                 is_blocking: true,
