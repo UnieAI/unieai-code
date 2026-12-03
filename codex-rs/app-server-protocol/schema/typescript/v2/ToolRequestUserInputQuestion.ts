@@ -6,4 +6,9 @@ import type { ToolRequestUserInputOption } from "./ToolRequestUserInputOption";
 /**
  * EXPERIMENTAL. Represents one request_user_input question and its required options.
  */
-export type ToolRequestUserInputQuestion = { id: string, header: string, question: string, isOther: boolean, isSecret: boolean, options: Array<ToolRequestUserInputOption> | null, };
+export type ToolRequestUserInputQuestion = { id: string, header: string, question: string, isOther: boolean, isSecret: boolean,
+/**
+ * When true, the user may pick any number of `options` and every picked
+ * label is returned in the answer; otherwise at most one is picked.
+ */
+multiSelect?: boolean, options: Array<ToolRequestUserInputOption> | null, };
