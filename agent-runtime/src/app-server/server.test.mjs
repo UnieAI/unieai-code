@@ -820,3 +820,36 @@ test("a thread whose engine has no exec sessions lists none and stops none", asy
   assert.deepEqual(await h["thread/backgroundTerminals/terminate"]({ threadId: thread.id, processId: "1" }), { terminated: false });
   assert.deepEqual(await h["thread/backgroundTerminals/clean"]({ threadId: thread.id }), {});
 });
+
+test("a resumed thread reports the approval and effort it runs with, not the resuming window's", async () => {
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async () => {} }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", approvalPolicy: "on-request", sandbox: "workspace-write" }, ctx);
+  assert.equal(started.approvalPolicy, "on-request");
+  assert.equal(started.reasoningEffort, null, "no effort chosen yet: rabi's default");
+  const id = started.thread.id;
+  // Window A: /permissions → full access, never ask; /model → max effort.
+  await h["thread/settings/update"]({ threadId: id, approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, effort: "max" }, ctx);
+  // Window B resumes it with its own config's defaults.
+  const resumed = await h["thread/resume"]({ threadId: id, excludeTurns: true }, ctx);
+  assert.equal(resumed.approvalPolicy, "never", "it never asks, so it must not read on-request");
+  assert.equal(resumed.reasoningEffort, "max");
+  assert.equal(resumed.sandbox.type, "dangerFullAccess");
+  // A resume that asks for asking again gets it, and says so.
+  const again = await h["thread/resume"]({ threadId: id, excludeTurns: true, approvalPolicy: "untrusted" }, ctx);
+  assert.equal(again.approvalPolicy, "untrusted");
+});
+
+test("thread/start takes config.toml's effort from the config override, and reports it", async () => {
+  const configured = [];
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async (c) => configured.push(c) }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", config: { model_reasoning_effort: "xhigh" } }, ctx);
+  assert.equal(started.reasoningEffort, "xhigh");
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.reasoningEffort, "xhigh", "a resume that names none keeps the thread's");
+  const raised = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true, config: { model_reasoning_effort: "max" } }, ctx);
+  assert.equal(raised.reasoningEffort, "max");
+  const title = await h["thread/start"]({ cwd: "/repo", ephemeral: true, sandbox: "read-only", config: { model_reasoning_effort: "xhigh" } }, ctx);
+  assert.equal(title.reasoningEffort, null, "a one-shot title thread does not think");
+});
