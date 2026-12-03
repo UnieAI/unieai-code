@@ -10,6 +10,8 @@ jobs:
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
       CI: 'true'
       RUST_MIN_STACK: '8388608'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - name: Make room
@@ -24,23 +26,6 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: system libraries
         run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcap-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev bubblewrap
-      - name: cargo check (workspace, all targets)
-        working-directory: codex-rs
-        shell: bash
-        run: |
-          cargo check --workspace --all-targets --keep-going --message-format short > ../check.log 2>&1; echo "check exit $?" | tee -a ../check.log
-          grep -E '^(error|warning: unused)' ../check.log | sort | uniq -c | sort -rn | head -50
-          grep -cE '^[^ ]+:[0-9]+:[0-9]+: error' ../check.log || true
-          grep -E ': error' ../check.log | head -120
-      - name: regenerate app-server schema
-        if: always()
-        working-directory: codex-rs
-        shell: bash
-        run: |
-          python3 app-server-protocol/scripts/write_schema_fixtures.py > ../schema.log 2>&1; echo "schema exit $?" | tee -a ../schema.log
-          python3 app-server-protocol/scripts/write_schema_fixtures.py --experimental >> ../schema.log 2>&1; echo "schema-exp exit $?" | tee -a ../schema.log
-          tail -30 ../schema.log
-          cd .. && git add -A codex-rs/app-server-protocol/schema sdk && git diff --cached --binary > schema.patch; git diff --cached --stat | tail -5
       - name: tests
         if: always()
         working-directory: codex-rs
@@ -59,9 +44,6 @@ jobs:
         with:
           name: upstream-ci
           path: |
-            check.log
-            schema.log
-            schema.patch
             test-*.log
             tui.log
             tui-results.txt
