@@ -107,6 +107,12 @@ const REVIEWERS = { auto_review: "auto", guardian_subagent: "auto", user: "user"
 /** The execution environment every uac thread reports (see threadShape). */
 export const UAC_ENVIRONMENT_ID = "uac";
 
+/** The reasoning effort a thread/start or /resume asks for: its own field, or the config override. */
+export function requestedEffort(params) {
+  const effort = params?.effort ?? params?.config?.model_reasoning_effort;
+  return typeof effort === "string" && effort ? effort : null;
+}
+
 /**
  * The protocol's approvalPolicy for a thread: "never" when it never asks;
  * when it asks, the client's own asking policy (untrusted, on-request, ...)
@@ -998,6 +1004,13 @@ export function createHandlers({
   const resumeWith = (thread, params) => {
     const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
     if (Object.keys(wanted).length) thread.permissions = { ...thread.permissions, ...wanted };
+    // The TUI sends an effort only when the launch chose one over the thread's.
+    const effort = requestedEffort(params);
+    if (effort && effort !== thread.effort) {
+      thread.effort = effort;
+      persist(thread);
+      void thread.engine?.configure?.({ effort });
+    }
   };
 
   const resumeResponse = async (thread, params, allTurns) => {
@@ -1075,6 +1088,12 @@ export function createHandlers({
       thread.permissionProfile = typeof params?.permissions === "string" ? params.permissions : null;
       // The client's -s / -a, applied to the engine session (see requestedPermissions).
       thread.permissions = thread.oneShot ? null : requestedPermissions(params);
+      // The client's effort (config.toml's model_reasoning_effort, sent as a
+      // config override). Ignoring it answered `reasoningEffort: null`, the TUI
+      // took that as the session's effort, and every turn ran at rabi's
+      // default whatever config.toml said.
+      const effort = requestedEffort(params);
+      if (effort && !thread.oneShot) thread.effort = effort;
       // Tools the client hosts (TUI task tools, cross-session messaging); the
       // engine offers them to the model and calls back with item/tool/call.
       thread.clientTools = Array.isArray(params?.dynamicTools) ? params.dynamicTools : null;
