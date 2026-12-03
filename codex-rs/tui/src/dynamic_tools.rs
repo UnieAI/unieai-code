@@ -1219,6 +1219,7 @@ async fn register_background_thread(
         thread.turns.clear();
         let (registered, registration) = tokio::sync::oneshot::channel();
         app_event_tx.send(AppEvent::DynamicToolThreadStarted {
+            backend_id: app_event_tx.backend_id,
             thread,
             task_tools_available,
             registered,

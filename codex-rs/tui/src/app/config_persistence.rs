@@ -5,7 +5,9 @@
 //! loop.
 
 use super::*;
+#[cfg(test)]
 use codex_config::ConfigLayerSource;
+use futures::TryFutureExt;
 
 async fn build_config_on_runtime_worker(
     builder: ConfigBuilder,
@@ -31,24 +33,26 @@ async fn build_config_on_runtime_worker(
 pub(super) fn resume_model_settings_for_overrides(
     config: &Config,
     harness_overrides: &ConfigOverrides,
+    launch: Option<&crate::app_server_session::StartupLaunchChoices>,
 ) -> crate::app_server_session::ResumeModelSettings {
-    let has_layer_override = config.config_layer_stack.layers_high_to_low().any(|layer| {
-        matches!(
-            &layer.name,
-            ConfigLayerSource::SessionFlags
-                | ConfigLayerSource::User {
-                    profile: Some(_),
-                    ..
-                }
-        ) && ["model", "model_provider", "model_reasoning_effort"]
-            .iter()
-            .any(|key| layer.config.get(*key).is_some())
-    });
-    if harness_overrides.model.is_some()
+    if let Some(launch) = launch.filter(|choices| choices.accepted_model_migration) {
+        return crate::app_server_session::ResumeModelSettings::Launch {
+            model: launch.model.clone(),
+            effort: launch.effort.clone(),
+        };
+    }
+    let selected = |key| crate::app_server_session::launch_value(&config.config_layer_stack, key);
+    let model = harness_overrides
+        .model
+        .clone()
+        .or_else(|| selected("model")?.as_str().map(str::to_owned));
+    let effort = selected("model_reasoning_effort").map(|value| serde_json::json!(value));
+    if model.is_some()
+        || effort.is_some()
         || harness_overrides.model_provider.is_some()
-        || has_layer_override
+        || selected("model_provider").is_some()
     {
-        crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig
+        crate::app_server_session::ResumeModelSettings::Launch { model, effort }
     } else {
         crate::app_server_session::ResumeModelSettings::RestoreFromThread
     }
@@ -127,11 +131,21 @@ impl App {
             .harness_overrides(overrides)
             .loader_overrides(self.loader_overrides.clone())
             .cloud_config_bundle(self.cloud_config_bundle.clone());
+        // Reloading client preferences must not replace the remote server's provider definitions.
+        let remote_providers = target
+            .uses_remote_workspace()
+            .then(|| base.model_providers.clone());
         build_config_on_runtime_worker(
             builder,
             base.application_network_policy.clone(),
             format!("Failed to rebuild config for cwd {cwd_display}"),
         )
+        .map_ok(move |mut config| {
+            if let Some(providers) = remote_providers {
+                config.model_providers = providers;
+            }
+            config
+        })
     }
 
     #[cfg(test)]
@@ -254,7 +268,8 @@ impl App {
         }
         self.chat_widget.set_permission_network(network);
         if let Some(thread_id) = self.chat_widget.thread_id() {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, profile_id.clone());
         }
@@ -306,7 +321,8 @@ impl App {
         };
         let config = self.chat_widget.config_ref();
         let already_selected = !self
-            .agents_overview
+            .threads
+            .overview
             .requested_permission_profiles
             .contains_key(&thread_id)
             && config
@@ -320,7 +336,8 @@ impl App {
                 .approvals_reviewer
                 .is_none_or(|reviewer| config.approvals_reviewer == reviewer);
         if already_selected && selection.profile_id.starts_with(':') {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, selection.profile_id);
             self.chat_widget.submit_initial_user_message_if_pending();
@@ -338,7 +355,8 @@ impl App {
                 // Omission preserves the active value on update, but uses defaults on start.
                 // Retain effective intent across consecutive requests before confirmation.
                 let previous = self
-                    .agents_overview
+                    .threads
+                    .overview
                     .requested_permission_profiles
                     .get(&thread_id);
                 selection.approval_policy = selection
@@ -349,13 +367,15 @@ impl App {
                     .approvals_reviewer
                     .or_else(|| previous.and_then(|profile| profile.approvals_reviewer))
                     .or(Some(config.approvals_reviewer));
-                self.agents_overview
+                self.threads
+                    .overview
                     .selected_permission_profiles
                     .insert(thread_id, selection.profile_id.clone());
                 // Custom profiles still go to the server so edited definitions are reloaded.
                 // An unchanged selection may not emit a settings notification.
                 if !already_selected {
-                    self.agents_overview
+                    self.threads
+                        .overview
                         .requested_permission_profiles
                         .insert(thread_id, selection.clone());
                 }
@@ -384,11 +404,11 @@ impl App {
     }
 
     pub(super) fn reject_pending_permission_change(&mut self) -> bool {
-        if self
-            .chat_widget
-            .thread_id()
-            .is_some_and(|thread_id| self.pending_server_profiles.contains_key(&thread_id))
-        {
+        if self.chat_widget.thread_id().is_some_and(|thread_id| {
+            self.threads
+                .pending_server_profiles
+                .contains_key(&thread_id)
+        }) {
             self.chat_widget.add_error_message(
                 "Wait for permissions to update before changing permissions.".into(),
             );
@@ -399,6 +419,7 @@ impl App {
 
     pub(super) fn reject_pending_permission_root_switch(&mut self) -> bool {
         if !self
+            .threads
             .pending_server_profiles
             .keys()
             .any(|thread_id| !self.thread_unavailable(*thread_id))
@@ -418,7 +439,8 @@ impl App {
             return None;
         }
         if let Some(selection) = self
-            .agents_overview
+            .threads
+            .overview
             .requested_permission_profiles
             .get(&thread_id)
         {
@@ -433,7 +455,8 @@ impl App {
         let active = config.permissions.active_permission_profile()?;
         if active.id.starts_with(':')
             || (self
-                .agents_overview
+                .threads
+                .overview
                 .selected_permission_profiles
                 .get(&thread_id)
                 != Some(&active.id)
@@ -484,7 +507,8 @@ impl App {
                 .permissions
                 .active_permission_profile()
         {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, active.id);
         }
@@ -496,10 +520,20 @@ impl App {
             .rebuild_config_for_cwd(self.chat_widget.config_ref().cwd.to_path_buf())
             .await?;
         self.apply_runtime_policy_overrides(&mut config, RuntimePolicyOverrideScope::All)?;
-        self.local_settings = self.local_settings.reloaded(&config);
+        self.local_settings = self.local_settings.reloaded(&config.config_layer_stack)?;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         // Copy preferences read directly by the live widget. Other preferences have runtime
         // caches and are adopted when the widget is replaced.
+        let terminal_width = self.transcript_reflow.last_observed_width();
+        let previous_width = terminal_width.map(|width| self.chat_widget.history_wrap_width(width));
+        self.chat_widget.local_settings.tui.max_conversation_width =
+            self.local_settings.tui.max_conversation_width;
+        // A config reload can change the wrap width without a terminal resize.
+        if previous_width != terminal_width.map(|width| self.chat_widget.history_wrap_width(width))
+        {
+            self.transcript_reflow.schedule_immediate();
+            self.chat_widget.request_redraw();
+        }
         self.chat_widget
             .local_settings
             .tui
@@ -551,7 +585,6 @@ impl App {
 
     pub(super) async fn rebuild_config_for_resume_or_fallback(
         &self,
-        current_cwd: &Path,
         resume_cwd: PathBuf,
         fallback: (&Config, &crate::local_settings::LocalSettings),
         target: &AppServerTarget,
@@ -561,11 +594,11 @@ impl App {
             .await
         {
             Ok(config) => {
-                let local_settings = fallback.1.reloaded(&config);
+                let local_settings = fallback.1.reloaded(&config.config_layer_stack)?;
                 Ok((config, local_settings))
             }
             Err(err) => {
-                if crate::session_resume::cwds_differ(current_cwd, &resume_cwd) {
+                if crate::session_resume::cwds_differ(fallback.0.cwd.as_path(), &resume_cwd) {
                     Err(err)
                 } else {
                     let resume_cwd_display = resume_cwd.display().to_string();
@@ -1176,8 +1209,11 @@ impl App {
             })
     }
 
-    pub(super) fn resume_model_settings(&self) -> crate::app_server_session::ResumeModelSettings {
-        resume_model_settings_for_overrides(&self.config, &self.harness_overrides)
+    pub(super) fn resume_model_settings(
+        &self,
+        config: &Config,
+    ) -> crate::app_server_session::ResumeModelSettings {
+        resume_model_settings_for_overrides(config, &self.harness_overrides, /*launch*/ None)
     }
 
     pub(super) fn reject_remote_resume_permission_override(
@@ -1684,7 +1720,7 @@ mod tests {
         let mut app = make_test_app().await;
 
         assert_eq!(
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
             crate::app_server_session::ResumeModelSettings::RestoreFromThread
         );
         let profile_path = test_path_buf("/tmp/work.config.toml").abs();
@@ -1694,15 +1730,24 @@ mod tests {
         for (key, expected) in [
             (
                 "model",
-                crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+                crate::app_server_session::ResumeModelSettings::Launch {
+                    model: Some("value".into()),
+                    effort: None,
+                },
             ),
             (
                 "model_provider",
-                crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+                crate::app_server_session::ResumeModelSettings::Launch {
+                    model: None,
+                    effort: None,
+                },
             ),
             (
                 "model_reasoning_effort",
-                crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+                crate::app_server_session::ResumeModelSettings::Launch {
+                    model: None,
+                    effort: Some("value".into()),
+                },
             ),
             (
                 "sandbox_mode",
@@ -1722,12 +1767,12 @@ mod tests {
                 Default::default(),
             )
             .expect("session flags layer stack");
-            assert_eq!(app.resume_model_settings(), expected);
+            assert_eq!(app.resume_model_settings(&app.config), expected);
 
             app.config.config_layer_stack = ConfigLayerStack::default()
                 .with_user_config_profile(&profile_path, Some(&profile), config)
                 .expect("user config profile layer stack");
-            assert_eq!(app.resume_model_settings(), expected);
+            assert_eq!(app.resume_model_settings(&app.config), expected);
         }
 
         app.config.config_layer_stack = ConfigLayerStack::default()
@@ -1740,14 +1785,54 @@ mod tests {
             )
             .expect("user config layer stack");
         assert_eq!(
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
             crate::app_server_session::ResumeModelSettings::RestoreFromThread
         );
 
+        let cli = vec![("model_reasoning_effort".to_string(), TomlValue::from("low"))];
+        app.config.config_layer_stack = ConfigLayerStack::new(
+            vec![
+                ConfigLayerEntry::new(
+                    ConfigLayerSource::SessionFlags,
+                    codex_config::build_cli_overrides_layer(&cli),
+                ),
+                ConfigLayerEntry::new(
+                    ConfigLayerSource::LegacyManagedConfigTomlFromMdm,
+                    toml::from_str("model_reasoning_effort = 'high'").unwrap(),
+                ),
+            ],
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let launch = crate::app_server_session::StartupLaunchChoices::from_launch(
+            &cli,
+            &app.harness_overrides,
+            &app.loader_overrides,
+            &app.config.config_layer_stack,
+        );
+        assert_eq!(launch.effort, None);
+        for settings in [
+            super::resume_model_settings_for_overrides(
+                &app.config,
+                &app.harness_overrides,
+                Some(&launch),
+            ),
+            app.resume_model_settings(&app.config),
+        ] {
+            assert_eq!(
+                settings,
+                crate::app_server_session::ResumeModelSettings::RestoreFromThread
+            );
+        }
+
         app.harness_overrides.model_provider = Some("custom-provider".to_string());
         assert_eq!(
-            app.resume_model_settings(),
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig
+            app.resume_model_settings(&app.config),
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: None,
+                effort: None
+            }
         );
     }
 
@@ -1881,7 +1966,7 @@ enabled = false
             .await;
 
         app.refresh_in_memory_config_from_disk().await?;
-        let (new_config, _) = app.load_new_session_config(&app_server).await?;
+        let (new_config, _, _) = app.load_new_session_config(&app_server).await?;
         let permission_config = app
             .rebuild_config_for_permission_profile(":workspace")
             .await?;
@@ -1949,6 +2034,7 @@ enabled = false
             .handle_thread_session(crate::session_state::ThreadSessionState {
                 read_only_history: false,
                 thread_settings_confirmed: true,
+                confirmed_permissions: None,
                 primary_environment_cwd: None,
                 daybreak_enabled: false,
                 windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -2105,7 +2191,7 @@ theme = "dracula"
         app.local_settings.tui.rendering.math = false;
         std::fs::write(config_path, "[broken")?;
 
-        let (_, settings) = app.load_new_session_config(&server).await?;
+        let (_, settings, _) = app.load_new_session_config(&server).await?;
         assert_eq!(settings, app.local_settings);
         server.shutdown().await?;
         Ok(())
@@ -2120,12 +2206,10 @@ theme = "dracula"
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
         let current_config = app.config.clone();
-        let current_cwd = current_config.cwd.clone();
 
         let resume_config = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
-                current_cwd.to_path_buf(),
+                current_config.cwd.to_path_buf(),
                 (&app.config, &app.local_settings),
                 &app.app_server_target,
             )
@@ -2141,13 +2225,11 @@ theme = "dracula"
         let codex_home = tempdir()?;
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
-        let current_cwd = app.config.cwd.clone();
         let next_cwd_tmp = tempdir()?;
         let next_cwd = next_cwd_tmp.path().to_path_buf();
 
         let result = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
                 next_cwd,
                 (&app.config, &app.local_settings),
                 &app.app_server_target,

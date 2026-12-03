@@ -582,6 +582,7 @@ async fn exec_command_uses_installed_environment_shell_policy_with_explicit_over
                 windows_sandbox_type: harness.test().config.permissions.windows_sandbox_type,
                 use_legacy_landlock: harness.test().config.features.use_legacy_landlock(),
                 exec_policy: None,
+                plugins: Default::default(),
                 mcp_policy: None,
                 network_policy: None,
                 selected_capability_roots: Vec::new(),
@@ -3133,6 +3134,12 @@ async fn unified_exec_interrupt_preserves_long_running_session() -> Result<()> {
         _ => None,
     })
     .await;
+    tokio::time::timeout(core_test_support::startup::STARTUP_TIMEOUT, async {
+        while codex.list_background_terminals().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
 
     let pid = wait_for_pid_file(&pid_path).await?;
     assert!(

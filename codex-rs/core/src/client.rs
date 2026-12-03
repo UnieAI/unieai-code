@@ -161,6 +161,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_NAME;
 use codex_model_provider_info::WireApi;
 use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
 use codex_response_debug_context::extract_response_debug_context;
@@ -344,6 +345,9 @@ impl RequestRouteTelemetry {
     }
 }
 
+/// Installed on the reviewer using the reviewed thread’s MAv2 review settings.
+pub(crate) struct QuoteGuardianReplies;
+
 /// A session-scoped client for model-provider API calls.
 ///
 /// This holds configuration and state that should be shared across turns within a UnieAI session
@@ -357,6 +361,7 @@ impl RequestRouteTelemetry {
 /// call site.
 #[derive(Debug, Clone)]
 pub struct ModelClient {
+    quote_guardian_replies: bool,
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
     agent_identity_policy: AgentIdentityAuthPolicy,
@@ -685,6 +690,7 @@ impl ModelClient {
             && !crate::guardian::is_basic_session_source(&session_source)
             && !memory_consolidation;
         Self {
+            quote_guardian_replies: false,
             state: Arc::new(ModelClientState {
                 thread_id,
                 context_ids,
@@ -871,20 +877,23 @@ impl ModelClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = websocket_session;
     }
 
-    pub(crate) fn force_http_fallback(
-        &self,
-        session_telemetry: &SessionTelemetry,
-        _model_info: &ModelInfo,
-    ) -> bool {
+    fn force_http_fallback(&self, session_telemetry: &SessionTelemetry, err: &CodexErr) -> bool {
         let websocket_enabled = self.responses_websocket_enabled();
         let activated =
             websocket_enabled && !self.state.disable_websockets.swap(true, Ordering::Relaxed);
         if activated {
-            warn!("falling back to HTTP");
+            let reason: &'static str = CodexErrKind::from(err).into();
+            let http_status_code = err.http_status_code_value();
+            warn!(reason, http_status_code, "falling back to HTTP");
+            let status = http_status_code.map(|code| code.to_string());
             session_telemetry.counter(
                 "codex.transport.fallback_to_http",
                 /*inc*/ 1,
-                &[("from_wire_api", "responses_websocket")],
+                &[
+                    ("from_wire_api", "responses_websocket"),
+                    ("reason", reason),
+                    ("http_status_code", status.as_deref().unwrap_or("none")),
+                ],
             );
         }
 
@@ -1375,6 +1384,14 @@ impl ModelClient {
                 }
             }
         }
+        // Project only the request copy. Reviewer history keeps native IDs for deduplication.
+        if self.quotes_guardian_replies() {
+            for item in &mut input {
+                if let Some(output) = codex_guardian_context::subagent_reply_output(item) {
+                    *item = output;
+                }
+            }
+        }
         let client_metadata = responses_metadata.client_metadata(include_internal);
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
@@ -1517,6 +1534,16 @@ impl ModelClient {
             .unwrap_or_default()
     }
 
+    pub(crate) fn with_guardian_reply_rendering(mut self, enabled: bool) -> Self {
+        self.quote_guardian_replies =
+            enabled && crate::guardian::is_basic_session_source(&self.state.session_source);
+        self
+    }
+
+    pub(crate) fn quotes_guardian_replies(&self) -> bool {
+        self.quote_guardian_replies
+    }
+
     fn uses_codex_backend(&self, auth: Option<&CodexAuth>) -> bool {
         let provider = self.state.provider.info();
         auth.is_some_and(CodexAuth::uses_codex_backend)
@@ -1604,6 +1631,9 @@ impl ModelClient {
     ) -> std::result::Result<ApiWebSocketConnection, ApiError> {
         let mut headers = self.build_websocket_headers(responses_metadata).await;
         headers.extend(responses_headers.clone());
+        if auth_context.auth_header_attached {
+            add_responses_installation_id(&mut headers, &api_provider, responses_metadata);
+        }
         inject_span_w3c_trace_headers(&tracing::Span::current(), &mut headers);
         if let Some(affinity) = parent_routing_affinity {
             let uri = api_provider
@@ -1946,10 +1976,13 @@ impl ModelClientSession {
                 .await
             {
                 Ok(_) => return Ok(()),
-                Err(ApiError::Transport(TransportError::Http { status, .. }))
+                Err(err @ ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
-                    self.try_switch_fallback_transport(session_telemetry, model_info);
+                    self.try_switch_fallback_transport(
+                        session_telemetry,
+                        &provider.map_api_error(err),
+                    );
                     return Ok(());
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2157,6 +2190,7 @@ impl ResponsesHttpExecutor<'_> {
                 pending_retry,
             )
             .map_err(|error| self.client.state.provider.map_api_error(error))?;
+            let include_installation_id = request_auth_context.auth_header_attached;
             let (request_telemetry, sse_telemetry) = ModelClientSession::build_streaming_telemetry(
                 session_telemetry,
                 request_auth_context,
@@ -2220,6 +2254,13 @@ impl ResponsesHttpExecutor<'_> {
             let request_session_telemetry =
                 session_telemetry_for_request(session_telemetry, &request);
             options.extra_headers.extend(responses_headers);
+            if include_installation_id {
+                add_responses_installation_id(
+                    &mut options.extra_headers,
+                    &client_setup.api_provider,
+                    responses_metadata,
+                );
+            }
             let thread_id = self.client.state.thread_id.to_string();
             let kind = codex_extension_api::ModelRequestKind::Generation;
             crate::model_request::check_budget(&self.client.request_contributors, &thread_id, kind)
@@ -2427,6 +2468,8 @@ impl ModelClientSession {
             );
             let request_session_telemetry = if warmup {
                 // `generate=false` prewarm is connection setup, not an inference request.
+                // Keep its initial snapshot even if the caller supplied turn metadata.
+                websocket_metadata.workspace_updates = None;
                 session_telemetry.clone()
             } else {
                 session_telemetry_for_request(session_telemetry, &request)
@@ -2448,9 +2491,13 @@ impl ModelClientSession {
                 .await
             {
                 Ok(_) => {}
-                Err(ApiError::Transport(TransportError::Http { status, .. }))
+                Err(err @ ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
+                    self.try_switch_fallback_transport(
+                        session_telemetry,
+                        &provider.map_api_error(err),
+                    );
                     return Ok(WebsocketStreamOutcome::FallbackToHttp);
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2492,8 +2539,10 @@ impl ModelClientSession {
                 }
             }
 
+            // Pick up Git results published during connection setup without waiting.
+            websocket_metadata.refresh_websocket_workspaces();
             let mut client_metadata = self.client.build_ws_client_metadata(
-                responses_metadata,
+                &websocket_metadata,
                 include_internal,
                 model_info.use_responses_lite,
             );
@@ -2815,7 +2864,7 @@ impl ModelClientSession {
                     match event {
                         Ok(ResponseEvent::Completed { .. }) => break,
                         Err(err) if err.requires_http_fallback() => {
-                            self.try_switch_fallback_transport(session_telemetry, model_info);
+                            self.try_switch_fallback_transport(session_telemetry, &err);
                             break;
                         }
                         Err(err) => return Err(err),
@@ -2824,10 +2873,7 @@ impl ModelClientSession {
                 }
                 Ok(())
             }
-            Ok(WebsocketStreamOutcome::FallbackToHttp) => {
-                self.try_switch_fallback_transport(session_telemetry, model_info);
-                Ok(())
-            }
+            Ok(WebsocketStreamOutcome::FallbackToHttp) => Ok(()),
             Err(err) => Err(err),
         }
     }
@@ -2896,9 +2942,7 @@ impl ModelClientSession {
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(*stream),
-                        WebsocketStreamOutcome::FallbackToHttp => {
-                            self.try_switch_fallback_transport(session_telemetry, model_info);
-                        }
+                        WebsocketStreamOutcome::FallbackToHttp => {}
                     }
                 }
 
@@ -2921,18 +2965,13 @@ impl ModelClientSession {
 
     /// Permanently disables WebSockets for this UnieAI session and resets WebSocket state.
     ///
-    /// This is used after exhausting the provider retry budget, to force subsequent requests onto
-    /// the HTTP transport.
-    ///
     /// Returns `true` if this call activated fallback, or `false` if fallback was already active.
     pub(crate) fn try_switch_fallback_transport(
         &mut self,
         session_telemetry: &SessionTelemetry,
-        model_info: &ModelInfo,
+        err: &CodexErr,
     ) -> bool {
-        let activated = self
-            .client
-            .force_http_fallback(session_telemetry, model_info);
+        let activated = self.client.force_http_fallback(session_telemetry, err);
         self.websocket_session = WebsocketSession::default();
         activated
     }
@@ -2957,6 +2996,27 @@ fn is_guardian_reviewer(responses_headers: &ApiHeaderMap) -> bool {
     responses_headers
         .get("x-codex-guardian")
         .is_some_and(|value| value == "reviewer")
+}
+
+fn add_responses_installation_id(
+    headers: &mut ApiHeaderMap,
+    provider: &ApiProvider,
+    metadata: &CodexResponsesMetadata,
+) {
+    let destination = provider.url_for_path(RESPONSES_PATH);
+    let trusted = url::Url::parse(&destination).is_ok_and(|mut url| {
+        if url.scheme() == "wss" {
+            let _ = url.set_scheme("https");
+        }
+        url.fragment().is_none() && codex_http_client::is_openai_api_url(url.as_str())
+    });
+    if trusted
+        && !metadata.installation_id.is_empty()
+        && let Ok(mut value) = HeaderValue::from_str(&metadata.installation_id)
+    {
+        value.set_sensitive(true);
+        headers.insert(X_CODEX_INSTALLATION_ID_HEADER, value);
+    }
 }
 
 /// Builds the extra headers attached to Responses API requests.
@@ -3098,6 +3158,7 @@ where
     let settlement_started = Arc::clone(&delivery.settlement_started);
     let provider = Arc::clone(&client.provider);
     let context_ids = client.context_ids.clone();
+    let request_id = upstream_request_id.clone();
 
     tokio::spawn(async move {
         let mut logged_error = false;
@@ -3263,6 +3324,7 @@ where
     });
 
     SamplingStream {
+        upstream_request_id: request_id,
         routing_affinity: None,
         rx_event,
         interrupt: None,

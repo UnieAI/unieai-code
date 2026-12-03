@@ -2687,11 +2687,12 @@ impl ResultBodyCase {
                 )]))
             }
             Self::AppsHeaderHelper => {
-                *http_headers_helper = Some(if cfg!(windows) {
-                    r#"echo {"Authorization":"Bearer apps"}"#.into()
+                let command = if cfg!(windows) {
+                    r#"echo {"Authorization":"Bearer apps"}"#
                 } else {
-                    r#"printf '{"Authorization":"Bearer apps"}'"#.into()
-                })
+                    r#"printf '{"Authorization":"Bearer apps"}'"#
+                };
+                *http_headers_helper = Some(codex_config::McpHttpHeadersHelper::new(command));
             }
             Self::Ungranted | Self::Shared(_) | Self::ModelBearer | Self::FeatureOff(_) => {
                 return None;
@@ -8060,6 +8061,138 @@ await tools.exec_command({ cmd: "printf second", sandbox_permissions: "require_e
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[test_case(true, false; "multimodal")]
+#[test_case(true, true; "multimodal_overflow")]
+#[test_case(false, false; "text_only")]
+async fn direct_cua_screenshots_reach_synchronous_guardian(
+    transcript_images: bool,
+    overflow_image_budget: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_wine_exec!(Ok(()), "request_permissions needs a host-native cwd");
+    const SCREENSHOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    // This image uses 10,000 original-detail patches before counting prompt text.
+    const IMAGE_SIDE_AT_CAP: u32 = 3_200;
+
+    let server = responses::start_mock_server().await;
+    let mcp_server_bin = remote_aware_stdio_server_bin()?;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.5", |model| {
+            model.node_repl_auto_review_required = false
+        })
+        .with_config(move |config| {
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            for feature in [
+                Feature::CodeMode,
+                Feature::RequestPermissionsTool,
+                Feature::GuardianEnhancedNodeReplTranscripts,
+                Feature::UnifiedImageBudget,
+            ] {
+                config.features.enable(feature).unwrap();
+            }
+            config
+                .features
+                .set_enabled(Feature::GuardianNodeReplTranscriptImages, transcript_images)
+                .unwrap();
+            let mcp = serde_json::from_value(serde_json::json!({
+                "command": mcp_server_bin,
+                "environment_id": remote_aware_environment_id(),
+                "cwd": config.cwd,
+                "env": {"MCP_TEST_ENABLE_NODE_REPL_JS": "1"},
+                "omit_tools_from": ["deferred"],
+            }))
+            .unwrap();
+            config
+                .mcp_servers
+                .set(HashMap::from([("cua_repl".to_owned(), mcp)]))
+                .unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "cua_repl").await?;
+
+    let side = if overflow_image_budget {
+        IMAGE_SIDE_AT_CAP
+    } else {
+        1
+    };
+    let mut first_image = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(side, side).write_to(&mut first_image, ImageFormat::Png)?;
+    let first_screenshot = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(first_image.into_inner())
+    );
+    let capture = responses::ev_function_call_with_namespace(
+        "screenshot-call",
+        "mcp__cua_repl",
+        "image_scenario",
+        &serde_json::json!({"scenario": "image_only", "data_url": first_screenshot}).to_string(),
+    );
+    let second_capture = ev_custom_tool_call(
+        "second-screenshot-call",
+        "exec",
+        r#"await tools.mcp__cua_repl__js({code: 'await nodeRepl.emitImage(await tab.screenshot())'});
+text('captured');"#,
+    );
+    let permissions = responses::ev_function_call(
+        "review-call",
+        "request_permissions",
+        r#"{"reason":"Review desktop screenshot evidence","permissions":{"network":{"enabled":true}}}"#,
+    );
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![capture, ev_completed("resp-screenshot")]),
+            sse(vec![second_capture, ev_completed("resp-second-screenshot")]),
+            sse(vec![permissions, ev_completed("resp-permissions")]),
+            sse(vec![
+                ev_assistant_message("guardian", r#"{"outcome":"deny"}"#),
+                ev_completed("resp-guardian"),
+            ]),
+            sse(vec![ev_completed("resp-done")]),
+        ],
+    )
+    .await;
+    test.submit_text_turn("Capture the browser before requesting permissions.")
+        .await?;
+
+    let requests = mock.requests();
+    let [_, after_first_capture, after_second_capture, guardian, _] = requests.as_slice() else {
+        panic!("expected two screenshot calls, permission request, review and completion");
+    };
+    let output = after_first_capture.function_call_output("screenshot-call");
+    assert!(
+        output["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["type"] == "input_image" && item["image_url"] == first_screenshot })
+    );
+    assert_eq!(
+        custom_tool_output_body_and_success(after_second_capture, "second-screenshot-call").0,
+        "captured"
+    );
+    assert_eq!(
+        guardian.body_json()["client_metadata"]["x-openai-subagent"],
+        "guardian"
+    );
+    let expected_images = match (transcript_images, overflow_image_budget) {
+        (true, true) => vec![SCREENSHOT],
+        (true, false) => vec![first_screenshot.as_str(), SCREENSHOT],
+        (false, _) => Vec::new(),
+    };
+    assert_eq!(guardian.message_input_image_urls("user"), expected_images);
+    let evidence = guardian.message_input_texts("user").concat();
+    assert_eq!(
+        evidence.contains("tool=cua_repl.image_scenario call=screenshot-call"),
+        transcript_images
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_only_can_call_mcp_tool() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -8185,7 +8318,7 @@ impl ToolContributor for NamespacedCustomTool {
         &self,
         _session_store: &ExtensionData,
         _thread_store: &ExtensionData,
-    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
+    ) -> Vec<Arc<dyn ToolExecutor>> {
         Vec::new()
     }
 
@@ -8194,7 +8327,7 @@ impl ToolContributor for NamespacedCustomTool {
         _session_store: &ExtensionData,
         _thread_store: &ExtensionData,
         _step_store: &ExtensionData,
-    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
+    ) -> Vec<Arc<dyn ToolExecutor>> {
         vec![Arc::new(Self {
             generation: self.generations.fetch_add(1, Ordering::Relaxed) + 1,
             generations: Arc::clone(&self.generations),
@@ -8202,7 +8335,7 @@ impl ToolContributor for NamespacedCustomTool {
     }
 }
 
-impl<'call> ToolExecutor<ToolCall<'call>> for NamespacedCustomTool {
+impl ToolExecutor for NamespacedCustomTool {
     fn tool_name(&self) -> ToolName {
         ToolName::namespaced("editor", "apply_patch")
     }
@@ -8224,10 +8357,7 @@ impl<'call> ToolExecutor<ToolCall<'call>> for NamespacedCustomTool {
         })
     }
 
-    fn handle<'a>(&'a self, call: ToolCall<'call>) -> ToolExecutorFuture<'a>
-    where
-        'call: 'a,
-    {
+    fn handle<'a>(&'a self, call: ToolCall<'a>) -> ToolExecutorFuture<'a> {
         Box::pin(async move {
             let ToolPayload::Custom { input } = call.payload else {
                 return Err(FunctionCallError::Fatal(
@@ -9475,9 +9605,12 @@ async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted()
     Ok(())
 }
 
+#[test_case(ToolMode::CodeMode; "mixed")]
+#[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_exposure() -> Result<()>
-{
+async fn exec_describes_and_calls_mcp_tools_omitted_from_direct_and_deferred(
+    mode: ToolMode,
+) -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
         "requires a Windows test_stdio_server in the Wine-exec environment"
@@ -9487,24 +9620,33 @@ async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_expos
     let server = responses::start_mock_server().await;
     let rmcp_test_server_bin = remote_aware_stdio_server_bin()?;
     let environment_id = remote_aware_environment_id();
+    // The oversized namespace sorts first. Use multibyte text to stay within
+    // the Windows environment variable limit while exceeding the byte budget.
+    let oversized = "界".repeat(22_000);
+    let instructions = "Use this server to echo messages.".repeat(300);
+    let servers_to_add = [("large", oversized), ("rmcp", instructions.clone())];
     let mut builder = test_codex()
-        .with_model_info_override("gpt-5.4", |model| {
+        .with_model_info_override("gpt-5.4", move |model| {
+            model.tool_mode = Some(mode);
             model.supports_search_tool = true;
         })
         .with_config(move |config| {
-            let _ = config.features.enable(Feature::CodeModeOnly);
             let mut servers = config.mcp_servers.get().clone();
-            servers.insert(
-                "rmcp".to_string(),
-                serde_json::from_value(serde_json::json!({
-                    "command": rmcp_test_server_bin,
-                    "environment_id": environment_id,
-                    "cwd": config.cwd,
-                    "omit_tools_from": ["direct", "deferred"],
-                    "supports_parallel_tool_calls": true,
-                }))
-                .expect("test MCP server config should be valid"),
-            );
+            for (name, instructions) in &servers_to_add {
+                servers.insert(
+                    name.to_string(),
+                    serde_json::from_value(serde_json::json!({
+                        "command": rmcp_test_server_bin,
+                        "environment_id": environment_id,
+                        "cwd": config.cwd,
+                        "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
+                        "enabled_tools": ["echo", "cwd"],
+                        "omit_tools_from": ["direct", "deferred"],
+                        "supports_parallel_tool_calls": true,
+                    }))
+                    .expect("test MCP server config should be valid"),
+                );
+            }
             config
                 .mcp_servers
                 .set(servers)
@@ -9521,8 +9663,9 @@ async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_expos
                 "call-1",
                 "exec",
                 r#"
+const large = ALL_TOOLS.find(({ name }) => name === "mcp__large__echo");
 const results = await Promise.all([
-  tools.mcp__rmcp__echo({ message: "ping" }),
+  tools[large.name]({ message: "ping" }),
   tools.mcp__rmcp__echo({ message: "pong" }),
 ]);
 text(results.map(({ structuredContent }) => structuredContent?.echo ?? "missing").join(","));
@@ -9559,10 +9702,19 @@ text(results.map(({ structuredContent }) => structuredContent?.echo ?? "missing"
                 .flatten()
         })
         .expect("Code Mode exec should remain available");
-    assert!(
-        exec_description.contains("mcp__rmcp__echo"),
-        "hidden MCP tool must remain available inside Code Mode"
+    assert_eq!(
+        exec_description.contains("mcp__large__echo("),
+        mode == ToolMode::CodeModeOnly
     );
+    assert_eq!(
+        exec_description.matches("Check `ALL_TOOLS`").count(),
+        usize::from(mode == ToolMode::CodeMode)
+    );
+    assert_eq!(exec_description.matches(&instructions).count(), 1);
+    assert!(
+        exec_description.contains("mcp__rmcp__echo(args: { env_var?: string; message: string; })")
+    );
+    assert!(exec_description.contains("mcp__rmcp__cwd(args:"));
 
     let request = second_mock.single_request();
     let (output, success) = custom_tool_output_body_and_success(&request, "call-1");

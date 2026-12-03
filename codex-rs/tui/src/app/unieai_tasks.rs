@@ -524,7 +524,8 @@ impl App {
 
     /// Who started a command, as `/tasks` names them.
     fn command_owner(&self, thread_id: ThreadId) -> String {
-        self.agent_navigation
+        self.threads
+            .agent_navigation
             .get(&thread_id)
             .map(|navigation| self.agent_label(thread_id, navigation))
             .unwrap_or_else(|| {
@@ -540,6 +541,7 @@ impl App {
     /// commands any thread left running, and the ones that have exited.
     pub(super) fn task_rows(&mut self) -> Vec<TaskRow> {
         let threads: Vec<(ThreadId, AgentPickerThreadEntry)> = self
+            .threads
             .agent_navigation
             .ordered_threads()
             .into_iter()
