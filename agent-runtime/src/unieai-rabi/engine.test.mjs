@@ -227,7 +227,7 @@ test("helpers: args, diffs, model options, config rendering", () => {
     models: ["A", { id: "B", context_window: 64000, input_modalities: ["text", "image", "video"] }],
     defaultModel: "A",
   });
-  assert.match(settings, /- id: "A"\n {8}- id: "B"\n {10}contextWindow: 64000\n {10}input: \[text, image\]/);
+  assert.match(settings, /- id: "A"\n {10}reasoningEfforts:\n(?: {12}.*\n)+ {8}- id: "B"\n {10}contextWindow: 64000\n {10}input: \[text, image\]/);
   assert.match(settings, /defaultContextWindow: 128000/);
   assert.match(settings, /retryableCodes: \[[^\]]*STREAM_CLOSED/);
   assert.match(settings, /shell:\n {2}timeoutMs: 300000/);
@@ -235,7 +235,7 @@ test("helpers: args, diffs, model options, config rendering", () => {
   assert.match(settings, /- id: "B"/);
   assert.match(settings, /agent-default-model:\n {2}provider: unieai\n {2}model: "A"/);
   // A gateway model's reasoning ladder, so rabi offers its effort option at
-  // all: DeepSeek V4 gets the levels the gateway validates, and `off` maps to
+  // all: every gateway model gets the levels the gateway validates, and `off` maps to
   // the wire word `none` instead of sending nothing (which would think).
   const ladder = renderSettings({
     baseUrl: "https://gw/v1",
@@ -263,10 +263,10 @@ test("helpers: args, diffs, model options, config rendering", () => {
     ),
     "a DeepSeek V4 gateway model offers the ladder the gateway accepts",
   );
-  assert.doesNotMatch(
+  assert.match(
     ladder.split('- id: "Qwen3.6-35B-A3B"')[1].split('- id: "declared"')[0],
-    /reasoningEfforts/,
-    "a model with no reasoning gets no dial rather than a parameter it ignores",
+    / {10}reasoningEfforts:\n {12}off: "none"\n {12}minimal: "minimal"[\s\S]* {12}max: "max"/,
+    "every gateway model offers the same dial, so it does not vanish when the model changes",
   );
   assert.match(
     ladder.split('- id: "declared"')[1],
