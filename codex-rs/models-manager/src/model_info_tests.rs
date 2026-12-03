@@ -310,7 +310,7 @@ fn gateway_declared_modalities_override_the_image_default() {
 }
 
 #[test]
-fn deepseek_v4_gateway_models_offer_the_reasoning_ladder() {
+fn gateway_models_offer_the_reasoning_ladder() {
     let info = model_info_for_gateway_model(
         "DeepSeek-V4.1-Flash-1017",
         "DeepSeek V4.1 Flash",
@@ -334,7 +334,7 @@ fn deepseek_v4_gateway_models_offer_the_reasoning_ladder() {
 }
 
 #[test]
-fn a_gateway_level_list_wins_and_other_models_offer_nothing() {
+fn a_gateway_level_list_wins_and_every_other_gateway_model_gets_the_ladder() {
     let declared = ["low".to_string(), "high".to_string()];
     let info = model_info_for_gateway_model("mystery", "Mystery", None, None, Some(&declared));
     let levels: Vec<&str> = info
@@ -346,7 +346,19 @@ fn a_gateway_level_list_wins_and_other_models_offer_nothing() {
     // No `medium` among them: start in the middle of what is on offer.
     assert_eq!(info.default_reasoning_level, Some(ReasoningEffort::High));
 
+    // A model the gateway does not describe still gets the dial: the gateway
+    // honours `reasoning_effort` for it too.
     let plain = model_info_for_gateway_model("Qwen3.6-35B-A3B", "Qwen", None, None, None);
-    assert!(plain.supported_reasoning_levels.is_empty());
-    assert_eq!(plain.default_reasoning_level, None);
+    assert_eq!(plain.supported_reasoning_levels.len(), 7);
+    assert_eq!(plain.default_reasoning_level, Some(ReasoningEffort::Medium));
+}
+
+#[test]
+fn self_hosted_models_offer_the_ladder_only_for_deepseek_v4() {
+    let (default, levels) = self_hosted_reasoning_ladder("gpt-4o");
+    assert!(levels.is_empty());
+    assert_eq!(default, None);
+    let (default, levels) = self_hosted_reasoning_ladder("deepseek-ai/DeepSeek-V4-Flash");
+    assert_eq!(levels.len(), 7);
+    assert_eq!(default, Some(ReasoningEffort::Medium));
 }

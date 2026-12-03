@@ -2,6 +2,8 @@
 //!
 //! Core behaviors:
 //! - Each question can be answered by selecting one option and/or providing notes.
+//! - Multi-select questions check any number of options (toggled with space) and
+//!   submit every checked label.
 //! - Notes are stored per question and appended as extra answers.
 //! - Typing while focused on options jumps into notes to keep freeform input fast.
 //! - The composer submit binding advances to the next question; the last question submits all answers.
@@ -135,6 +137,8 @@ struct AnswerState {
     answer_committed: bool,
     // Whether the notes UI has been explicitly opened for this question.
     notes_visible: bool,
+    // Checked options of a multi-select question, one entry per option; empty otherwise.
+    checked: Vec<bool>,
 }
 
 pub(crate) struct RequestUserInputOverlay {
@@ -351,6 +355,28 @@ impl RequestUserInputOverlay {
             .is_some_and(|options| !options.is_empty())
     }
 
+    /// A question whose options are checked independently rather than picked once.
+    fn is_multi_select_question(question: &ToolRequestUserInputQuestion) -> bool {
+        question.multi_select && Self::has_numbered_options(question)
+    }
+
+    fn is_multi_select(&self) -> bool {
+        self.current_question()
+            .is_some_and(Self::is_multi_select_question)
+    }
+
+    /// Flip the checkbox of option `idx` on a multi-select question.
+    fn toggle_option(&mut self, idx: usize) {
+        if let Some(answer) = self.current_answer_mut()
+            && let Some(checked) = answer.checked.get_mut(idx)
+        {
+            *checked = !*checked;
+            answer.options_state.selected_idx = Some(idx);
+            answer.answer_committed = true;
+        }
+        self.sync_composer_placeholder();
+    }
+
     fn options_len(&self) -> usize {
         self.current_question()
             .map(Self::options_len_for_question)
@@ -437,6 +463,7 @@ impl RequestUserInputOverlay {
                 let selected_idx = self
                     .current_answer()
                     .and_then(|answer| answer.options_state.selected_idx);
+                let multi_select = Self::is_multi_select_question(question);
                 let mut rows = options
                     .iter()
                     .enumerate()
@@ -445,7 +472,15 @@ impl RequestUserInputOverlay {
                         let prefix = if selected { '›' } else { ' ' };
                         let label = opt.label.as_str();
                         let number = idx + 1;
-                        let prefix_label = format!("{prefix} {number}. ");
+                        let prefix_label = if multi_select {
+                            let checked = self.current_answer().is_some_and(|answer| {
+                                answer.checked.get(idx).copied().unwrap_or(false)
+                            });
+                            let mark = if checked { 'x' } else { ' ' };
+                            format!("{prefix} [{mark}] {number}. ")
+                        } else {
+                            format!("{prefix} {number}. ")
+                        };
                         let wrap_indent = UnicodeWidthStr::width(prefix_label.as_str());
                         GenericDisplayRow {
                             selection_style: Some(crate::bottom_pane::selection_style()),
@@ -591,6 +626,9 @@ impl RequestUserInputOverlay {
     fn footer_tips(&self) -> Vec<Line<'static>> {
         let mut tips = Vec::new();
         let notes_visible = self.notes_ui_visible();
+        if self.is_multi_select() && !self.focus_is_notes() {
+            tips.push(shortcut("space", "to toggle"));
+        }
         if self.has_options() {
             if self.selected_option_index().is_some() && !notes_visible {
                 tips.push(shortcut("tab", "to add notes"));
@@ -711,11 +749,17 @@ impl RequestUserInputOverlay {
                 if has_options {
                     options_state.selected_idx = Some(0);
                 }
+                let checked = if Self::is_multi_select_question(question) {
+                    vec![false; question.options.as_ref().map_or(0, Vec::len)]
+                } else {
+                    Vec::new()
+                };
                 AnswerState {
                     options_state,
                     draft: ComposerDraft::default(),
                     answer_committed: false,
                     notes_visible: !has_options,
+                    checked,
                 }
             })
             .collect();
@@ -742,7 +786,9 @@ impl RequestUserInputOverlay {
     }
 
     fn other_option_enabled_for_question(question: &ToolRequestUserInputQuestion) -> bool {
-        question.is_other && Self::has_numbered_options(question)
+        // "None of the above" contradicts checked options; multi-select questions
+        // take free-form text through notes (tab) instead.
+        question.is_other && Self::has_numbered_options(question) && !question.multi_select
     }
 
     fn option_label_for_index(
@@ -810,6 +856,7 @@ impl RequestUserInputOverlay {
             answer.draft = ComposerDraft::default();
             answer.answer_committed = false;
             answer.notes_visible = false;
+            answer.checked.fill(false);
         }
         self.pending_submission_draft = None;
         self.composer
@@ -879,9 +926,23 @@ impl RequestUserInputOverlay {
             } else {
                 String::new()
             };
-            let selected_label = selected_idx
-                .and_then(|selected_idx| Self::option_label_for_index(question, selected_idx));
-            let mut answer_list = selected_label.into_iter().collect::<Vec<_>>();
+            let mut answer_list = if Self::is_multi_select_question(question) {
+                if answer_state.answer_committed {
+                    answer_state
+                        .checked
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, checked)| **checked)
+                        .filter_map(|(idx, _)| Self::option_label_for_index(question, idx))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                let selected_label = selected_idx
+                    .and_then(|selected_idx| Self::option_label_for_index(question, selected_idx));
+                selected_label.into_iter().collect::<Vec<_>>()
+            };
             if !notes.is_empty() {
                 answer_list.push(format!("user_note: {notes}"));
             }
@@ -1026,7 +1087,10 @@ impl RequestUserInputOverlay {
         let Some(answer) = self.answers.get(idx) else {
             return false;
         };
-        if Self::has_numbered_options(question) {
+        if Self::is_multi_select_question(question) {
+            answer.answer_committed
+                && (answer.checked.contains(&true) || !answer.draft.text.trim().is_empty())
+        } else if Self::has_numbered_options(question) {
             answer.options_state.selected_idx.is_some() && answer.answer_committed
         } else {
             answer.answer_committed
@@ -1308,12 +1372,16 @@ impl BottomPaneView for RequestUserInputOverlay {
         match self.focus {
             Focus::Options => {
                 let options_len = self.options_len();
+                let multi_select = self.is_multi_select();
                 // Keep selection synchronized as the user moves.
                 match (self.list_keymap.action_for(key_event), key_event.code) {
                     (Some(ListAction::MoveUp), _) | (_, KeyCode::Up | KeyCode::Char('k')) => {
                         let moved = if let Some(answer) = self.current_answer_mut() {
                             answer.options_state.move_up_wrap(options_len);
-                            answer.answer_committed = false;
+                            // A multi-select answer is the checked set, not the cursor.
+                            if !multi_select {
+                                answer.answer_committed = false;
+                            }
                             true
                         } else {
                             false
@@ -1325,13 +1393,27 @@ impl BottomPaneView for RequestUserInputOverlay {
                     (Some(ListAction::MoveDown), _) | (_, KeyCode::Down | KeyCode::Char('j')) => {
                         let moved = if let Some(answer) = self.current_answer_mut() {
                             answer.options_state.move_down_wrap(options_len);
-                            answer.answer_committed = false;
+                            if !multi_select {
+                                answer.answer_committed = false;
+                            }
                             true
                         } else {
                             false
                         };
                         if moved {
                             self.sync_composer_placeholder();
+                        }
+                    }
+                    (_, KeyCode::Char(' ')) if multi_select => {
+                        if let Some(idx) = self.selected_option_index() {
+                            self.toggle_option(idx);
+                        }
+                    }
+                    (_, KeyCode::Char(ch))
+                        if multi_select && self.option_index_for_digit(ch).is_some() =>
+                    {
+                        if let Some(idx) = self.option_index_for_digit(ch) {
+                            self.toggle_option(idx);
                         }
                     }
                     (_, KeyCode::Char(' ')) => {
@@ -1569,6 +1651,7 @@ mod tests {
             question: "Choose an option.".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![
                 ToolRequestUserInputOption {
                     label: "Option 1".to_string(),
@@ -1593,6 +1676,7 @@ mod tests {
             question: "Choose an option.".to_string(),
             is_other: true,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![
                 ToolRequestUserInputOption {
                     label: "Option 1".to_string(),
@@ -1617,6 +1701,7 @@ mod tests {
             question: "Choose the next step for this task.".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![
                 ToolRequestUserInputOption {
                     label: "Discuss a code change".to_string(),
@@ -1647,6 +1732,7 @@ mod tests {
             question: "Choose one option.".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![
                 ToolRequestUserInputOption {
                     label: "Job: running/completed/failed/expired; Run/Experiment: succeeded/failed/unknown (Recommended when triaging long-running background work and status transitions)".to_string(),
@@ -1669,6 +1755,7 @@ mod tests {
                     .to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: Some(vec![
                 ToolRequestUserInputOption {
                     label: "Use Detailed Hint A (Recommended)".to_string(),
@@ -1698,6 +1785,7 @@ mod tests {
             question: "Share details.".to_string(),
             is_other: false,
             is_secret: false,
+            multi_select: false,
             options: None,
         }
     }
@@ -3709,6 +3797,7 @@ mod tests {
                     question: "What would you like to do next?".to_string(),
                     is_other: false,
                     is_secret: false,
+                    multi_select: false,
                     options: Some(vec![
                         ToolRequestUserInputOption {
                             label: "Discuss a code change (Recommended)".to_string(),
@@ -3761,6 +3850,7 @@ mod tests {
                     question: "What would you like to do next?".to_string(),
                     is_other: false,
                     is_secret: false,
+                    multi_select: false,
                     options: Some(vec![
                         ToolRequestUserInputOption {
                             label: "Discuss a code change (Recommended)".to_string(),
@@ -4032,5 +4122,139 @@ mod tests {
         let answer = overlay.current_answer().expect("answer missing");
         assert_eq!(answer.options_state.selected_idx, Some(1));
         assert!(!answer.answer_committed);
+    }
+
+    fn question_multi_select(id: &str, header: &str) -> ToolRequestUserInputQuestion {
+        ToolRequestUserInputQuestion {
+            id: id.to_string(),
+            header: header.to_string(),
+            question: "Which checks should run?".to_string(),
+            is_other: true,
+            is_secret: false,
+            multi_select: true,
+            options: Some(vec![
+                ToolRequestUserInputOption {
+                    label: "Lint".to_string(),
+                    description: "Style and static checks.".to_string(),
+                },
+                ToolRequestUserInputOption {
+                    label: "Unit tests".to_string(),
+                    description: "Fast, isolated tests.".to_string(),
+                },
+                ToolRequestUserInputOption {
+                    label: "E2E".to_string(),
+                    description: "Slow end-to-end suite.".to_string(),
+                },
+            ]),
+        }
+    }
+
+    fn multi_select_overlay(
+        tx: AppEventSender,
+        questions: Vec<ToolRequestUserInputQuestion>,
+    ) -> RequestUserInputOverlay {
+        RequestUserInputOverlay::new(
+            request_event("turn-1", questions),
+            tx,
+            /*has_input_focus*/ true,
+            /*enhanced_keys_supported*/ false,
+            /*disable_paste_burst*/ false,
+        )
+    }
+
+    #[test]
+    fn request_user_input_multi_select_snapshot() {
+        let (tx, _rx) = test_sender();
+        let overlay = multi_select_overlay(tx, vec![question_multi_select("q1", "Checks")]);
+        let area = Rect::new(0, 0, 120, 16);
+        insta::assert_snapshot!(
+            "request_user_input_multi_select",
+            render_snapshot(&overlay, area)
+        );
+    }
+
+    #[test]
+    fn request_user_input_multi_select_checked_snapshot() {
+        let (tx, _rx) = test_sender();
+        let mut overlay = multi_select_overlay(tx, vec![question_multi_select("q1", "Checks")]);
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char(' ')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Down));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Down));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char(' ')));
+        let area = Rect::new(0, 0, 120, 16);
+        insta::assert_snapshot!(
+            "request_user_input_multi_select_checked",
+            render_snapshot(&overlay, area)
+        );
+    }
+
+    #[test]
+    fn multi_select_submits_every_checked_label_and_notes() {
+        let (tx, mut rx) = test_sender();
+        let mut overlay = multi_select_overlay(tx, vec![question_multi_select("q1", "Checks")]);
+
+        // Space toggles the highlighted option; digits toggle without submitting.
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char(' ')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char('3')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
+        assert!(!overlay.done, "toggling must not submit");
+        assert_eq!(overlay.answers[0].checked, vec![true, false, true]);
+        assert!(rx.try_recv().is_err());
+
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Tab));
+        overlay.handle_paste("skip flaky".to_string());
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Enter));
+
+        assert!(overlay.done, "expected overlay to be done");
+        let event = rx.try_recv().expect("expected UserInputAnswer event");
+        let (_, _, response) = expect_user_input_answer(event);
+        let answer = response.answers.get("q1").expect("answer missing");
+        assert_eq!(
+            answer.answers,
+            vec![
+                "Lint".to_string(),
+                "E2E".to_string(),
+                "user_note: skip flaky".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_select_enter_submits_checked_labels() {
+        let (tx, mut rx) = test_sender();
+        let mut overlay = multi_select_overlay(tx, vec![question_multi_select("q1", "Checks")]);
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Down));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char(' ')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Down));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Char(' ')));
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Enter));
+
+        assert!(overlay.done, "expected overlay to be done");
+        let (_, _, response) = expect_user_input_answer(rx.try_recv().unwrap());
+        assert_eq!(
+            response
+                .answers
+                .get("q1")
+                .map(|answer| answer.answers.clone()),
+            Some(vec!["Unit tests".to_string(), "E2E".to_string()])
+        );
+    }
+
+    #[test]
+    fn multi_select_hides_none_of_the_above_and_needs_a_check() {
+        let (tx, _rx) = test_sender();
+        let mut overlay = multi_select_overlay(tx, vec![question_multi_select("q1", "Checks")]);
+        assert_eq!(overlay.options_len(), 3);
+        assert!(
+            overlay
+                .option_rows()
+                .iter()
+                .all(|row| !row.name.contains(OTHER_OPTION_LABEL))
+        );
+
+        overlay.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        assert!(!overlay.done);
+        assert!(overlay.confirm_unanswered_active());
     }
 }

@@ -7,7 +7,8 @@
  * approval) wait on an answerer; unieai-control forwards the questions here.
  * The client has codex's request_user_input screen, driven by the
  * `item/tool/requestUserInput` server request: options to pick from, an
- * "Other" line, and notes, answered as `[label, "user_note: …"]`. This maps
+ * "Other" line, and notes, answered as `[label, "user_note: …"]` (several
+ * labels when the question is multi-select). This maps
  * one onto the other.
  */
 
@@ -24,6 +25,10 @@ export function protocolQuestions(questions) {
     // The client always offers a free-form answer, as codex's tool does.
     isOther: true,
     isSecret: false,
+    // rabi's ask_user_question may let the user pick several options; the
+    // client then checks options instead of picking one, and rabiAnswers()
+    // already takes every label it sends back.
+    multiSelect: question.multiSelect === true,
     options: question.options?.length
       ? question.options.map((option) => ({ label: String(option.label), description: String(option.description ?? "") }))
       : null,

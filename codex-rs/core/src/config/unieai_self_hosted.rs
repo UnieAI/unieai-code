@@ -57,6 +57,10 @@ pub(crate) fn self_hosted_catalog_models(
                     Some(&modalities),
                     None,
                 );
+                let (default_reasoning_level, supported_reasoning_levels) =
+                    codex_models_manager::model_info::self_hosted_reasoning_ladder(&model.id);
+                info.default_reasoning_level = default_reasoning_level;
+                info.supported_reasoning_levels = supported_reasoning_levels;
                 // "OpenAI", "OpenRouter", …, or "Self-hosted: <name>".
                 info.description = Some(server.label());
                 info

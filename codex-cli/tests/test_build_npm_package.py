@@ -12,6 +12,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "codex-cli" / "scripts"))
 
+import build_npm_package
 from build_npm_package import CODEX_PLATFORM_PACKAGES
 
 
@@ -107,6 +108,44 @@ class NpmPackageTest(unittest.TestCase):
                     original,
                 )
 
+
+    def test_pinned_lock_dependencies_pins_every_hoisted_package(self) -> None:
+        # Global npm installs ignore npm-shrinkwrap.json: every hoisted lockfile
+        # package, third-party ones included, is listed at its exact version.
+        packages = {
+            "": {"name": "agent-runtime"},
+            "node_modules/@unieai/rabi": {"version": "0.2.2-rc.5"},
+            "node_modules/@unieai/rabi-base": {"version": "0.2.2-rc.5"},
+            "node_modules/zod": {"version": "4.6.7"},
+            "node_modules/@unieai/rabi-agent/node_modules/zod": {"version": "4.6.6"},
+            "node_modules/string-width-cjs": {"name": "string-width", "version": "4.2.3"},
+            "node_modules/@unieai/node-addon-system-linux-x64": {"version": "1.0.0", "os": ["linux"], "optional": True},
+            "node_modules/typescript": {"version": "5.9.0", "dev": True},
+        }
+        original = build_npm_package.AGENT_RUNTIME_ROOT
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "package-lock.json").write_text(json.dumps({"packages": packages}))
+            build_npm_package.AGENT_RUNTIME_ROOT = Path(temp)
+            try:
+                pins = build_npm_package.pinned_lock_dependencies()
+            finally:
+                build_npm_package.AGENT_RUNTIME_ROOT = original
+        self.assertEqual(
+            pins,
+            {
+                "@unieai/rabi": "0.2.2-rc.5",
+                "@unieai/rabi-base": "0.2.2-rc.5",
+                "string-width-cjs": "npm:string-width@4.2.3",
+                "zod": "4.6.7",
+            },
+        )
+
+    def test_pinned_lock_dependencies_pins_the_real_lockfile(self) -> None:
+        pins = build_npm_package.pinned_lock_dependencies()
+        self.assertIn("@unieai/rabi", pins)
+        unpinned = {name: spec for name, spec in pins.items() if not spec.split("@")[-1][:1].isdigit()}
+        self.assertEqual(unpinned, {})
+        self.assertGreater(len([name for name in pins if not name.startswith("@unieai/")]), 100)
 
 if __name__ == "__main__":
     unittest.main()
