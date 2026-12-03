@@ -64,10 +64,7 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV1Flattened {
         self.handler.supports_parallel_tool_calls()
     }
 
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         self.handler.handle(invocation)
     }
 }

@@ -714,9 +714,15 @@ fn build_compacted_history_with_retain_budget_keeps_more_for_larger_budget() {
     ]);
     let summary_text = "summary text";
 
-    let small =
-        build_compacted_history_with_limit(&items, summary_text, 4, &FileAudioDurations::default());
+    let small = build_compacted_history_with_limit(
+        &Default::default(),
+        &items,
+        summary_text,
+        4,
+        &FileAudioDurations::default(),
+    );
     let large = build_compacted_history_with_limit(
+        &Default::default(),
         &items,
         summary_text,
         1_000,

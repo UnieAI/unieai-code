@@ -73,10 +73,7 @@ impl ToolExecutor<ToolInvocation> for SpawnPeerSessionHandler {
         create_spawn_peer_session_tool()
     }
 
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             let ToolInvocation {
                 session,
@@ -143,7 +140,7 @@ impl ToolExecutor<ToolInvocation> for SpawnPeerSessionHandler {
             // Launching a detached process is always the user's call.
             let decision = session
                 .request_command_approval(
-                    turn.as_ref(),
+                    &turn,
                     codex_protocol::approvals::ExecApprovalKind::Command,
                     crate::guardian::GuardianReviewContext::from(std::sync::Arc::clone(&turn))
                         .model_context(),
@@ -167,7 +164,8 @@ session's sandbox. It keeps running after this session ends."
                         codex_protocol::protocol::ReviewDecision::Approved,
                         codex_protocol::protocol::ReviewDecision::Abort,
                     ]),
-                    /*plugin_attribution_override*/ None,
+                    /*command_environment*/ None,
+                    /*command_approval*/ None,
                 )
                 .await;
             if !matches!(

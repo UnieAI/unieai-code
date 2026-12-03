@@ -2216,7 +2216,7 @@ fn mcp_tool_approval_policy(
     // Keep the approver's store pinned across hooks, the prompt and the MCP handoff.
     let permits_prompt = match call.config().approval_policy.value() {
         AskForApproval::Never => false,
-        AskForApproval::Granular(policy) => policy.allows_mcp_elicitations(),
+        AskForApproval::Granular(policy) => policy.may_prompt_for_mcp_elicitations(),
         AskForApproval::OnRequest | AskForApproval::UnlessTrusted => true,
     };
     let conversation_store = if call.is_host_owned_apps()
