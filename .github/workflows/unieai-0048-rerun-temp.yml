@@ -1,0 +1,63 @@
+name: unieai-0048-rerun-temp
+on:
+  push:
+    branches: [ci/0048-rerun]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [codex-tui, codex-cli, codex-exec]
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CI: 'true'
+      RUST_MIN_STACK: '8388608'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /mnt/swap || sudo fallocate -l 16G /swap
+          f=$(ls /mnt/swap 2>/dev/null || echo /swap); sudo chmod 600 $f; sudo mkswap $f; sudo swapon $f; df -h /
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+      - uses: astral-sh/setup-uv@v6
+      - name: system libraries
+        run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcap-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev bubblewrap
+      - name: build tests
+        working-directory: codex-rs
+        shell: bash
+        run: cargo test -p ${{ matrix.pkg }} --no-run 2>&1 | tail -30
+      - name: tests
+        working-directory: codex-rs
+        shell: bash
+        env:
+          T_TUI: "app::tests::background_task_defaults_tests::command_center_new_checkout_and_worktree_preserve_source_and_default_branch app::tests::background_task_defaults_tests::command_center_new_preserves_only_selected_server_profiles app::tests::conversation_width_tests::max_conversation_width_keeps_full_access_dialog_centered_over_capped_backdrop app::tests::permission_selection_tests::statusline_uses_embedded_enforcement_for_an_ambiguous_sandbox app::tests::projectless_tests::projectless_new_uses_the_reviewer_for_the_final_permissions app::tests::saved_chat_loading::closed_saved_chat_keeps_its_live_read_receipt_during_install app::tests::saved_chat_loading::fork_releases_a_provisional_saved_chat_on_its_original_connection app::tests::saved_chat_loading::saved_chat_replays_approval_after_a_stale_runtime_close app::tests::saved_chat_loading::sidebar_reopens_saved_side_chat_after_restart app::tests::session_lifecycle_requests::managed_worktree_transitions_bind_owner_and_preserve_only_fork_history app::tests::session_lifecycle_requests::startup_defaults_tests::cloud_startup_sends_the_initial_prompt_to_the_new_thread chatwidget::tests::app_server::thread_settings_updated_during_replay_restores_effort_without_animating chatwidget::tests::slash_commands::status_copies_a_wrapped_directory_in_full chatwidget::tests::slash_commands::status_copies_the_open_report_from_any_tab chatwidget::tests::status_and_layout::sparkle_redraws_leave_the_sixel_pet_intact chatwidget::tests::status_and_layout::unphased_stream_keeps_activity_visible_until_turn_completion chatwidget::tests::status_command_tests::status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane chatwidget::tests::status_command_tests::status_modal_selects_and_copies_fields_through_an_active_turn chatwidget::tests::status_command_tests::status_modal_yields_shortcuts_to_custom_tab_keys keymap_setup::tests::debug_view_uses_custom_binding_source startup_draft::tests::first_startup_frame_caps_the_draft_without_resizing_the_viewport transcript_view::tests::folded_reasoning_separates_user_prompts"
+          T_CLI: "doctor::auth_tests::auth_check_reports_authenticated_workload_identity_without_stored_credentials get_reports_removal_scope_for_profile_servers login_with_api_key_reads_stdin_and_writes_auth_json network_only_config_failure_human_output network_only_human_output sandbox_fetches_and_enforces_cloud_managed_permission_profile sandbox_loads_cloud_provider_for_cua_style_invocation sandbox_with_network_proxy_allows_explicit_loopback_access sandbox_with_network_proxy_blocks_direct_loopback_access"
+          T_EXEC: "suite::daybreak::exec_custom_provider_daybreak_uses_capability"
+        run: |
+          set +e
+          case "${{ matrix.pkg }}" in codex-tui) L="$T_TUI";; codex-cli) L="$T_CLI";; *) L="$T_EXEC";; esac
+          : > ../test.log
+          for t in $L; do
+            echo "##### $t" >> ../test.log
+            timeout 10m cargo test -p ${{ matrix.pkg }} --no-fail-fast -- --exact "$t" --nocapture >> ../test.log 2>&1; echo "##### exit $? $t" >> ../test.log
+          done
+          grep '^##### exit' ../test.log > ../results.txt; cat ../results.txt
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t-${{ matrix.pkg }}
+          path: |
+            test.log
+            results.txt
