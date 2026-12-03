@@ -26,8 +26,19 @@ import { rabiAnswers, protocolQuestions, questionDetails } from "./unieai-ask-us
 import { alignTurns, anchoredTurnMeta, entryOutline, entryTurn, keepTurnsBefore, localTurnMeta } from "./unieai-turn-anchors.mjs";
 import { itemIdAt, pageItems, pageTurns, summaryItems } from "./unieai-history-pages.mjs";
 import { createThreadClients } from "./unieai-thread-clients.mjs";
+import { recordLiveItem, liveItems } from "./unieai-live-turn.mjs";
 import { createRemoteBridge } from "./unieai-remote-bridge.mjs";
 import { describeTurnError } from "../unieai-billing.mjs";
+
+/** Thread clients whose item notifications also build the running turn (unieai-live-turn.mjs). */
+function withLiveTurn(connection, getThread) {
+  const emit = connection.emit.bind(connection);
+  connection.emit = (method, params) => {
+    if (method.startsWith("item/")) recordLiveItem(getThread()?.activeTurn, method, params);
+    return emit(method, params);
+  };
+  return connection;
+}
 
 /** Methods this server answers itself. Everything else is forwarded. */
 export const ENGINE_METHODS = [
@@ -402,7 +413,7 @@ export function createHandlers({
       // Who the thread talks to: its driver and subscribers, never stored
       // (unieai-thread-clients.mjs). Emitting and asking through it reaches
       // every client watching the thread.
-      connection: createThreadClients({ threadId: id }),
+      connection: withLiveTurn(createThreadClients({ threadId: id }), () => threads.get(id)),
     };
   };
 
@@ -840,7 +851,26 @@ export function createHandlers({
    * `send_peer_message` that was never its own. The methods that act on the
    * thread claim it themselves (`ensureEngine(thread, ctx)`).
    */
+  /**
+   * What the engine's history holds, plus the turn still running: the engine
+   * writes a turn when it ends, so without it a client reading mid-turn sees
+   * nothing of it (unieai-live-turn.mjs).
+   */
   const historyTurns = async (thread) => {
+    const turns = await storedTurns(thread);
+    const active = thread.activeTurn;
+    if (!active) return turns;
+    const at = turns.findIndex((turn) => turn.id === active.id);
+    const live = liveItems(active);
+    if (at === -1) return [...turns, turnShape(active, live)];
+    // The engine has part of it: add what only the stream has seen so far.
+    const known = new Set(turns[at].items.map((item) => item.id));
+    const extra = live.filter((item) => !known.has(item.id));
+    if (extra.length) turns[at] = { ...turns[at], items: [...turns[at].items, ...extra] };
+    return turns;
+  };
+
+  const storedTurns = async (thread) => {
     const engine = ensureEngine(thread, null);
     if (typeof engine.history !== "function") return legacyTurns(thread, engine);
     if (engine.turnAnchors === true && typeof engine.historyRange === "function") {
