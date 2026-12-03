@@ -46,9 +46,10 @@ jobs:
         working-directory: codex-rs
         shell: bash
         run: |
-          for p in codex-protocol codex-app-server-protocol codex-models-manager codex-exec codex-cli; do
-            timeout 60m cargo test -p $p --no-fail-fast > ../test-$p.log 2>&1; echo "$p exit $?"
-            grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. FAILED' ../test-$p.log | sort -u | head -40
+          set +e
+          for p in codex-protocol codex-app-server-protocol codex-models-manager codex-login codex-exec codex-cli; do
+            timeout 60m cargo test -p $p --no-fail-fast > ../test-$p.log 2>&1 && echo "$p exit 0" || echo "$p exit $?"
+            grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. FAILED' ../test-$p.log | sort -u | head -40 || true
           done
           timeout 150m cargo test -p codex-tui --no-fail-fast > ../tui.log 2>&1 || echo "tui exit $?"
           grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../tui.log | sort -u > ../tui-results.txt
