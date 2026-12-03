@@ -220,6 +220,7 @@ impl App {
         request_id: &codex_app_server_protocol::RequestId,
         params: &DynamicToolCallParams,
         reply: codex_app_server_client::AppServerReplyHandle,
+        backend_id: crate::backend_id::BackendId,
     ) -> bool {
         if !crate::unieai_mesh::is_peer_tool(&params.tool) {
             return false;
@@ -227,21 +228,37 @@ impl App {
         let member = ThreadId::from_string(&params.thread_id)
             .ok()
             .and_then(|thread_id| self.uac_member_for(thread_id));
-        let app_event_tx = self.app_event_tx.clone();
+        // Answered like any other TUI dynamic tool: the reply is held under
+        // (backend, request) with a generation, and the completion is routed
+        // back to the app server that asked.
+        let key = (backend_id, request_id.clone());
+        let generation = uuid::Uuid::new_v4();
         let request_id = request_id.clone();
         let Some(member) = member else {
-            app_event_tx.send(AppEvent::DynamicToolCallCompleted {
-                request_id,
-                response: crate::dynamic_tools::failure_response(
-                    "the session mesh is not available in this session",
-                ),
-                reply: Some(reply),
-            });
+            self.threads.dynamic_tool_tasks.insert(
+                key,
+                super::dynamic_tool_tasks::DynamicToolTask {
+                    source: params.thread_id.clone(),
+                    generation,
+                    reply,
+                    task: None,
+                },
+            );
+            self.backend_completion_sender(backend_id)
+                .send(AppEvent::DynamicToolCallCompleted {
+                    backend_id,
+                    generation,
+                    request_id,
+                    response: crate::dynamic_tools::failure_response(
+                        "the session mesh is not available in this session",
+                    ),
+                });
             return true;
         };
+        let app_event_tx = self.backend_completion_sender(backend_id);
         let tool = params.tool.clone();
         let arguments = params.arguments.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let response = crate::unieai_mesh::execute_peer_tool(
                 Arc::clone(&member.node),
                 member.mode(),
@@ -250,11 +267,21 @@ impl App {
             )
             .await;
             app_event_tx.send(AppEvent::DynamicToolCallCompleted {
+                backend_id,
+                generation,
                 request_id,
                 response,
-                reply: Some(reply),
             });
         });
+        self.threads.dynamic_tool_tasks.insert(
+            key,
+            super::dynamic_tool_tasks::DynamicToolTask {
+                source: params.thread_id.clone(),
+                generation,
+                reply,
+                task: Some(task),
+            },
+        );
         true
     }
 
