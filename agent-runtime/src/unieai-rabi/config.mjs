@@ -149,19 +149,20 @@ const yamlQuote = (value) => JSON.stringify(String(value));
  * (level → the value written to `reasoning_effort`).
  *
  * rabi offers its ACP "Reasoning effort" option only for a model it believes
- * reasons, so an undeclared DeepSeek model left the CLI with nothing to pick
- * even though the gateway honours the parameter. The gateway's own model list
- * wins when it names levels; until it does, DeepSeek V4 gets the ladder the
- * gateway validates — it answers 400 "must be none, low, high, xhigh, max or an
- * integer budget from 1 to 100 (minimal and medium aliases are accepted)" for
- * anything else. `off` sends `none`: leaving it out would fall back to the
- * provider default, which thinks. Models the gateway does not describe reason
- * in get nothing, so the CLI hides the dial instead of sending a parameter the
- * model ignores. `codex-rs/models-manager/src/model_info.rs`
- * (`gateway_reasoning_ladder`) declares the same ladder to this client; keep
- * the two in step.
+ * reasons, so a model the gateway does not describe left the CLI with nothing
+ * to pick even though the gateway honours the parameter. The gateway's own
+ * model list wins when it names levels. Until it does, every gateway model
+ * gets the ladder the gateway validates: it answers 400 for anything outside
+ * none, minimal, low, medium, high, xhigh, max (or an integer budget), and it
+ * accepts those for DeepSeek V4, Qwen3.6 and the Claude-named routes alike
+ * (probed 2026-12-02; `none` turns thinking off on all three). Offering the dial
+ * only for `deepseek-v4*` ids made it come and go as the user switched models.
+ * `off` sends `none`: leaving it out would fall back to the provider default,
+ * which thinks. Self-hosted providers are not the gateway and keep no dial.
+ * `codex-rs/models-manager/src/model_info.rs` (`gateway_reasoning_ladder`)
+ * declares the same ladder to this client; keep the two in step.
  */
-const DEEPSEEK_V4_REASONING_EFFORTS = Object.freeze([
+const GATEWAY_REASONING_EFFORTS = Object.freeze([
   ["off", "none"],
   ["minimal", "minimal"],
   ["low", "low"],
@@ -195,7 +196,7 @@ export function gatewayReasoningEfforts(model) {
     }
     return efforts.length > 0 ? efforts : null;
   }
-  return /^deepseek-v4/i.test(id) ? DEEPSEEK_V4_REASONING_EFFORTS.map((pair) => [...pair]) : null;
+  return id ? GATEWAY_REASONING_EFFORTS.map((pair) => [...pair]) : null;
 }
 
 /** A gateway model as settings.yaml declares it. */
