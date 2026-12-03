@@ -348,7 +348,7 @@ def pinned_lock_dependencies() -> dict[str, str]:
     (`^0.1.6-alpha.1`), so a fresh install resolves the newest prerelease of
     each: 0.0.27 got rabi alpha.1 with rabi-app-boot alpha.2, which lacks an
     export alpha.1 needs, and rabi crashed on start (uac then failed every
-    turn). Its ~300 third-party dependencies float the same way, so a
+    turn). Its ~250 third-party dependencies float the same way, so a
     compromised release inside a range would reach users on their next
     install. npm ignores both npm-shrinkwrap.json and `overrides` for global
     installs (checked with npm 10 and 11), but it does reuse a top-level exact
