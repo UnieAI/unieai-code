@@ -19,7 +19,9 @@
  *                $CODEX_HOME/remote-control (§6)
  *   sessions     one encrypted channel per browser (unieai-remote-channel.mjs),
  *                replayed after a reconnect (§7.4)
- *   whitelist    a browser may read threads, start, steer and interrupt
+ *   whitelist    a browser may read threads (and what the TUI reads beside
+ *                them: history pages, running output, background terminals,
+ *                context usage, the goal), start, steer and interrupt
  *                turns, and answer the approvals and questions it was asked
  *                (§8); nothing that changes settings, touches files or runs a
  *                command directly
@@ -58,6 +60,16 @@ export const REMOTE_METHODS = [
   "turn/start",
   "turn/steer",
   "turn/interrupt",
+  // Reads the TUI makes too, so a browser shows what a terminal shows:
+  // older history a page at a time, a running command's output as it comes,
+  // the session's background terminals, context usage and the goal. None of
+  // them changes anything or makes the browser the thread's client.
+  "thread/turns/list",
+  "thread/items/list",
+  "thread/backgroundTerminals/list",
+  "unieai/exec/output",
+  "unieai/context/read",
+  "thread/goal/get",
 ];
 
 /** The requests a browser may be asked, and so may answer (§8.2, §8.3). */
@@ -658,6 +670,24 @@ export function createRemoteBridge({
     async "thread/unsubscribe"(session, params) {
       handlers._detach(session.ctx, params?.threadId ?? null);
       return { status: "unsubscribed" };
+    },
+    async "thread/turns/list"(session, params) {
+      return handlers["thread/turns/list"](pick(params, ["threadId", "cursor", "limit", "sortDirection", "itemsView"]), session.ctx);
+    },
+    async "thread/items/list"(session, params) {
+      return handlers["thread/items/list"](pick(params, ["threadId", "turnId", "cursor", "limit", "sortDirection"]), session.ctx);
+    },
+    async "thread/backgroundTerminals/list"(session, params) {
+      return handlers["thread/backgroundTerminals/list"](pick(params, ["threadId", "cursor", "limit"]), session.ctx);
+    },
+    async "unieai/exec/output"(session, params) {
+      return handlers["unieai/exec/output"](pick(params, ["threadId", "processId", "maxBytes"]), session.ctx);
+    },
+    async "unieai/context/read"(session, params) {
+      return handlers["unieai/context/read"](pick(params, ["threadId"]), session.ctx);
+    },
+    async "thread/goal/get"(session, params) {
+      return handlers["thread/goal/get"](pick(params, ["threadId"]), session.ctx);
     },
     async "turn/start"(session, params) {
       // Rebuilt from the accepted fields: no sandbox, approval, model or cwd

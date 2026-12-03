@@ -194,6 +194,20 @@ try {
   check(existsSync(marker) && readFileSync(marker, "utf8").includes("created-from-remote"), "the approved command ran (first answer won: accept, not the TUI's late decline)");
   check(tui.messages.some((m) => m.method === "turn/completed"), "the TUI watched the same turn");
 
+  // The reads a TUI makes beside the transcript reach the browser too.
+  const page = await phone.request("thread/turns/list", { threadId: thread.id, limit: 5, itemsView: "full" });
+  check(page.data.length >= 1 && page.data[0].items.some((item) => item.type === "commandExecution"), "the browser pages history with thread/turns/list");
+  const items = await phone.request("thread/items/list", { threadId: thread.id, limit: 50 });
+  check(items.data.some(({ item }) => item.type === "agentMessage"), "the browser pages items with thread/items/list");
+  const terminals = await phone.request("thread/backgroundTerminals/list", { threadId: thread.id });
+  check(Array.isArray(terminals.data), "the browser lists background terminals");
+  const goal = await phone.request("thread/goal/get", { threadId: thread.id });
+  check(goal && "goal" in goal, "the browser reads the goal");
+  const context = await phone.request("unieai/context/read", { threadId: thread.id }).catch((error) => ({ error: error.message }));
+  check(!context.error || /not supported/.test(context.error), "the browser reads context usage (or is told the engine has none)");
+  const refused = await phone.request("thread/backgroundTerminals/terminate", { threadId: thread.id, processId: "1" }).then(() => null, (error) => error);
+  check(refused && /not available to remote clients/.test(refused.message), "a write the TUI may make is still refused to the browser");
+
   // What the relay saw.
   const secrets = [PROMPT, MARKER, thread.id, "requestApproval", "turn/start", "agentMessage", host.psk, host.hostKey, seen.device.publicKey, "e2e headless browser"];
   const leaks = frames.filter(({ frame }) => secrets.some((secret) => JSON.stringify(frame).includes(secret)));

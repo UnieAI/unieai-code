@@ -1,11 +1,11 @@
 # UnieAI Code Remote Control — protocol v1
 
 Status: v1, implemented by unieai-code (host side), by the reference relay in
-`agent-runtime/src/remote-relay/`, and by its test page. The production relay
-and browser UI are **not built yet**: rabi.unieai.com serves no route under
-`/api/remote` (probed live: `/api/remote/host/register` answers 404, and
-`app/api/remote` does not exist on `origin/ava`). Until Ava adds it, the host
-keeps defaulting to `${RABI_URL}/api/remote` and falls back to `--relay`.
+`agent-runtime/src/remote-relay/` and its test page, and by Ava
+(copilot-v2 `app/api/remote/[...route]`, `lib/remote-control/`, the `/remote`
+page; branch `feat/remote-control-relay`). Until that is deployed,
+rabi.unieai.com answers 404 under `/api/remote` and the host falls back to
+`--relay`.
 
 Remote Control lets a person watch, steer, approve and answer a live local
 `unieai` session from a browser or phone. Three parties take part:
@@ -452,6 +452,16 @@ error `-32601 "<method> is not available to remote clients"`.
 | `turn/start` | `threadId`, `input`, `clientUserMessageId` | `input` items: `{"type":"text","text"}` and `{"type":"image","url":"data:…"}` only |
 | `turn/steer` | `threadId`, `input`, `expectedTurnId`, `clientUserMessageId` | same `input` rule |
 | `turn/interrupt` | `threadId`, `turnId` | |
+| `thread/turns/list` | `threadId`, `cursor`, `limit`, `sortDirection`, `itemsView` | older history a page at a time |
+| `thread/items/list` | `threadId`, `turnId`, `cursor`, `limit`, `sortDirection` | |
+| `thread/backgroundTerminals/list` | `threadId`, `cursor`, `limit` | the session's running exec sessions |
+| `unieai/exec/output` | `threadId`, `processId`, `maxBytes` | a running command's output so far (what TUI `/tasks` shows); does not consume what the model has not read |
+| `unieai/context/read` | `threadId` | context window usage (TUI `/context`) |
+| `thread/goal/get` | `threadId` | |
+
+The reads after `turn/interrupt` are the ones a TUI makes beside the
+transcript, so a browser can show everything a terminal shows. None of them
+changes anything or attaches the browser as the thread's client.
 
 Deliberately **not** available remotely, whatever the params: `config/*`,
 `fs/*`, `command/exec`, `account/*`, `login/*` and every other platform method;
