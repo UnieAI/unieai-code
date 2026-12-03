@@ -763,6 +763,7 @@ pub(crate) fn build_compacted_history_with_retain_budget(
     retain_tokens: usize,
 ) -> Vec<ResponseItemEnvelope> {
     build_compacted_history_with_limit(
+        &ActiveInputContext::from_history(history),
         history.annotated_items(),
         summary_text,
         retain_tokens,
