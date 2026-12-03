@@ -106,6 +106,8 @@ pub use crate::approvals::NetworkPolicyAmendment;
 pub use crate::approvals::NetworkPolicyRuleAction;
 pub use crate::environment::EnvironmentConfig;
 pub use crate::environment::EnvironmentConfigState;
+pub use crate::environment::EnvironmentPluginConfig;
+pub use crate::environment::EnvironmentPluginsConfig;
 pub use crate::environment::TurnEnvironmentRequest;
 pub use crate::environment::TurnEnvironmentRequests;
 pub use crate::environment::TurnEnvironmentSelection;
@@ -254,6 +256,10 @@ pub struct RealtimeAttachmentOptions {
     pub start_before: Option<SystemTime>,
     /// Applies only to existing calls; external headers require an explicit host-selected URL.
     pub existing_call_auth: RealtimeExistingCallAuth,
+    /// Let host extensions attribute accepted handoffs to this existing media call.
+    /// Set only when the host selected a trusted endpoint that authenticates the
+    /// attachment to the exact call. Never opt in from public request parameters.
+    pub attest_realtime_origin: bool,
 }
 
 /// A caller-owned realtime sideband. Dropping either direction seals input and ends
@@ -707,8 +713,9 @@ pub enum Op {
     /// Interrupt a spawned agent, respecting its configured sampling boundary.
     InterruptAgent,
 
-    /// Interrupt the named turn only if no input is queued for it.
-    /// The decision is acknowledged before cancellation finishes.
+    /// Interrupt the named turn only if no input is queued for it. This emits `TurnAborted`
+    /// without adding a synthetic `<turn_aborted>` message to the next model request. The
+    /// decision is acknowledged before cancellation finishes.
     #[debug("InterruptIfNoPendingInput {{ turn_id: {turn_id:?} }}")]
     InterruptIfNoPendingInput {
         turn_id: String,
@@ -1071,13 +1078,21 @@ impl InterAgentCommunication {
     }
 
     pub fn to_model_input_item(&self) -> ResponseItem {
+        if self.trigger_turn {
+            self.render_model_input_item("NEW_TASK")
+        } else {
+            self.to_model_input_item_as_message()
+        }
+    }
+
+    /// Render ordinary mail even when its delivery starts a turn.
+    pub fn to_model_input_item_as_message(&self) -> ResponseItem {
+        self.render_model_input_item("MESSAGE")
+    }
+
+    fn render_model_input_item(&self, message_type: &str) -> ResponseItem {
         let content = match &self.encrypted_content {
             Some(encrypted_content) => {
-                let message_type = if self.trigger_turn {
-                    "NEW_TASK"
-                } else {
-                    "MESSAGE"
-                };
                 vec![
                     AgentMessageInputContent::InputText {
                         text: format!(
@@ -1819,17 +1834,9 @@ pub enum EventMsg {
 }
 
 impl EventMsg {
-    /// Returns the ID and start time of the command this approval opens.
-    /// Stdin and network reviews have their own prompts for an existing operation.
-    pub fn command_approval_start(&self) -> Option<(&str, i64)> {
+    /// Returns the command item first exposed by a Guardian assessment.
+    pub fn guardian_command_start(&self) -> Option<(&str, i64)> {
         match self {
-            Self::ExecApprovalRequest(request)
-                if request.kind == crate::approvals::ExecApprovalKind::Command
-                    && request.approval_id.is_none()
-                    && request.network_approval_context.is_none() =>
-            {
-                Some((&request.call_id, request.started_at_ms))
-            }
             Self::GuardianAssessment(assessment)
                 if assessment.status == GuardianAssessmentStatus::InProgress
                     && matches!(
@@ -2244,12 +2251,26 @@ pub enum PrivateSessionEventPayload {
     TurnAborted(TurnAbortedEvent),
 }
 
+/// Identifies the owner and model of a Guardian response in its parent's rollout.
+#[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
+pub struct GuardianResponseAttribution {
+    pub parent_turn_id: String,
+    pub model: String,
+    /// Whether Core received an incomplete-response error with usage.
+    #[serde(default)]
+    pub incomplete_error: bool,
+}
+
 /// Exact usage and metadata reported by one upstream Responses API completion.
 ///
 /// Unlike TokenCountEvent, this is not accumulated, estimated, or replayed.
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct RawResponseCompletedEvent {
     pub response_id: String,
+    /// Rollout-only Guardian usage can come from completed or incomplete responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guardian: Option<GuardianResponseAttribution>,
     pub token_usage: Option<TokenUsage>,
     pub usage_metadata: Option<crate::ResponseUsageMetadata>,
 }
@@ -2462,6 +2483,13 @@ pub struct ModelVerificationEvent {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
 #[serde(from = "StoredTargetedModeration")]
 pub struct TargetedAnswerModeration {
+    #[serde(
+        rename = "promptWellbeingResults",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub prompt_wellbeing_results: Option<Vec<crate::items::PromptWellbeingResult>>,
     pub item_id: String,
     pub moderated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2480,6 +2508,7 @@ impl From<StoredTargetedModeration> for TargetedAnswerModeration {
     fn from(value: StoredTargetedModeration) -> Self {
         Self {
             item_id: value.item_id,
+            prompt_wellbeing_results: value.decision.prompt_wellbeing_results,
             moderated: value.decision.moderated,
             display: value.decision.display,
         }
@@ -2661,6 +2690,9 @@ pub struct TokenUsageRecord {
     pub session_id: SessionId,
     pub root_turn_id: String,
     pub response_id: String,
+    /// Model selected for this sampling request. Compaction uses the model selected at turn start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub usage: TokenUsage,
     pub turn_token_usage: TokenUsage,
     pub thread_token_usage: TokenUsage,
@@ -2800,8 +2832,19 @@ pub struct CreditsSnapshot {
     pub balance: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", rename_all = "camelCase")]
+pub enum SpendControlUnit {
+    #[default]
+    Credit,
+    Usd,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema, TS)]
 pub struct SpendControlLimitSnapshot {
+    #[serde(default)]
+    pub unit: SpendControlUnit,
     pub limit: String,
     pub used: String,
     pub remaining_percent: i32,
@@ -3310,6 +3353,8 @@ pub enum ThreadSource {
 }
 
 impl ThreadSource {
+    pub const TUI_SIDE_CHAT: &str = "tui_side_chat";
+
     pub fn as_str(&self) -> &str {
         match self {
             ThreadSource::User => "user",
@@ -3545,6 +3590,14 @@ pub enum MultiAgentVersion {
     Disabled,
     V1,
     V2,
+    V3,
+}
+
+impl MultiAgentVersion {
+    /// Whether this version uses path-addressed workers with turn-scoped execution slots.
+    pub fn uses_v2_runtime(self) -> bool {
+        matches!(self, Self::V2 | Self::V3)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]

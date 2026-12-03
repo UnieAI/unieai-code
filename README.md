@@ -32,6 +32,12 @@ also used by UnieAI Studio.
 
 ## What's new
 
+**0.0.48** (2026-12-03) — every window runs at config.toml's reasoning effort and shows
+the permissions a resumed session really has, every gateway model gets the effort dial,
+Rabi's questions allow multiple choices, and a session opened mid-turn (a second TUI or
+Remote Control's browser) shows the turn so far; edits that circle are stopped, Rabi never
+contacts DeepSeek, and upstream Codex is merged through 2026-12-03.
+
 **0.0.47** (2026-11-26) — OAuth MCP servers such as UnieAI Space work under Rabi
 Harness (sign in once with `/mcp`, tokens stay fresh), resume is several times faster,
 the model's thinking shows as one folded line, approval cards show what they ask

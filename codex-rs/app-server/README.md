@@ -278,9 +278,19 @@ instructions, use `thread/fork` followed by `turn/start`.
 ## Recorded Guardian reviews (experimental)
 
 On an idle thread, `thread/guardianReview` assesses the supplied `toolCall`
-without appending or executing it. To review an archived worker's action,
-start a dedicated ephemeral thread and load the worker's history with
-`thread/inject_items`. Supply the action and parent messages in the review request.
+without appending or executing it.
+
+With `features.guardianv3.enabled = true` at app-server startup, use
+`thread/start` to create a fresh root thread with `ephemeral: false` and
+`historyMode: "paginated"`. Inject history with `thread/inject_items`, then
+call `thread/guardianReview` with `threadId` and `toolCall`. V3 waits for
+pending history to be processed before assessing the call. Wait for the verdict
+before injecting another batch on the same thread. V3 rejects `rootEvidence`.
+
+The worker example below uses the transcript reviewer with Guardian V3 disabled
+at app-server startup. Start a dedicated ephemeral thread and inject the archived
+worker's history with `thread/inject_items`. Supply the action and parent
+messages in the review request.
 
 ```json
 {
@@ -314,6 +324,18 @@ Older servers may ignore the parent evidence and review only the injected histor
 The result measures the supplied recording under the thread's current policy,
 tool catalog and environment. It grants no permission to execute the call.
 Direct client input to V2 workers remains restricted.
+
+## Thread sampling
+
+`thread/sample` requires the `experimentalApi` opt-in. Set `stream: true` to
+receive `thread/sample/textDelta` notifications on the requesting connection.
+Each notification contains the original JSON-RPC `requestId` and a text
+`delta`. Commentary and reasoning are excluded.
+
+The final RPC response still contains the complete sample and token usage.
+Treat deltas as provisional and discard them if the request fails or the final
+`text` is null. Omit `stream` or set it to `false` to receive just the final
+response.
 
 # Thread removal
 
@@ -422,6 +444,13 @@ concurrency limit, and cooldown. Acknowledgement does not imply completion or th
 any files were compressed; failures are reported through existing logs and metrics.
 There are no progress notifications or cancellation API. Clients sharing this
 Codex home must support compressed rollout files, including shared histories.
+
+## Local Codex policy
+
+`configRequirements/read` reports the effective `allow_local` requirement in
+`requirements.allowLocal`. Clients should use `true` when `requirements` is
+`null` or an older server omits the field. The server does not yet block local
+sessions when the value is `false`.
 
 ## Model provider admission
 
@@ -584,6 +613,12 @@ Attachment creation and deletion requests using the same thread ID are serialize
 
 # Thread plugin settings
 
+In `thread/start` config, a named plugin entry such as `"notes@market": {}`
+lists the plugin. Without an explicit `enabled` flag, it inherits the default.
+
+In the effective thread config, an empty `plugins._default` means
+`enabled = true`. Omitting `plugins._default` leaves the fallback unset.
+
 Plugin summaries returned by `plugin/list`, `plugin/installed`, `plugin/read`,
 and `plugin/share/list` report effective `enabled` state. When
 `plugins._default.enabled` is configured, an explicit
@@ -599,9 +634,14 @@ Apps authentication setup without writing an `enabled` override.
 
 `thread/settings/update` and `turn/start` accept `disabledPluginIds`, a list of
 `PluginSummary.id` values from `plugin/list`, in the
-`<plugin-name>@<marketplace-name>` format. A supplied list replaces the selection;
-omission or `null` preserves it, and `[]` clears it. Saving this selection does
-not yet filter plugin capabilities.
+`<plugin-name>@<marketplace-name>` format. A supplied list replaces the selection.
+Omission or `null` preserves it, and `[]` clears it.
+
+Setting a plugin's `enabled` flag to `false` in thread or executor config
+does not by itself hide tools offered independently by Apps. With
+`disabledPluginIds`, Core also hides Apps tools whose connector IDs it can
+associate with an excluded plugin. A connector shared with another enabled
+plugin remains visible unless its canonical owner is excluded.
 
 Read the selection from `threadSettings.disabledPluginIds` in
 `thread/settings/updated` notifications, or from `disabledPluginIds` in
@@ -649,6 +689,11 @@ reuses the thread's current MCP connection and tool catalog after any pending
 runtime refresh; discovery then waits only for that server. Without `threadId`,
 discovery creates a connection for the selected server. An unknown name returns an empty page.
 Omitting `serverName` preserves full-inventory discovery.
+
+Pass `connectorId` to keep only tools whose `_meta.connector_id` or `_meta.connectorId`
+matches that string exactly. A selected server with no matching tools returns an
+empty `tools` map. The server still reports its authentication and discovery status.
+Repeat the filter on each page. Omitting it or passing `null` returns all tools.
 
 # MCP OAuth login
 
@@ -883,6 +928,39 @@ If the read reports `configServerLogin`, keep the connection open.
    if the server and proxy settings still match. Close the pipe and continue
    only after validating the requirements. Older clients can still use the
    one-shot command before and after sign-in.
+
+# Provider spend in account usage reads
+
+Set `model_providers.<id>.usage_url` to the full URL of a trusted gateway's
+`GET /v1/usage/me` endpoint. By default, `account/rateLimits/read` uses the
+current non-project configuration. Pass `threadId` to select a loaded thread's
+provider, including any thread-specific provider definition. The returned
+limits are shared by the provider account across threads.
+
+A provider with `usage_url` uses its own credentials and skips ChatGPT usage
+and reset credits. Provider errors never fall back to a different account.
+A first-party thread reads ChatGPT account limits.
+
+If the thread's provider has neither `usage_url` nor first-party authentication, the
+request fails with code `-32600` and `error.data.reason` set to
+`"usageUnavailable"`. Clients can hide usage for that thread and should not
+retry without `threadId`, which could return a different account's limits.
+Unknown threads and gateway request failures do not carry this reason. Omitting
+`threadId` or passing `null` preserves the existing account backend behavior
+when the default provider has no `usage_url`.
+
+Monthly spend is in `rateLimits.individualLimit` and the corresponding
+`rateLimitsByLimitId` entry. The provider returns `unit: "usd"`, exact decimal
+strings for `used` and `limit`, an integer `remainingPercent`, and `resetsAt`
+in Unix seconds. A zero cap has 0% remaining. For an uncapped user, `limit`
+is `"unlimited"` and `remainingPercent` is 100 for compatibility. Clients
+should display the amount spent and skip percentage bars and threshold warnings
+for unlimited users. Rounded usage can leave 0% remaining before the cap is hit.
+Use `rateLimits.spendControlReached` (the gateway's `reached` flag) to check
+whether the cap has been reached. Both rolling windows stay null.
+
+ChatGPT spend controls also carry `unit` (`"credit"` or `"usd"`). When an
+older server omits it, clients should assume `"credit"`.
 
 # Item history anchors
 

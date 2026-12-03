@@ -7,12 +7,21 @@
 use super::*;
 use crate::app_backtrack::SIDE_EDIT_PREVIOUS_UNAVAILABLE_MESSAGE;
 use crate::keymap::KeymapContextSet;
-use crate::keymap::bindings_for_action;
-use crate::keymap::keymap_action_ids;
 
 mod select_mode;
 
 impl App {
+    pub(super) fn resolve_key_layout(&self, tui: &tui::Tui, key: KeyEvent) -> KeyEvent {
+        self.keymap
+            .resolve_layout(key, &self.key_chord_matcher, || {
+                self.key_chord_contexts(tui)
+            })
+    }
+
+    pub(super) fn overlay_owns_input(&self) -> bool {
+        self.overlay.is_some()
+    }
+
     pub(super) fn should_recover_vim_insert_escape(
         &self,
         tui: &tui::Tui,
@@ -39,7 +48,7 @@ impl App {
         // bindings and either stroke of a chord win; inactive bindings do not consume input.
         cfg!(unix)
             && !self.enhanced_keys_supported
-            && self.overlay.is_none()
+            && !self.overlay_owns_input()
             && !self.transcript_view.is_search_editing()
             && insert_escape
             && matches!(key_event.code, KeyCode::Char(_))
@@ -55,12 +64,7 @@ impl App {
                 && self.chat_widget.composer_text_with_pending().is_empty()
                 && (previous_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)
                     || next_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)))
-            && !keymap_action_ids()
-                .filter(|action| active_contexts.contains_action(*action))
-                .any(|action| {
-                    bindings_for_action(&self.keymap, action.context.config_name(), action.action)
-                        .is_some_and(|bindings| bindings.is_pressed(key_event))
-                })
+            && !self.keymap.has_single_binding(key_event, active_contexts)
             && !matches!(
                 self.key_chord_matcher.clone().advance(
                     key_event,
@@ -170,7 +174,7 @@ impl App {
         let was_pending = self.key_chord_matcher.is_pending();
         if !was_pending
             && self.workspace_center_owns_input()
-            && self.agents_overview_binding_matches(key_event)
+            && self.keymap.agents_binding_matches(key_event)
         {
             return Some(key_event);
         }
@@ -260,7 +264,7 @@ impl App {
             && self.sidebar_chooser_available()
     }
 
-    fn key_chord_contexts(&self, tui: &tui::Tui) -> crate::keymap::KeymapContextSet {
+    pub(super) fn key_chord_contexts(&self, tui: &tui::Tui) -> crate::keymap::KeymapContextSet {
         let contexts = self.active_keymap_contexts();
         if !self.conversation_focus_available(tui) {
             return contexts;
@@ -309,15 +313,6 @@ impl App {
         } else {
             contexts
         }
-    }
-
-    pub(super) fn agents_overview_binding_matches(&self, key: KeyEvent) -> bool {
-        keymap_action_ids()
-            .filter(|id| id.context == crate::keymap::KeymapContext::Agents)
-            .any(|id| {
-                bindings_for_action(&self.keymap, id.context.config_name(), id.action)
-                    .is_some_and(|bindings| bindings.is_pressed(key))
-            })
     }
 
     pub(super) fn active_keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
@@ -480,6 +475,14 @@ impl App {
         tui.frame_requester().schedule_frame();
     }
 
+    /// Windows can decode Enter alongside Ctrl+G. Keep it queued until the
+    /// editor accepts or rejects the handoff, while still servicing redraws.
+    pub(super) fn defer_input_for_editor(&self) -> bool {
+        cfg!(windows)
+            && self.overlay.is_none()
+            && self.chat_widget.external_editor_state() != ExternalEditorState::Closed
+    }
+
     pub(super) fn request_external_editor_launch(&mut self, tui: &mut tui::Tui) {
         self.chat_widget
             .empty_state_animation
@@ -541,6 +544,15 @@ impl App {
     ) {
         let activation_key = self.routed_key_activation.take();
         if self.chat_widget.fork_in_progress {
+            return;
+        }
+        if key_event.code == KeyCode::Esc
+            && key_event.modifiers.is_empty()
+            && key_event.kind == KeyEventKind::Press
+            && self.scrollback_cycle_pending()
+        {
+            self.sidebar_mut().cancel_scrollback_cycle();
+            tui.frame_requester().schedule_frame();
             return;
         }
         if self.chat_widget.has_provider_error()
@@ -690,8 +702,8 @@ impl App {
             } else {
                 None
             };
-            let mut running_side_thread_id =
-                running_thread_id.filter(|thread_id| self.side_threads.contains_key(thread_id));
+            let mut running_side_thread_id = running_thread_id
+                .filter(|thread_id| self.threads.side_threads.contains_key(thread_id));
             if running_side_thread_id.is_none() {
                 running_side_thread_id = self.running_side_thread_id().await;
             }
@@ -796,6 +808,16 @@ impl App {
             }
         }
 
+        if self.scrollback_cycle_pending()
+            && !crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key_event)
+        {
+            let action = self
+                .chat_widget
+                .handle_restricted_key(key_event, RestrictedInputMode::DraftHandoff);
+            self.handle_widget_key_action(tui, action);
+            return;
+        }
+
         if self.should_handle_unavailable_thread_key(key_event) {
             self.chat_widget
                 .handle_restricted_key(key_event, RestrictedInputMode::UnavailableThread);
@@ -820,7 +842,7 @@ impl App {
                 let action = self
                     .chat_widget
                     .handle_key_event_with_activation_key(key_event, activation_key);
-                self.handle_clipboard_key_action(tui, action);
+                self.handle_widget_key_action(tui, action);
             }
             return;
         }
@@ -857,13 +879,20 @@ impl App {
                 let action = self
                     .chat_widget
                     .handle_key_event_with_activation_key(key_event, activation_key);
-                self.handle_clipboard_key_action(tui, action);
+                self.handle_widget_key_action(tui, action);
             }
             _ => {
                 self.chat_widget
                     .handle_key_event_with_activation_key(key_event, activation_key);
             }
         };
+    }
+
+    pub(super) fn is_side_toggle(&self, key: KeyEvent) -> bool {
+        let bindings = &self.keymap.app.toggle_side_conversation;
+        bindings.is_pressed(key)
+            || bindings.contains(&crate::key_hint::ctrl(KeyCode::Char('/')))
+                && crate::key_hint::ctrl(KeyCode::Char('7')).is_press(key)
     }
 
     pub(crate) async fn handle_shared_app_keymap_action(
@@ -884,14 +913,16 @@ impl App {
         {
             return true;
         }
-        let side_toggle_bindings = &self.keymap.app.toggle_side_conversation;
-        if side_toggle_bindings.is_pressed(key_event)
-            || side_toggle_bindings.contains(&crate::key_hint::ctrl(KeyCode::Char('/')))
-                && crate::key_hint::ctrl(KeyCode::Char('7')).is_press(key_event)
-        {
-            if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
-                self.chat_widget
-                    .add_error_message(format!("Failed to switch side conversation: {err}"));
+        if self.is_side_toggle(key_event) {
+            if let Some(parent) = self.current_displayed_thread_id()
+                && self.sidebar_parent() == Some(parent)
+                && self.can_cycle_scrollback_chats()
+                && app_server.can_list_saved_side_chats(parent)
+            {
+                self.discover_saved_chats(app_server, parent, /*cycle*/ true);
+                tui.frame_requester().schedule_frame();
+            } else {
+                self.advance_conversation(tui, app_server).await;
             }
             return true;
         }

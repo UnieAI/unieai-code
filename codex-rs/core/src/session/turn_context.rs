@@ -23,6 +23,7 @@ use arc_swap::ArcSwap;
 use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::ResolvedPluginMetricsOperation;
 use codex_core_plugins::TrustedPluginRoots;
+use codex_exec_server::Environment;
 use codex_exec_server::ExecutorFileSystem;
 use codex_extension_api::SelectedPluginSnapshot;
 use codex_file_system::EnvironmentAccess;
@@ -360,6 +361,7 @@ impl std::fmt::Debug for TurnEnvironment {
 /// Request options for one turn, separate from persistent thread settings.
 #[derive(Default)]
 pub(crate) struct NewTurnContextOptions {
+    pub(crate) client_turn_id: Option<String>,
     pub(crate) direct_only_tool_namespaces: Option<Vec<String>>,
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
@@ -368,10 +370,15 @@ pub(crate) struct NewTurnContextOptions {
     pub(crate) goal_daybreak: Option<crate::GoalDaybreakSnapshot>,
 }
 
+/// Unrecorded input shared with cleanup, even after the active task is detached.
+#[derive(Clone)]
+struct PendingInitialInput(Vec<TurnInput>);
+
 /// The context needed for a single turn of the thread.
 #[derive(Debug)]
 pub struct TurnContext {
     pub(crate) sub_id: String,
+    client_turn_id: Option<String>,
     pub(crate) trace_id: Option<String>,
     /// Call state at turn creation; model requests use the `StepContext` snapshot.
     pub(crate) realtime_active: bool,
@@ -453,6 +460,17 @@ enum TurnContextBuildMode {
 }
 
 impl TurnContext {
+    pub(crate) fn park_initial_input(&self, input: Vec<TurnInput>) {
+        let previous = self.extension_data.insert(PendingInitialInput(input));
+        debug_assert!(previous.is_none());
+    }
+
+    pub(crate) fn take_initial_input(&self) -> Option<Vec<TurnInput>> {
+        self.extension_data
+            .remove::<PendingInitialInput>()
+            .map(|input| Arc::unwrap_or_clone(input).0)
+    }
+
     /// Returns the resolved causal root for this admitted turn.
     pub(crate) fn root_turn_id(&self) -> String {
         self.turn_metadata_state
@@ -478,6 +496,7 @@ impl TurnContext {
 
         Self {
             sub_id,
+            client_turn_id: None,
             trace_id: current_span_trace_id(),
             realtime_active: self.realtime_active,
             code_mode_available: self.code_mode_available,
@@ -618,6 +637,7 @@ impl TurnContext {
     pub(crate) fn attribution(&self) -> codex_history::TurnAttribution {
         codex_history::TurnAttribution {
             turn_id: self.sub_id.clone(),
+            client_turn_id: self.client_turn_id.clone(),
             turn_trigger: self.turn_metadata_state.current_turn_trigger(),
             parent_turn_id: self.turn_metadata_state.parent_turn_id(),
             initiating_agent_path: self.turn_metadata_state.initiating_agent_path().cloned(),
@@ -752,8 +772,27 @@ impl TurnContext {
     ) -> Option<PluginCommandAttribution> {
         self.extension_data
             .get::<TrustedPluginRoots>()?
-            .resolve_executor_attribution(command, cwd, file_system)
+            .resolve_executor_attribution(command, cwd, file_system, /*sandbox*/ None)
             .await
+    }
+
+    pub(crate) async fn plugin_attribution_for_remote_approval(
+        &self,
+        command: &[String],
+        cwd: &PathUri,
+        environment: &TurnEnvironment,
+    ) -> Option<PluginCommandAttribution> {
+        let roots = self.extension_data.get::<TrustedPluginRoots>()?;
+        let fs = environment.environment().get_filesystem_without_reconnect();
+        let grants = self.granted_permissions(&environment.selection.environment_id);
+        let sandbox = environment.sandbox_context(grants);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            roots.resolve_executor_attribution(command, cwd, fs.as_ref(), Some(&sandbox)),
+        )
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Legacy: returns the frozen initial-turn approval policy.
@@ -914,6 +953,7 @@ impl TurnContext {
 
         Self {
             sub_id: self.sub_id.clone(),
+            client_turn_id: self.client_turn_id.clone(),
             trace_id: self.trace_id.clone(),
             realtime_active: self.realtime_active,
             code_mode_available: self.code_mode_available,
@@ -1193,6 +1233,7 @@ impl Session {
         extension_data.insert(skills_snapshot);
         TurnContext {
             sub_id,
+            client_turn_id: None,
             trace_id: current_span_trace_id(),
             realtime_active: false,
             code_mode_available: true,
@@ -1521,6 +1562,7 @@ impl Session {
         );
         turn_context.realtime_active = self.conversation.running_state().await.is_some();
 
+        turn_context.client_turn_id = options.client_turn_id;
         turn_context.final_output_json_schema = options.final_output_json_schema;
         turn_context.prompt_cache_ttl = options.prompt_cache_ttl;
         turn_context.cyber_access_program =

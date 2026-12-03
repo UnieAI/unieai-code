@@ -77,10 +77,11 @@ impl AppServerSession {
         )
         .await?
         .map(|config| {
+            // Same built-in default the UnieAI config loader uses.
             config
                 .config
                 .model_provider
-                .unwrap_or_else(|| "openai".to_string())
+                .unwrap_or_else(|| codex_model_provider_info::UNIEAI_PROVIDER_ID.to_string())
         }))
     }
 }
