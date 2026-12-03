@@ -1,0 +1,64 @@
+name: unieai-0048-upstream-ci-temp
+on:
+  push:
+    branches: [ci/release-0048-upstream]
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CI: 'true'
+      RUST_MIN_STACK: '8388608'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /mnt/swap || sudo fallocate -l 16G /swap
+          f=$(ls /mnt/swap 2>/dev/null || echo /swap); sudo chmod 600 $f; sudo mkswap $f; sudo swapon $f; df -h /
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+      - uses: astral-sh/setup-uv@v6
+      - name: cargo check (workspace, all targets)
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          cargo check --workspace --all-targets --keep-going --message-format short > ../check.log 2>&1; echo "check exit $?" | tee -a ../check.log
+          grep -E '^(error|warning: unused)' ../check.log | sort | uniq -c | sort -rn | head -50
+          grep -cE '^[^ ]+:[0-9]+:[0-9]+: error' ../check.log || true
+          grep -E ': error' ../check.log | head -120
+      - name: regenerate app-server schema
+        if: always()
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          python3 app-server-protocol/scripts/write_schema_fixtures.py > ../schema.log 2>&1; echo "schema exit $?" | tee -a ../schema.log
+          python3 app-server-protocol/scripts/write_schema_fixtures.py --experimental >> ../schema.log 2>&1; echo "schema-exp exit $?" | tee -a ../schema.log
+          tail -30 ../schema.log
+          cd .. && git add -A codex-rs/app-server-protocol/schema sdk && git diff --cached --binary > schema.patch; git diff --cached --stat | tail -5
+      - name: tests
+        if: always()
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          for p in codex-protocol codex-app-server-protocol codex-models-manager codex-exec codex-cli; do
+            timeout 60m cargo test -p $p --no-fail-fast > ../test-$p.log 2>&1; echo "$p exit $?"
+            grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. FAILED' ../test-$p.log | sort -u | head -40
+          done
+          timeout 150m cargo test -p codex-tui --no-fail-fast > ../tui.log 2>&1 || echo "tui exit $?"
+          grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../tui.log | sort -u > ../tui-results.txt
+          echo "tui ok=$(grep -c ' ok$' ../tui-results.txt) failed=$(grep -c 'FAILED$' ../tui-results.txt)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-ci
+          path: |
+            check.log
+            schema.log
+            schema.patch
+            test-*.log
+            tui.log
+            tui-results.txt
