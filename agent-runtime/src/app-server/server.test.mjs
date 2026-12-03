@@ -820,3 +820,22 @@ test("a thread whose engine has no exec sessions lists none and stops none", asy
   assert.deepEqual(await h["thread/backgroundTerminals/terminate"]({ threadId: thread.id, processId: "1" }), { terminated: false });
   assert.deepEqual(await h["thread/backgroundTerminals/clean"]({ threadId: thread.id }), {});
 });
+
+test("a resumed thread reports the approval and effort it runs with, not the resuming window's", async () => {
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async () => {} }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", approvalPolicy: "on-request", sandbox: "workspace-write" }, ctx);
+  assert.equal(started.approvalPolicy, "on-request");
+  assert.equal(started.reasoningEffort, null, "no effort chosen yet: rabi's default");
+  const id = started.thread.id;
+  // Window A: /permissions → full access, never ask; /model → max effort.
+  await h["thread/settings/update"]({ threadId: id, approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, effort: "max" }, ctx);
+  // Window B resumes it with its own config's defaults.
+  const resumed = await h["thread/resume"]({ threadId: id, excludeTurns: true }, ctx);
+  assert.equal(resumed.approvalPolicy, "never", "it never asks, so it must not read on-request");
+  assert.equal(resumed.reasoningEffort, "max");
+  assert.equal(resumed.sandbox.type, "dangerFullAccess");
+  // A resume that asks for asking again gets it, and says so.
+  const again = await h["thread/resume"]({ threadId: id, excludeTurns: true, approvalPolicy: "untrusted" }, ctx);
+  assert.equal(again.approvalPolicy, "untrusted");
+});
