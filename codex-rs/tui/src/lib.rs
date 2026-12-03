@@ -1577,13 +1577,8 @@ async fn run_ratatui_app(
             shutdown_startup_session(app_server.take(), &mut terminal_restore_guard).await;
             let _ = tui.terminal.clear();
             return Ok(AppExitInfo {
-                token_usage: crate::token_usage::TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                archive_warnings: Vec::new(),
-                disconnect_info: None,
-                update_action: None,
                 exit_reason: ExitReason::EngineSwitched,
+                ..Default::default()
             });
         }
         #[cfg(target_os = "windows")]
