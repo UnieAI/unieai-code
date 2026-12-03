@@ -615,6 +615,7 @@ other non-default provider fields are not supported"
             name: UNIEAI_PROVIDER_NAME.into(),
             base_url,
             model_catalog_url: None,
+            usage_url: None,
             env_key: Some("UNIEAI_API_KEY".into()),
             env_key_instructions: Some(
                 "Create an API key in UnieAI Studio (https://studio.unieai.com) and export it as UNIEAI_API_KEY."
