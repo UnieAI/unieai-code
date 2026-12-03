@@ -1,0 +1,57 @@
+name: unieai-0048-baseline-ci-temp
+on:
+  push:
+    branches: [ci/release-0048-baseline]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [crates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CI: 'true'
+      RUST_MIN_STACK: '8388608'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost
+          sudo fallocate -l 16G /mnt/swap || sudo fallocate -l 16G /swap
+          f=$(ls /mnt/swap 2>/dev/null || echo /swap); sudo chmod 600 $f; sudo mkswap $f; sudo swapon $f; df -h /
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+      - name: system libraries
+        run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcap-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev bubblewrap
+      - name: tests
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          set +e
+          if [ "${{ matrix.part }}" = crates ]; then
+            for p in codex-protocol codex-app-server-protocol codex-models-manager codex-login codex-exec codex-cli codex-core; do
+              timeout 70m cargo test -p $p --no-fail-fast -j 2 > ../test-$p.log 2>&1 && echo "$p exit 0" || echo "$p exit $?"
+              grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../test-$p.log | sort -u > ../results-$p.txt
+              echo "$p ok=$(grep -c ' ok$' ../results-$p.txt) failed=$(grep -c 'FAILED$' ../results-$p.txt)"
+              df -h / | tail -1
+            done
+          else
+            timeout 200m cargo test -p codex-tui --no-fail-fast -j 2 > ../test-codex-tui.log 2>&1 || echo "tui exit $?"
+            grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../test-codex-tui.log | sort -u > ../results-codex-tui.txt
+            echo "tui ok=$(grep -c ' ok$' ../results-codex-tui.txt) failed=$(grep -c 'FAILED$' ../results-codex-tui.txt)"
+          fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baseline-${{ matrix.part }}
+          path: |
+            results-*.txt
+            test-*.log
