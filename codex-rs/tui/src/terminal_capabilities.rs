@@ -8,6 +8,9 @@ mod resize_reflow_cap;
 #[cfg(unix)]
 mod terminal_identity;
 pub(crate) mod terminal_probe;
+#[cfg(all(test, unix))]
+#[path = "terminal_capabilities_tests.rs"]
+mod tests;
 mod tmux;
 mod tmux_clipboard;
 
@@ -37,6 +40,11 @@ pub(crate) fn is_wsl_session() -> bool {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn is_wsl_session() -> bool {
     false
+}
+
+/// Image paste can invoke the Windows clipboard helper for this session.
+pub(crate) fn needs_image_paste_worker() -> bool {
+    is_wsl_session()
 }
 
 pub(crate) fn is_ssh_session() -> bool {
@@ -83,6 +91,57 @@ fn zellij_session() -> bool {
     ["ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_VERSION"]
         .iter()
         .any(|key| std::env::var_os(key).is_some())
+}
+
+fn direct_stdout() -> bool {
+    std::io::stdout().is_terminal() && !screen_active()
+}
+
+fn is_direct_terminal(terminal: &TerminalInfo, term: Option<&str>) -> bool {
+    terminal.multiplexer.is_none()
+        && !term.is_some_and(|term| {
+            term == "dumb" || term.starts_with("screen") || term.starts_with("tmux")
+        })
+}
+
+fn direct_terminal_name() -> Option<TerminalName> {
+    let terminal = terminal_info();
+    (direct_stdout() && is_direct_terminal(&terminal, std::env::var("TERM").ok().as_deref()))
+        .then_some(terminal.name)
+}
+
+#[cfg(unix)]
+pub(crate) fn supports_live_palette() -> bool {
+    direct_stdout()
+        && live_palette_supported(
+            &terminal_info(),
+            std::env::var("TERM").ok().as_deref(),
+            is_ssh_session(),
+        )
+}
+
+#[cfg(unix)]
+fn live_palette_supported(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
+    !ssh && is_direct_terminal(terminal, term)
+        && matches!(
+            terminal.name,
+            TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex
+        )
+}
+
+/// A terminal's explicit bidi mode overrides assumptions about its renderer.
+/// Silence or an unrecognized mode alone cannot rule out native or partial RTL.
+pub(crate) fn needs_bidi_layout(implicit_bidi: Option<bool>) -> bool {
+    let Some(name) = direct_terminal_name() else {
+        return false;
+    };
+    if let Some(implicit) = implicit_bidi {
+        return !implicit;
+    }
+    matches!(
+        name,
+        TerminalName::WindowsTerminal | TerminalName::Ghostty | TerminalName::Alacritty
+    )
 }
 
 #[cfg(unix)]
@@ -177,6 +236,26 @@ impl ClipboardCapabilities {
     }
 }
 
+/// Prefer Alt+V if Windows-hosted VS Code might consume Ctrl+Alt+V as AltGr.
+pub(crate) fn image_paste_shortcut() -> crate::key_hint::KeyBinding {
+    image_paste_shortcut_for(is_wsl_session().then(keyboard_modes::detect_vscode_terminal))
+}
+
+fn image_paste_shortcut_for(
+    wsl_host: Option<keyboard_modes::VscodeDetection>,
+) -> crate::key_hint::KeyBinding {
+    use crate::key_hint;
+    use crossterm::event::KeyCode;
+    use keyboard_modes::VscodeDetection;
+
+    let key = KeyCode::Char('v');
+    match wsl_host {
+        None => key_hint::ctrl(key),
+        Some(VscodeDetection::Other) => key_hint::ctrl_alt(key),
+        Some(VscodeDetection::VsCode | VscodeDetection::Unknown) => key_hint::alt(key),
+    }
+}
+
 pub(crate) fn forwards_copy_shortcut() -> bool {
     forwards_copy_shortcut_for(&terminal_info())
 }
@@ -254,14 +333,14 @@ pub(crate) fn paste_owner() -> PasteOwner {
     }
 }
 
-pub(crate) fn primary_selection_available() -> bool {
-    cfg!(target_os = "linux")
-        && std::env::var_os("DISPLAY").is_some()
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && !is_ssh_session()
-        && !is_tmux_session()
-        && !is_wsl_session()
-        && !matches!(paste_owner(), PasteOwner::Terminal(_))
+#[cfg(target_os = "linux")]
+mod primary;
+#[cfg(target_os = "linux")]
+pub(crate) use primary::detect_primary_selection;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn detect_primary_selection() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    Default::default()
 }
 
 pub(crate) fn title_encoding() -> crate::terminal_title::TitleEncoding {
@@ -282,11 +361,7 @@ pub(crate) enum WebLinkDisplay {
 }
 
 pub(crate) fn web_link_display(terminal: &TerminalInfo, term: Option<&str>) -> WebLinkDisplay {
-    if terminal.multiplexer.is_some()
-        || term.is_some_and(|term| {
-            term == "dumb" || term.starts_with("screen") || term.starts_with("tmux")
-        })
-    {
+    if !is_direct_terminal(terminal, term) {
         return WebLinkDisplay::WithDestination;
     }
     match terminal.name {
@@ -310,7 +385,7 @@ pub(crate) fn web_link_display(terminal: &TerminalInfo, term: Option<&str>) -> W
 }
 
 pub(crate) fn detect_web_link_display() -> WebLinkDisplay {
-    if !std::io::stdout().is_terminal() || screen_active() {
+    if !direct_stdout() {
         return WebLinkDisplay::WithDestination;
     }
     web_link_display(&terminal_info(), std::env::var("TERM").ok().as_deref())

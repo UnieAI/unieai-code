@@ -13,9 +13,11 @@ async fn app_with_running_agent(thread_id: ThreadId) -> Result<Box<App>> {
     // The resident panel is opt-in; these tests cover it.
     app.config.tui_agent_tree = true;
     app.primary_thread_id = Some(thread_id);
-    app.thread_event_channels
+    app.threads
+        .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 8));
-    app.agent_navigation
+    app.threads
+        .agent_navigation
         .upsert(thread_id, None, None, /*is_closed*/ false);
     Box::pin(
         app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-1")),
@@ -24,7 +26,8 @@ async fn app_with_running_agent(thread_id: ThreadId) -> Result<Box<App>> {
     app.agent_activity
         .insert(thread_id, "$ echo one".to_string());
     assert!(
-        app.agent_navigation
+        app.threads
+            .agent_navigation
             .get(&thread_id)
             .is_some_and(|entry| entry.is_running)
     );
@@ -43,7 +46,8 @@ async fn turn_completion_returns_the_agent_row_to_idle() -> Result<()> {
     .await?;
 
     assert!(
-        app.agent_navigation
+        app.threads
+            .agent_navigation
             .get(&thread_id)
             .is_some_and(|entry| !entry.is_running)
     );
@@ -66,7 +70,8 @@ async fn idle_status_stops_the_agent_row_without_turn_completion() -> Result<()>
     .await?;
 
     assert!(
-        app.agent_navigation
+        app.threads
+            .agent_navigation
             .get(&thread_id)
             .is_some_and(|entry| !entry.is_running)
     );
@@ -83,12 +88,14 @@ async fn app_with_running_subagent(main: ThreadId, child: ThreadId) -> Result<Bo
     app.primary_thread_id = Some(main);
     app.active_thread_id = Some(main);
     for thread_id in [main, child] {
-        app.thread_event_channels
+        app.threads
+            .thread_event_channels
             .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 8));
     }
-    app.agent_navigation
+    app.threads
+        .agent_navigation
         .upsert(main, None, None, /*is_closed*/ false);
-    app.agent_navigation.upsert(
+    app.threads.agent_navigation.upsert(
         child,
         Some("date_check".to_string()),
         None,
@@ -235,9 +242,11 @@ async fn a_lone_main_row_is_not_shown() -> Result<()> {
     app.config.tui_agent_tree = true;
     app.primary_thread_id = Some(main);
     app.active_thread_id = Some(main);
-    app.thread_event_channels
+    app.threads
+        .thread_event_channels
         .insert(main, ThreadEventChannel::new(/*capacity*/ 8));
-    app.agent_navigation
+    app.threads
+        .agent_navigation
         .upsert(main, None, None, /*is_closed*/ false);
     Box::pin(app.enqueue_thread_notification(main, turn_started_notification(main, "turn-1")))
         .await?;

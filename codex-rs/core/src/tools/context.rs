@@ -130,6 +130,10 @@ pub struct ToolInvocation {
     pub(crate) environments: ToolEnvironments,
 }
 
+impl codex_tools::ToolInput for ToolInvocation {
+    type Call<'a> = Self;
+}
+
 /// Identity of the model call that started a tool invocation, retained across code-mode waits.
 #[derive(Clone)]
 pub(crate) struct ToolCallOrigin {
@@ -218,6 +222,10 @@ impl ToolOutput for McpToolOutput {
 
     fn code_mode_result(&self, payload: &ToolPayload) -> CodeModeToolResult {
         self.result.code_mode_result(payload)
+    }
+
+    fn mcp_result(&self) -> Option<&CallToolResult> {
+        Some(&self.result)
     }
 
     fn tool_result_metadata(&self) -> ToolResultMetadata {
@@ -345,10 +353,6 @@ impl FunctionToolOutput {
             post_tool_use_response: None,
         }
     }
-
-    pub fn into_text(self) -> String {
-        function_call_output_content_items_to_text(&self.body).unwrap_or_default()
-    }
 }
 
 impl ToolOutput for FunctionToolOutput {
@@ -412,6 +416,27 @@ pub struct AbortedToolOutput {
     pub message: String,
 }
 
+impl AbortedToolOutput {
+    pub(crate) fn by_user(tool_name: &ToolName, secs: f32) -> Self {
+        if tool_name.is_default_namespace() && tool_name.name == "exec_command" {
+            return Self::exec_command(secs);
+        }
+        Self::user(secs)
+    }
+
+    pub(crate) fn user(secs: f32) -> Self {
+        Self {
+            message: format!("aborted by user after {secs:.1}s"),
+        }
+    }
+
+    pub(crate) fn exec_command(secs: f32) -> Self {
+        Self {
+            message: format!("Wall time: {secs:.1} seconds\naborted by user"),
+        }
+    }
+}
+
 impl ToolOutput for AbortedToolOutput {
     fn was_aborted(&self) -> bool {
         true
@@ -458,8 +483,8 @@ pub struct ExecCommandToolOutput {
     pub exit_code: Option<i32>,
     pub original_token_count: Option<usize>,
     pub hook_command: Option<String>,
-    /// Local execution cwd retained for PostToolUse, independent of the collecting
-    /// turn. Remote commands leave this unset to retain the host hook cwd.
+    /// Effective execution cwd retained for PostToolUse, independent of the collecting
+    /// turn. Hook dispatch retains the host fallback for remote tools' local hooks.
     pub tool_cwd: Option<PathUri>,
 }
 

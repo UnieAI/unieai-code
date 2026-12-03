@@ -5,7 +5,6 @@ use codex_analytics::IncompleteReason;
 use codex_async_utils::THREAD_STACK_SIZE_BYTES;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::openai_models::GuardianScope;
-use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ReviewDecision;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -56,20 +55,6 @@ pub(crate) fn decide_approval(
 ) -> futures::future::BoxFuture<'static, Option<ReviewDecision>> {
     let mut context: GuardianReviewContext = context.into();
     let request: ReviewAction = request.into();
-    let bind_reviewer = |session: &Session| {
-        session
-            .services
-            .thread_extension_data
-            .get::<Arc<dyn crate::guardian_review::AttachedReviewer>>()
-            .map(|reviewer| Arc::clone(reviewer.as_ref()).bind())
-    };
-    // Only Never can grant full access. Bind other requests before scheduling as usual.
-    let may_have_full_access = context.approval_policy == AskForApproval::Never;
-    let attached_reviewer = if may_have_full_access {
-        None
-    } else {
-        bind_reviewer(&session)
-    };
     // Bind the invocation before scheduling. Async review cleanup can outlive
     // the decision, but must not extend the time blocking this tool.
     let review_timing = if context
@@ -155,13 +140,18 @@ pub(crate) fn decide_approval(
             context.approval_policy,
             &turn.config.permissions.effective_permission_profile(),
         );
-        let attached_reviewer = if may_have_full_access && !full_access {
-            bind_reviewer(&session)
+        let attached_reviewer = if full_access {
+            None
         } else {
-            attached_reviewer
+            session
+                .services
+                .thread_extension_data
+                .get::<Arc<dyn crate::guardian_review::AttachedReviewer>>()
+                .map(|reviewer| Arc::clone(reviewer.as_ref()))
         };
-        let mut require_synchronous_review =
-            options.require_synchronous_review || attached_reviewer.is_some();
+        let mut require_synchronous_review = options.require_synchronous_review
+            || context.hook_rewrote_input
+            || attached_reviewer.is_some();
         let host_deadline = session.host_guardian_context().map(|_| {
             codex_guardian_reviewer::ReviewDeadline::from_timeout(
                 turn.config.guardian_review_timeout,
@@ -198,6 +188,7 @@ pub(crate) fn decide_approval(
             }
         }
         let retried = reasons.retry.is_some();
+        let request = Arc::new(request);
         let decision = codex_guardian_reviewer::ReviewRequest {
             sampling_model: &context.model_info.slug,
             turn_id: &turn.sub_id,
@@ -207,7 +198,7 @@ pub(crate) fn decide_approval(
                 session: Arc::clone(&session),
                 history_reset: history_reset.clone(),
                 context: context.clone(),
-                request: request.clone(),
+                request: Arc::clone(&request),
                 reasons,
                 options,
             },

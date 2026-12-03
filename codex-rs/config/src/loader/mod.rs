@@ -254,6 +254,7 @@ pub async fn load_config_layers_state(
             &overrides,
             strict_config,
             bundle_requirements_layers,
+            applied_config_server.as_ref(),
         )
         .await?;
     let mut startup_warnings = loaded_config_layers.startup_warnings.clone();
@@ -532,7 +533,9 @@ pub async fn load_config_layers_state(
     let mut config_layer_stack =
         ConfigLayerStack::new(layers, requirements, config_requirements_toml.into_toml())?
             .with_cloud_config_binding(cloud_config_binding)
-            .with_applied_config_server(applied_config_server)
+            .with_applied_config_server(
+                applied_config_server.map(|server| server.configured().clone()),
+            )
             .with_user_and_project_exec_policy_rules_ignored(
                 ignore_user_and_project_exec_policy_rules,
             );
@@ -1386,18 +1389,34 @@ fn sanitize_project_config(
         {
             ignored_keys.push("features.shell_snapshot".to_string());
         }
+        // Serde also accepts positional arrays for these structs. Project overrides
+        // must use named settings so the user-only fields below can be filtered.
+        if features.get("guardianv3").is_some_and(TomlValue::is_array) {
+            features.remove("guardianv3");
+            ignored_keys.push("features.guardianv3".to_string());
+        }
         if let Some(guardian) = features
             .get_mut("guardianv3")
             .and_then(TomlValue::as_table_mut)
         {
-            if guardian.remove("max_instruction_tokens").is_some() {
-                ignored_keys.push("features.guardianv3.max_instruction_tokens".to_string());
+            for key in [
+                "max_instruction_tokens",
+                "shadow_board_limit_mib",
+                "shadow_enabled",
+            ] {
+                if guardian.remove(key).is_some() {
+                    ignored_keys.push(format!("features.guardianv3.{key}"));
+                }
             }
             for (section, key) in [
                 ("housekeeper", "routing_instructions"),
                 ("reviewer", "retrieval_instructions"),
             ] {
-                if let Some(settings) = guardian.get_mut(section).and_then(TomlValue::as_table_mut)
+                if guardian.get(section).is_some_and(TomlValue::is_array) {
+                    guardian.remove(section);
+                    ignored_keys.push(format!("features.guardianv3.{section}"));
+                } else if let Some(settings) =
+                    guardian.get_mut(section).and_then(TomlValue::as_table_mut)
                     && settings.remove(key).is_some()
                 {
                     ignored_keys.push(format!("features.guardianv3.{section}.{key}"));
@@ -1415,6 +1434,8 @@ fn sanitize_project_config(
             "respect_system_proxy",
             "system_proxy_fallback",
             "credential_masking",
+            // A quoted dotted key is a literal feature name, outside the table above.
+            "guardianv3.shadow_enabled",
         ] {
             if features.remove(key).is_some() {
                 ignored_keys.push(format!("features.{key}"));

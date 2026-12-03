@@ -14,6 +14,7 @@
 //! search, or blocking view. The app reads clipboard text asynchronously and delivers a normal
 //! paste only while the same thread, draft, and cursor remain eligible. Intervening input or focus
 //! loss cancels the pending paste; a late clipboard result cannot overwrite newer input.
+//! Pending WSL image pastes track disjoint edits, preserve selection and guard submission.
 //! The live voice strip renders after effort ignition, followed by the Astra sparkle when eligible.
 //! Owned transcripts keep persistent status below the composer and hints on a separate final row.
 //! Shortcut help opens a grouped action list above the composer and can switch to a keyboard.
@@ -37,7 +38,8 @@
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
-//! Confirmed `$` picker selections inform future ordering within each match tier.
+//! Confirmed `$` selections and dispatched slash commands rank future matches within each
+//! tier using separate rolling usage windows.
 //! A cached plugin skill keeps its ranking when its installed version changes.
 //!
 //! Ordinary prompt undo records the complete draft before each edit. Contiguous typing shares a
@@ -389,11 +391,11 @@ use super::footer::render_footer_line;
 use super::footer::reset_mode_after_activity;
 use super::footer::side_conversation_context_line;
 use super::footer::toggle_shortcut_mode;
-use super::mention_usage::MentionUsage;
 use super::mentions_v2::MentionV2Popup;
 use super::mentions_v2::MentionV2Selection;
 use super::paste_burst::CharDecision;
 use super::paste_burst::PasteBurst;
+use super::picker_usage::PickerUsage;
 use super::prompt_args::parse_slash_name;
 use super::prompt_args::slash_args_elements;
 use super::skill_popup::MentionItem;
@@ -429,6 +431,7 @@ pub(super) mod composer_layout;
 mod draft_state;
 mod footer_state;
 mod history_search;
+mod image_paste;
 mod inline_input;
 mod mouse;
 pub(crate) use mouse::ClipboardPasteTarget;
@@ -443,6 +446,8 @@ mod slash_argument;
 mod slash_input;
 mod sparkle;
 mod status_surface;
+#[cfg(test)]
+mod test_support;
 mod vim_register;
 mod vim_search;
 mod warning_notice;
@@ -659,7 +664,7 @@ impl ChatComposerConfig {
 pub(crate) struct ChatComposer {
     draft: DraftState,
     popups: PopupState,
-    pub(super) mention_usage: MentionUsage,
+    pub(super) picker_usage: PickerUsage,
     app_event_tx: AppEventSender,
     history: ChatComposerHistory,
     pub(super) command_center_enabled: bool,
@@ -696,6 +701,7 @@ pub(crate) struct ChatComposer {
     token_activity_command_enabled: bool,
     service_tier_commands_enabled: bool,
     service_tier_commands: Vec<ServiceTierCommand>,
+    model_speeds: crate::slash_command_settings::ModelSpeeds,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
     voice_command_enabled: bool,
@@ -775,25 +781,8 @@ impl ChatComposer {
         let disconnected =
             self.popups.restricted_input_mode == Some(RestrictedInputMode::Disconnected);
         self.slash_input()
-            .command_popup("", disconnected)
+            .command_popup("", disconnected, &self.picker_usage.commands)
             .palette_items()
-    }
-
-    pub fn new(
-        has_input_focus: bool,
-        app_event_tx: AppEventSender,
-        enhanced_keys_supported: bool,
-        placeholder_text: String,
-        disable_paste_burst: bool,
-    ) -> Self {
-        Self::new_with_config(
-            has_input_focus,
-            app_event_tx,
-            enhanced_keys_supported,
-            placeholder_text,
-            disable_paste_burst,
-            ChatComposerConfig::default(),
-        )
     }
 
     /// Construct a composer with explicit feature gating.
@@ -816,7 +805,7 @@ impl ChatComposer {
         let mut this = Self {
             draft: DraftState::new(),
             popups: PopupState::default(),
-            mention_usage: MentionUsage::default(),
+            picker_usage: PickerUsage::default(),
             app_event_tx,
             history: ChatComposerHistory::new(),
             command_center_enabled: false,
@@ -828,6 +817,7 @@ impl ChatComposer {
                 mode: FooterMode::ComposerEmpty,
                 hint_override: None,
                 flash: None,
+                image_submit_blocked: false,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 context_window_hidden: false,
@@ -863,6 +853,7 @@ impl ChatComposer {
                     .primary_hint(KeymapContext::Composer, "toggle_shortcuts"),
                 shortcut_guide_keys: super::shortcut_overlay::ShortcutGuideKeys::from_keymap(
                     &default_keymap,
+                    crate::terminal_capabilities::image_paste_shortcut(),
                 ),
                 history_search_key: default_keymap
                     .primary_hint(KeymapContext::Composer, "history_search_previous"),
@@ -899,6 +890,7 @@ impl ChatComposer {
             token_activity_command_enabled: false,
             service_tier_commands_enabled: false,
             service_tier_commands: Vec::new(),
+            model_speeds: HashMap::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
             voice_command_enabled: false,
@@ -1110,8 +1102,15 @@ impl ChatComposer {
         });
     }
 
-    pub fn set_service_tier_commands(&mut self, commands: Vec<ServiceTierCommand>) {
-        self.update_slash_command_catalog(|composer| composer.service_tier_commands = commands);
+    pub fn set_service_tier_commands(
+        &mut self,
+        commands: Vec<ServiceTierCommand>,
+        speeds: crate::slash_command_settings::ModelSpeeds,
+    ) {
+        self.update_slash_command_catalog(|composer| {
+            composer.service_tier_commands = commands;
+            composer.model_speeds = speeds;
+        });
     }
 
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {
@@ -1179,8 +1178,10 @@ impl ChatComposer {
         self.footer.queue_key = keymap.primary_hint(KeymapContext::Composer, "queue");
         self.footer.toggle_shortcuts_key =
             keymap.primary_hint(KeymapContext::Composer, "toggle_shortcuts");
-        self.footer.shortcut_guide_keys =
-            super::shortcut_overlay::ShortcutGuideKeys::from_keymap(keymap);
+        self.footer.shortcut_guide_keys = super::shortcut_overlay::ShortcutGuideKeys::from_keymap(
+            keymap,
+            crate::terminal_capabilities::image_paste_shortcut(),
+        );
         self.footer.history_search_key =
             keymap.primary_hint(KeymapContext::Composer, "history_search_previous");
         self.footer.reasoning_down_key =
@@ -1523,6 +1524,12 @@ impl ChatComposer {
     /// Return whether Vim editing is enabled.
     pub(crate) fn is_vim_enabled(&self) -> bool {
         self.draft.textarea.is_vim_enabled()
+    }
+
+    pub(super) fn is_agent_command(&self) -> bool {
+        !self.draft.is_bash_mode
+            && parse_slash_name(self.draft.textarea.text())
+                .is_some_and(|(name, _, _)| matches!(name, "agents" | "subagents"))
     }
 
     /// Return whether Escape should be routed to the textarea before popups.
@@ -1972,11 +1979,15 @@ impl ChatComposer {
 
     /// Insert an attachment placeholder and track it for the next submission.
     pub fn attach_image(&mut self, path: PathBuf) {
+        self.attach_image_at(path, self.draft.textarea.edit_target());
+    }
+
+    fn attach_image_at(&mut self, path: PathBuf, target: super::textarea::EditTarget) {
         self.dismiss_sparkle();
         let started_edit = self.begin_direct_edit();
         let elements_before = self.draft.textarea.element_payloads();
         self.attachments
-            .attach_image(&mut self.draft.textarea, path);
+            .attach_image(&mut self.draft.textarea, path, target);
         self.reconcile_deleted_elements(elements_before);
         if started_edit {
             self.finish_edit();
@@ -2343,11 +2354,12 @@ impl ChatComposer {
                     };
                 };
 
-                let sel_path = sel.to_string_lossy().to_string();
+                let full_path = sel.full_path();
+                let sel_path = sel.path.to_string_lossy().into_owned();
                 if let Some((token_range, _)) =
                     self.current_editable_at_token_range_with_options(/*allow_empty*/ false)
                 {
-                    self.insert_selected_file_path(token_range, &sel_path);
+                    self.insert_selected_file_path(token_range, &sel_path, full_path);
                 }
                 self.popups.active = ActivePopup::None;
                 (InputResult::None, true)
@@ -2430,7 +2442,7 @@ impl ChatComposer {
             {
                 self.insert_selected_mention(target.range, &insert_text, path.as_deref());
                 if let Some(path) = path {
-                    self.mention_usage.record(&path);
+                    self.picker_usage.mentions.record(&path);
                 }
             }
             self.popups.active = ActivePopup::None;
@@ -2545,10 +2557,11 @@ impl ChatComposer {
                 .map(|(range, _)| range);
             if let (Some(selected), Some(token_range)) = (selected, token_range) {
                 match selected {
-                    MentionV2Selection::File(path) => {
+                    MentionV2Selection::File { path, full_path } => {
                         self.insert_selected_file_path(
                             token_range,
-                            path.to_string_lossy().as_ref(),
+                            &path.to_string_lossy(),
+                            full_path,
                         );
                     }
                     MentionV2Selection::Tool { insert_text, path } => {
@@ -2655,18 +2668,22 @@ impl ChatComposer {
         }
     }
 
-    fn insert_selected_file_path(&mut self, token_range: Range<usize>, selected_path: &str) {
+    fn insert_selected_file_path(
+        &mut self,
+        token_range: Range<usize>,
+        selected_path: &str,
+        full_path: PathBuf,
+    ) {
         let started_edit = self.begin_direct_edit();
         let token_range = self.separate_completion_from_adjacent_element(token_range);
-        if Self::is_image_path(selected_path) {
-            let path_buf = PathBuf::from(selected_path);
-            match image::image_dimensions(&path_buf) {
+        if Self::is_image_path(selected_path) && full_path.is_file() {
+            match image::image_dimensions(&full_path) {
                 Ok((width, height)) => {
                     tracing::debug!("selected image dimensions={}x{}", width, height);
                     let start_idx = token_range.start;
                     self.draft.textarea.replace_range(token_range, "");
                     self.draft.textarea.set_cursor(start_idx);
-                    self.attach_image(path_buf);
+                    self.attach_image(full_path);
                     self.advance_past_completion_separator();
                 }
                 Err(err) => {
@@ -3357,6 +3374,9 @@ impl ChatComposer {
             return (InputResult::None, true);
         }
 
+        if self.guard_pending_image() {
+            return (InputResult::None, true);
+        }
         if let Some(result) = self.handle_parent_owned_submission() {
             return result;
         }
@@ -4028,6 +4048,11 @@ impl ChatComposer {
         if self.config.shell_commands_enabled
             && !self.draft.is_bash_mode
             && self.draft.textarea.text().starts_with('!')
+            && self
+                .draft
+                .textarea
+                .pending_image_target()
+                .is_none_or(|target| target.start() != 0)
         {
             self.draft.textarea.absorb_prompt_prefix(/*prefix_len*/ 1);
             self.draft.is_bash_mode = true;
@@ -4079,6 +4104,7 @@ impl ChatComposer {
         if key_event.kind == KeyEventKind::Press
             && self.footer.hint_override.is_none()
             && self.toggle_shortcuts_keys.is_pressed(*key_event)
+            && self.draft.textarea.pending_image_target().is_none()
             && self.is_empty()
             && !self.is_in_paste_burst()
         {
@@ -4265,9 +4291,11 @@ impl ChatComposer {
                 if is_editing_slash_command_name
                     && let Some(command_filter_text) = command_filter_text.as_deref()
                 {
-                    let command_popup = self
-                        .slash_input()
-                        .command_popup(command_filter_text, disconnected);
+                    let command_popup = self.slash_input().command_popup(
+                        command_filter_text,
+                        disconnected,
+                        &self.picker_usage.commands,
+                    );
                     self.popups.active = ActivePopup::Command(command_popup);
                 }
             }
@@ -4347,7 +4375,8 @@ impl ChatComposer {
                 popup.set_mentions(mentions);
             }
             _ => {
-                let mut popup = SkillPopup::new(mentions).with_frequencies(&self.mention_usage);
+                let mut popup =
+                    SkillPopup::new(mentions).with_frequencies(&self.picker_usage.mentions);
                 popup.set_query(&query);
                 self.popups.active = ActivePopup::Skill(popup);
             }
@@ -5142,11 +5171,16 @@ mod snapshot_tests;
 mod mentions_layout_tests;
 
 #[cfg(test)]
+#[path = "chat_composer/image_completion_tests.rs"]
+mod image_completion_tests;
+
+#[cfg(test)]
 #[path = "chat_composer/skill_completion_tests.rs"]
 mod skill_completion_tests;
 
 #[cfg(test)]
 mod tests {
+    pub(super) use super::test_support::new_test_composer;
     use super::*;
     use crate::test_support::PathBufExt;
     use crate::test_support::test_path_buf;
@@ -5164,23 +5198,7 @@ mod tests {
     use crate::bottom_pane::chat_composer::LARGE_PASTE_CHAR_THRESHOLD;
     use crate::bottom_pane::textarea::TextArea;
     use codex_protocol::models::local_image_label_text;
-    use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::mpsc::unbounded_channel;
-
-    pub(super) fn new_test_composer() -> (ChatComposer, UnboundedReceiver<AppEvent>) {
-        let (tx, rx) = unbounded_channel::<AppEvent>();
-        let sender = AppEventSender::new(tx);
-        (
-            ChatComposer::new(
-                /*has_input_focus*/ true,
-                sender,
-                /*enhanced_keys_supported*/ false,
-                "Ask UnieAI Code to do anything".to_string(),
-                /*disable_paste_burst*/ false,
-            ),
-            rx,
-        )
-    }
 
     #[test]
     fn parent_owned_thread_placeholder_snapshot() {
@@ -7302,7 +7320,7 @@ mod tests {
             "skill_popup_prefers_confirmed_selections_within_match_tier",
             /*enhanced_keys_supported*/ false,
             |composer| {
-                composer.mention_usage = MentionUsage::load(
+                composer.picker_usage = PickerUsage::load(
                     home.path(),
                     codex_config::types::HistoryPersistence::SaveAll,
                 );
@@ -9603,11 +9621,14 @@ mod tests {
             /*disable_paste_burst*/ false,
         );
         composer.set_service_tier_commands_enabled(/*enabled*/ true);
-        composer.set_service_tier_commands(vec![ServiceTierCommand {
-            id: "priority".to_string(),
-            name: "fast".to_string(),
-            description: "Fastest inference with increased plan usage".to_string(),
-        }]);
+        composer.set_service_tier_commands(
+            vec![ServiceTierCommand {
+                id: "priority".to_string(),
+                name: "fast".to_string(),
+                description: "Fastest inference with increased plan usage".to_string(),
+            }],
+            Default::default(),
+        );
         type_chars_humanlike(&mut composer, &['/', 'f', 'a', 's', 't']);
 
         let (result, _needs_redraw) =
@@ -10513,7 +10534,7 @@ mod tests {
         }
     }
 
-    fn complete_file(
+    pub(super) fn complete_file(
         composer: &mut ChatComposer,
         text: &str,
         cursor: usize,
@@ -10532,7 +10553,10 @@ mod tests {
             query.to_string(),
             vec![FileMatch {
                 score: 1,
-                path: selected_path,
+                path: selected_path
+                    .strip_prefix(&root)
+                    .unwrap_or(&selected_path)
+                    .to_path_buf(),
                 match_type: codex_file_search::MatchType::File,
                 root,
                 indices: None,
@@ -10571,7 +10595,11 @@ mod tests {
     fn adjacent_file_completion_inserts_leading_separator() {
         let (mut composer, _rx) = new_test_composer();
         configure_bound_plugin_left_of_unbound_plugin(&mut composer);
-        composer.insert_selected_file_path("@sample".len().."@sample@other".len(), "src/main.rs");
+        composer.insert_selected_file_path(
+            "@sample".len().."@sample@other".len(),
+            "src/main.rs",
+            "/tmp/src/main.rs".into(),
+        );
 
         assert_eq!(composer.current_text(), "@sample src/main.rs ");
     }
@@ -10590,7 +10618,8 @@ mod tests {
         let before = composer.draft_snapshot();
         composer.insert_selected_file_path(
             "@sample".len().."@sample@other".len(),
-            image_path.to_str().expect("UTF-8 path"),
+            "image.png",
+            image_path.clone(),
         );
 
         assert_eq!(composer.current_text(), "@sample [Image #1] ");
@@ -12454,16 +12483,15 @@ mod tests {
             "'/re' should activate slash popup via prefix match"
         );
 
-        // Case 3: fuzzy match "/ac" (subsequence of /compact and /feedback)
-        composer.set_text_content("/ac".to_string(), Vec::new(), Vec::new());
-        assert!(
-            matches!(composer.popups.active, ActivePopup::Command(_)),
-            "'/ac' should activate slash popup via fuzzy match"
-        );
+        // A fuzzy-only match must leave the arrow keys available for editing.
+        let draft = "/ſtatus\nexample";
+        composer.set_text_content(String::new(), Vec::new(), Vec::new());
+        composer.handle_paste(draft.to_string());
+        composer.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(composer.draft.textarea.cursor(), "/ſtatus".len());
+        composer.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(composer.draft.textarea.cursor(), draft.len());
 
-        // Case 4: invalid prefix "/zzz" – still allowed to open popup if it
-        // matches no built-in command; our current logic will not open popup.
-        // Verify that explicitly.
         composer.set_text_content("/zzz".to_string(), Vec::new(), Vec::new());
         assert!(
             matches!(composer.popups.active, ActivePopup::None),

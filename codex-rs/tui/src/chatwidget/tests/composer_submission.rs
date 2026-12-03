@@ -124,6 +124,41 @@ async fn reconnect_queues_enter_and_resumes_ordinary_next_turn_submission() {
 }
 
 #[tokio::test]
+async fn alt_v_pastes_with_a_pager_remap_but_sends_with_a_queue_remap() {
+    let (mut chat, _events, mut operations) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    let alt_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT);
+    let config = toml::from_str(r#"pager.mark_markdown = "alt-v""#).unwrap();
+    let keymap = RuntimeKeymap::from_config(&config).unwrap();
+    chat.apply_keymap_update(config, &keymap);
+    chat.apply_external_edit("draft".into());
+    assert_matches!(
+        chat.handle_key_event(alt_v),
+        KeyEventAction::PasteImage { .. }
+    );
+
+    let config = toml::from_str(r#"composer.queue = "alt-v""#).unwrap();
+    let keymap = RuntimeKeymap::from_config(&config).unwrap();
+    chat.apply_keymap_update(config, &keymap);
+    assert_matches!(chat.handle_key_event(alt_v), KeyEventAction::None);
+    let Op::UserTurn { items, .. } = next_submit_op(&mut operations) else {
+        panic!("expected the existing draft to be submitted");
+    };
+    assert_eq!(
+        items,
+        vec![UserInput::Text {
+            text: "draft".into(),
+            text_elements: Vec::new(),
+        }]
+    );
+
+    chat.on_task_started();
+    chat.apply_external_edit("next".into());
+    assert_matches!(chat.handle_key_event(alt_v), KeyEventAction::None);
+    assert_eq!(chat.queued_user_message_texts(), ["next"]);
+}
+
+#[tokio::test]
 async fn composer_submission_sends_once_and_requests_latest() {
     let (mut chat, mut events, mut operations) =
         make_chatwidget_manual(/*model_override*/ None).await;
@@ -540,6 +575,10 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
     }
     set_test_model_catalog(&mut source, models);
     source.sync_image_paste_enabled();
+    source
+        .attach_clipboard_image(b"image", crate::chatwidget::ClipboardPasteContext::Composer)
+        .unwrap();
+    assert!(source.composer_draft_snapshot().local_images.is_empty());
     let path = PathBuf::from("image.png");
     let action = source.handle_restricted_key(
         KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT),
@@ -633,8 +672,8 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let KeyEventAction::PasteImage { context, .. } = paste else {
         panic!("expected a clipboard image request");
     };
-    let image_path = PathBuf::from("image.png");
-    chat.attach_image(image_path.clone(), context);
+    chat.attach_clipboard_image(b"image", context).unwrap();
+    let image_path = chat.bottom_pane.composer_local_image_paths()[0].clone();
     chat.handle_key_event(KeyCode::Enter.into());
 
     let draft = chat.bottom_pane.composer_recovery_snapshot();
@@ -654,6 +693,10 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let Op::UserTurn { items, .. } = next_submit_op(&mut operations) else {
         panic!("expected submitted user turn");
     };
+    assert_eq!(std::fs::read(&image_path).unwrap(), b"image");
+    // Queueing the operation alone must not make the copy permanent.
+    chat.app_event_tx.pasted_images.clear();
+    assert!(!image_path.exists());
     let placeholder = "[Image #1]";
     assert_eq!(
         items,
@@ -682,6 +725,7 @@ async fn submission_preserves_text_elements_and_local_images() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -798,6 +842,7 @@ async fn submission_includes_configured_active_permission_profile() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -857,6 +902,7 @@ async fn submission_omits_active_permission_profile_for_legacy_snapshot() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -906,6 +952,7 @@ async fn submission_with_remote_and_local_images_keeps_local_placeholder_numberi
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -1010,6 +1057,7 @@ async fn enter_with_only_remote_images_submits_user_turn() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -1086,6 +1134,7 @@ async fn shift_enter_with_only_remote_images_does_not_submit_user_turn() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -1131,6 +1180,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_modal_is_active() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -1176,6 +1226,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_input_disabled() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -1224,6 +1275,7 @@ async fn submission_prefers_selected_duplicate_skill_path() {
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
+        confirmed_permissions: None,
         primary_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -2296,6 +2348,7 @@ async fn restore_thread_input_state_applies_running_state_policy() {
         queued_user_messages: VecDeque::from([UserMessage::from("already queued").into()]),
         queued_user_message_history_records: VecDeque::from([queued_history.clone()]),
         recovered_queue: false,
+        recovered_answers: false,
         reconnect_pending: false,
         user_turn_pending_start: true,
         pending_user_message_client_id: None,
@@ -3039,6 +3092,28 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             if omit_media {
                 receipt.retain(|item| !matches!(item, UserInput::Image { .. }));
             }
+            chat.replay_idle_recovery(
+                vec![Turn {
+                    id: "turn".into(),
+                    root_turn_id: None,
+                    items_view: codex_app_server_protocol::TurnItemsView::Full,
+                    items: vec![codex_app_server_protocol::ThreadItem::untimed(
+                        ThreadItemPayload::UserMessage {
+                            id: "recovered-user".into(),
+                            client_id: echo_client_id.then(|| client_user_message_id.clone()),
+                            content: receipt.clone(),
+                        },
+                    )],
+                    status: TurnStatus::Completed,
+                    error: None,
+                    started_at: None,
+                    completed_at: None,
+                    duration_ms: None,
+                }],
+                Some("turn"),
+                &Default::default(),
+                &Default::default(),
+            );
             for _ in 0..2 {
                 chat.on_committed_user_message(
                     &receipt,

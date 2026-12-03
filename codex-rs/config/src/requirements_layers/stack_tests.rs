@@ -4,6 +4,7 @@ use super::RequirementsCompositionError;
 use super::compose_requirements_for_hostname;
 use super::compose_requirements_for_hostname_and_hook_directory;
 use super::compose_requirements_with_hostname_resolver;
+use crate::ConfigRequirements;
 use crate::ConfigRequirementsToml;
 use crate::ConfigRequirementsWithSources;
 use crate::OtelHeadersHelperTargets;
@@ -68,6 +69,55 @@ fn empty_layers_compose_to_none() {
 }
 
 #[test]
+fn allow_local_defaults_to_true_after_composition() {
+    for (contents, configured, allowed) in [
+        ("", None, true),
+        ("allow_local = true", Some(true), true),
+        ("allow_local = false", Some(false), false),
+    ] {
+        let raw: ConfigRequirementsToml = toml::from_str(contents).expect("valid requirements");
+        assert_eq!(raw.is_empty(), configured.is_none());
+
+        let composed = compose_requirements_for_hostname(
+            vec![
+                layer("baseline", "Baseline", contents),
+                layer("other", "Other settings", "allow_remote_control = false"),
+            ],
+            /*hostname*/ None,
+        )
+        .expect("compose requirements")
+        .expect("other settings present");
+        let toml = composed.clone().into_toml();
+        assert_eq!(toml.allow_local, configured);
+        assert_eq!(toml.local_allowed(), allowed);
+
+        let normalized = ConfigRequirements::try_from(composed).expect("normalize requirements");
+        assert_eq!(normalized.local_allowed(), allowed);
+        assert_eq!(
+            normalized.allow_local,
+            configured.map(|value| Sourced::new(
+                value,
+                RequirementSource::EnterpriseManaged {
+                    id: "baseline".to_string(),
+                    name: "Baseline".to_string(),
+                }
+            ))
+        );
+    }
+}
+
+#[test]
+fn allow_local_rejects_non_boolean_requirements() {
+    let err = compose(vec![layer(
+        "invalid",
+        "Invalid",
+        r#"allow_local = "false""#,
+    )])
+    .expect_err("a string cannot configure a boolean requirement");
+    assert!(err.to_string().contains("allow_local"), "{err}");
+}
+
+#[test]
 fn cloud_auth_requirements_do_not_override_local_or_discard_other_policy() {
     let local = RequirementsLayerEntry::from_toml(
         RequirementSource::Unknown,
@@ -111,6 +161,7 @@ fn top_level_values_use_toml_priority() {
 allowed_approval_policies = ["on-request"]
 allowed_sandbox_modes = ["workspace-write"]
 default_permissions = ":workspace"
+allow_local = true
 allow_remote_control = true
 unsafe_enforce_sqlite_journal_mode = false
 additional_developer_instructions = "Lower-priority instructions."
@@ -127,6 +178,7 @@ additional_developer_instructions = "Lower-priority instructions."
 allowed_approval_policies = ["never"]
 allowed_sandbox_modes = ["read-only"]
 default_permissions = ":read-only"
+allow_local = false
 allow_remote_control = false
 unsafe_enforce_sqlite_journal_mode = true
 additional_developer_instructions = ""
@@ -147,6 +199,7 @@ additional_developer_instructions = ""
 allowed_approval_policies = ["never"]
 allowed_sandbox_modes = ["read-only"]
 default_permissions = ":read-only"
+allow_local = false
 allow_remote_control = false
 unsafe_enforce_sqlite_journal_mode = true
 additional_developer_instructions = ""
@@ -1517,10 +1570,12 @@ fn hostname_resolver_is_not_called_without_remote_sandbox_config() {
 allowed_sandbox_modes = ["read-only"]
 "#,
         )],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -1561,10 +1616,12 @@ allowed_sandbox_modes = ["workspace-write"]
 "#,
             ),
         ],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -2295,6 +2352,42 @@ requires_openai_auth = false
 }
 
 #[test]
+fn gateway_keeps_provider_auth_out_of_config_server_oauth() {
+    let expected = expected_requirements(format!(
+        "[config_server]\nbase_url = 'https://gateway.example'\n[config_server.oauth]\n{GATEWAY_AUTH}"
+    ));
+    for (opt_in, requires_openai_auth) in [("", false), ("requires_openai_auth = true", true)] {
+        let entry = RequirementsLayerEntry::from_toml(
+            mdm_gateway().source,
+            format!(
+                r#"
+[gateway]
+base_url = "https://gateway.example"
+{opt_in}
+[gateway.auth]
+{GATEWAY_AUTH}
+[gateway.auth.delivery]
+kind = "header"
+name = "X-Gateway-Authorization"
+"#
+            ),
+        );
+        let requirements = compose(vec![entry]).unwrap().unwrap();
+        assert_eq!(requirements.config_server, expected.config_server);
+        let providers = requirements.model_providers.unwrap();
+        let provider = &providers["gateway"];
+        assert_eq!(provider.requires_openai_auth, requires_openai_auth);
+        assert_eq!(
+            provider.gateway_oauth.as_ref().unwrap().delivery(),
+            &codex_model_provider_info::GatewayOAuthDelivery::Header {
+                name: "X-Gateway-Authorization".into(),
+                scheme: "Bearer".into(),
+            }
+        );
+    }
+}
+
+#[test]
 fn remote_requirements_cannot_enroll_or_reroute_gateway() {
     for (contents, field) in [
         (
@@ -2321,12 +2414,16 @@ fn gateway_rejects_invalid_enrollment() {
     };
     for (contents, error) in [
         (named_gateway(" "), "gateway.name"),
+        ("[gateway]\nbase_url = 'https://gateway.example'\n[gateway.auth]\nauthorization_url = 'https://login.example/authorize'".to_string(), "token_url"),
+        ("[gateway]\nbase_url = 'https://gateway.example'\n[gateway.auth]\nclient_di = 'typo'".to_string(), "gateway"),
+        (
+            format!(
+                "[gateway]\nbase_url = 'https://gateway.example'\nrequires_openai_auth = true\n[gateway.auth]\n{GATEWAY_AUTH}"
+            ),
+            "Header conflict",
+        ),
         (named_gateway("OpenAI"), "gateway.name"),
         (named_gateway("Azure"), "gateway.name"),
-        (
-            "[gateway]\nbase_url = 'https://gateway.example'".to_string(),
-            "auth",
-        ),
         (
             format!(
                 "[gateway]\nbase_url = 'http://gateway.example'\n[gateway.auth]\n{GATEWAY_AUTH}"

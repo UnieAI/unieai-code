@@ -120,10 +120,7 @@ impl ToolExecutor<ToolInvocation> for DynamicToolHandler {
         )
     }
 
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(self.handle_call(invocation))
     }
 }
@@ -303,6 +300,7 @@ impl CoreToolRuntime for DynamicToolHandler {
             &invocation.turn,
             &invocation.step_context.environments,
             &invocation.environments.hook_ids(),
+            /*tool_cwd*/ None,
         );
         if !hooks.has_post_tool_use_match(tool_name.name(), tool_name.matcher_aliases()) {
             return None;

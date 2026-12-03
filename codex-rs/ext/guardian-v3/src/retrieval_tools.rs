@@ -11,7 +11,6 @@ use codex_message_board::MessageBoardTool;
 use codex_message_board::message_board_tools;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
-use codex_tools::ToolCall;
 use codex_tools::ToolExecutor;
 use codex_tools::ToolName;
 use std::sync::Arc;
@@ -20,7 +19,7 @@ const NAMESPACE: &str = "guardian_board";
 const JSON_ARGUMENTS: &str = "/original/payload/arguments";
 const LIVE_DESCRIPTION: &str = "Live original evidence by topic. Search and read any channel. Subscribe to receive future evidence from that channel.";
 const LIVE_READ_TOOLS: [MessageBoardTool; 5] = [
-    MessageBoardTool::GetChannels,
+    MessageBoardTool::GetChannelNames,
     MessageBoardTool::ListThreads,
     MessageBoardTool::SearchPosts,
     MessageBoardTool::ReadThread,
@@ -32,9 +31,9 @@ struct RetrievalTools;
 /// Actor-scoped live board tools in an isolated Guardian verdict conversation.
 #[derive(Clone)]
 pub struct LiveRetrievalBinding {
-    board: Arc<dyn AgentMessageBoard>,
+    pub(super) board: Arc<dyn AgentMessageBoard>,
     pub(super) inbox: Arc<ActorInbox>,
-    path: AgentPath,
+    pub(super) path: AgentPath,
 }
 
 impl LiveRetrievalBinding {
@@ -69,7 +68,7 @@ impl LiveRetrievalBinding {
             .map(|name| ToolName::namespaced(NAMESPACE, name))
     }
 
-    pub fn tools(&self) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
+    pub fn tools(&self) -> Vec<Arc<dyn ToolExecutor>> {
         let mut tools = message_board_tools(
             &LIVE_READ_TOOLS,
             self.board.clone(),
@@ -80,8 +79,7 @@ impl LiveRetrievalBinding {
             /*tool_messages*/ None,
         );
         tools.extend(crate::subscription_tools::tools(
-            &self.inbox,
-            &self.path,
+            self,
             NAMESPACE,
             LIVE_DESCRIPTION,
         ));
@@ -94,7 +92,7 @@ impl ToolContributor for RetrievalTools {
         &self,
         _session: &ExtensionData,
         thread: &ExtensionData,
-    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
+    ) -> Vec<Arc<dyn ToolExecutor>> {
         thread
             .get::<LiveRetrievalBinding>()
             .map_or_else(Vec::new, |binding| binding.tools())
