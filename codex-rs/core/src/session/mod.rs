@@ -189,6 +189,7 @@ use codex_sandboxing::SandboxType;
 use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
 use codex_sandboxing::policy_transforms::intersect_permission_profiles_with_context;
 use codex_shell_command::parse_command::parse_command;
+use codex_state::SessionModelIdMapping;
 use codex_terminal_detection::user_agent;
 use codex_thread_store::CreateThreadParams;
 use codex_thread_store::InheritedHistoryVisibility;
@@ -283,6 +284,7 @@ mod mcp_refresh;
 mod mcp_runtime;
 pub(crate) mod mesh;
 mod model_catalog_settings;
+mod model_id_mapping;
 pub(crate) mod multi_agents;
 mod plugin_selection;
 mod realtime_handoff;
@@ -576,6 +578,7 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) metrics_service_name: Option<String>,
     pub(crate) inherited_exec_policy: Option<Arc<ExecPolicyManager>>,
     pub(crate) inherited_environments: Option<TurnEnvironmentSnapshot>,
+    pub(crate) inherited_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
     /// Parent rollout trace used only to derive fresh spawned child traces.
     ///
     /// Root sessions and non-thread-spawn subagents pass a disabled context;
@@ -732,9 +735,14 @@ impl Session {
     }
 
     async fn initialize(args: SessionSpawnArgs) -> CodexResult<(Arc<Self>, SessionIo)> {
-        args.config
-            .config_layer_stack
-            .ensure_config_server_applied()?;
+        let layers = &args.config.config_layer_stack;
+        layers.ensure_config_server_applied()?;
+        // The policy applies to the device hosting Core, regardless of the executor.
+        if !layers.requirements().local_allowed() {
+            return Err(CodexErr::InvalidRequest(
+                "Local sessions are not allowed on this device.".to_string(),
+            ));
+        }
         args.config.validate_windows_mxc_requirement()?;
         let SessionSpawnArgs {
             attached_thread,
@@ -774,6 +782,7 @@ impl Session {
             user_shell_override,
             inherited_exec_policy,
             inherited_environments,
+            inherited_model_id_mapping,
             parent_rollout_thread_trace,
             parent_trace: _,
             environment_requests,
@@ -818,10 +827,8 @@ impl Session {
                     roots
                 }
             };
-        let environment_selections = environment_requests
-            .into_iter()
-            .map(|request| TurnEnvironmentSelection::new(request, &selected_capability_roots))
-            .collect::<Vec<_>>();
+        let environment_selections =
+            TurnEnvironmentSelection::select_all(environment_requests, &selected_capability_roots);
         // Enforce snapshot-only instructions for both managed and inline isolated sessions.
         let instructions = if isolation == codex_extension_api::SessionIsolation::Isolated {
             SessionInstructions {
@@ -1181,6 +1188,7 @@ impl Session {
             reserved_thread_id,
             environment_manager,
             inherited_environments,
+            inherited_model_id_mapping,
             analytics_events_client,
             image_store,
             thread_store,
@@ -5360,7 +5368,7 @@ impl Session {
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
-                guardian_history: state.history.guardian_history_checkpoint(),
+                guardian_history: guardian_checkpoint::guardian_history_checkpoint(&state),
                 retained_context: Some(state.history.retained_context().clone()),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
                 window_number: Some(metadata.window_number),
@@ -5869,6 +5877,13 @@ impl Session {
     pub(crate) async fn advance_auto_compact_window(&self) -> (u64, AutoCompactWindowIds) {
         let mut state = self.state.lock().await;
         state.advance_auto_compact_window()
+    }
+
+    pub(crate) fn allows_auto_compaction(&self) -> bool {
+        self.services
+            .thread_extension_data
+            .get::<compact::AutoCompactionDisabled>()
+            .is_none()
     }
 
     pub(crate) async fn request_new_context_window(&self) {
@@ -6684,6 +6699,7 @@ async fn build_hooks_config(
     environment: Option<&TurnEnvironment>,
     disabled_plugin_ids: &[String],
 ) -> HooksConfig {
+    // TODO(anp): Keep the local shell for host hooks when remote environments are also selected.
     let (hook_shell_program, hook_shell_argv) = environment
         .and_then(|environment| environment.shell.as_ref())
         .map(|shell| {

@@ -777,7 +777,7 @@ pub(crate) struct ChatWidget {
     // Working directory of the displayed session.
     current_cwd: PathUri,
     current_workspace_roots: Vec<PathUri>,
-    primary_environment_cwd: Option<crate::session_state::EnvironmentCwd>,
+    default_environment_cwd: Option<crate::session_state::EnvironmentCwd>,
     // App-server-backed command runner for status-line workspace metadata lookups.
     workspace_command_runner: Option<WorkspaceCommandRunner>,
     // Instruction source files loaded for the current session, supplied by app-server.
@@ -818,10 +818,12 @@ pub(crate) struct ChatWidget {
     status_line_branch_lookup_complete: bool,
     // Cached PR and branch-change summary for the active status-line cwd.
     status_line_git_summary: Option<StatusLineGitSummary>,
-    // CWD used to resolve the cached Git summary; change resets summary state.
-    status_line_git_summary_cwd: Option<PathBuf>,
-    // True while an async Git summary lookup is in flight.
-    status_line_git_summary_pending: bool,
+    status_line_git_summary_context: Option<(
+        PathBuf,
+        Option<ThreadId>,
+        crate::branch_summary::PullRequestLookup,
+    )>,
+    status_line_git_summary_pending: Option<tokio_util::task::AbortOnDropHandle<()>>,
     // True once we've attempted a Git summary lookup for the current CWD.
     status_line_git_summary_lookup_complete: bool,
     // Cached workspace notification headline for the status line.

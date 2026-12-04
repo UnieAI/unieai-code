@@ -32,6 +32,11 @@ also used by UnieAI Studio.
 
 ## What's new
 
+**0.0.49** (2026-12-04) — `/new` stays on the UnieAI provider and the folded thinking line
+is back in the fullscreen transcript (both broke in 0.0.48), Rabi approval cards show the
+command instead of the tool name, and upstream Codex is merged through 2026-12-04
+(`exec --cloud`, per-backend runtime settings, clean terminal on exit).
+
 **0.0.48** (2026-12-03) — every window runs at config.toml's reasoning effort and shows
 the permissions a resumed session really has, every gateway model gets the effort dial,
 Rabi's questions allow multiple choices, and a session opened mid-turn (a second TUI or

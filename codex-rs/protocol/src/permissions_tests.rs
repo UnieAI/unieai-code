@@ -1500,7 +1500,7 @@ fn compatibility_writable_roots_preserve_the_output_only_fallback() -> io::Resul
             },
             WritableRoot {
                 root: cwd.clone(),
-                read_only_subpaths: vec![cwd.join(".codex")],
+                read_only_subpaths: vec![cwd.join(".codex"), cwd.join(".unieai")],
                 protected_metadata_names: Vec::new(),
             },
         ]
@@ -1853,6 +1853,12 @@ fn workspace_write_with_extra_root_protects_metadata() {
             FileSystemSandboxEntry::skip_missing_path(
                 FileSystemPath::Special {
                     value: FileSystemSpecialPath::project_roots(Some(".codex".to_string())),
+                },
+                FileSystemAccessMode::Read,
+            ),
+            FileSystemSandboxEntry::skip_missing_path(
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::project_roots(Some(".unieai".to_string())),
                 },
                 FileSystemAccessMode::Read,
             ),
