@@ -171,6 +171,8 @@ test("permission requests go through requestApproval and fail closed", async () 
     requestApproval: async (request) => {
       asked.push(request.detail);
       assert.match(request.callId, /^c[12]$/);
+      // The card shows reason ?? action as its reason; a tool name there reads as one.
+      assert.equal(request.reason ?? request.action ?? null, null);
       return decisions.shift();
     },
   });
