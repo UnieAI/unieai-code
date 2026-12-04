@@ -12,9 +12,11 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
     let (mut app, _events, _) = make_test_app_with_channels().await;
     let home = tempfile::tempdir()?;
     let cwd = tempfile::tempdir()?;
+    // Only the OpenAI provider defaults to automatic review; the fork's
+    // default `unieai` provider keeps the user as the reviewer.
     std::fs::write(
         home.path().join("config.toml"),
-        "[windows]\nsandbox = 'unelevated'\n",
+        "model_provider = 'openai'\n[windows]\nsandbox = 'unelevated'\n",
     )?;
     app.config.codex_home = home.path().abs();
     app.config = app.rebuild_config_for_cwd(cwd.path().to_path_buf()).await?;

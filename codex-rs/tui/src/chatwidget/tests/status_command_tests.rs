@@ -788,6 +788,8 @@ async fn status_modal_yields_shortcuts_to_custom_tab_keys() {
     assert_matches!(events.try_recv(), Ok(AppEvent::CopySelection { text, .. }) if text.as_ref() == report(&chat).copy_text());
     chat.handle_key_event(KeyCode::Char('n').into());
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("y copy"));
+    // The first row is the fork's Engine row; the model follows it.
+    chat.handle_key_event(KeyCode::Char('n').into());
     chat.handle_key_event(KeyCode::Char('y').into());
     assert_matches!(events.try_recv(), Ok(AppEvent::CopySelection { label, .. }) if label == "Model");
 }

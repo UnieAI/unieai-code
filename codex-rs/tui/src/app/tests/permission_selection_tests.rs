@@ -9,7 +9,10 @@ async fn statusline_uses_embedded_enforcement_for_an_ambiguous_sandbox() -> Resu
     let home = tempdir()?;
     std::fs::write(
         home.path().join("config.toml"),
+        // The fork's default `unieai` provider has no model catalog without a
+        // Studio login, so pin OpenAI for the embedded thread start.
         r#"
+model_provider = "openai"
 default_permissions = "offline"
 [permissions.offline.filesystem]
 ":root" = "write"
