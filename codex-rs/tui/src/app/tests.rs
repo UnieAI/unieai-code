@@ -3525,19 +3525,17 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     );
     capture("Refreshed chats", side_frame(&mut app, &mut tui, narrow)?);
 
+    let marker = crate::user_prompt::PROMPT_REQUEST_BEGIN;
     let reply = format!(
         "<send_user_message_question_reply>{}</send_user_message_question_reply>",
-        serde_json::json!({"questionItemId": "choice", "question": "Which branch?", "answer": "Keep ## My request for Codex: literal"})
+        serde_json::json!({"questionItemId": "choice", "question": "Which branch?", "answer": format!("Keep {marker} literal")})
     );
+    // This client writes its own product name into the request marker.
+    let context_prompt = format!("# Context\n{marker}\nOld context\n{marker}\nActual request");
+    let reply_preview = format!("> Which branch? Keep {marker} literal");
     for (prompt, expected) in [
-        (
-            "# Context\n## My request for Codex:\nOld context\n## My request for Codex:\nActual request",
-            "Actual request",
-        ),
-        (
-            reply.as_str(),
-            "> Which branch? Keep ## My request for Codex: literal",
-        ),
+        (context_prompt.as_str(), "Actual request"),
+        (reply.as_str(), reply_preview.as_str()),
     ] {
         side_chat_policy_tests::ask(&mut server, &model, sibling, prompt).await?;
         assert_eq!(

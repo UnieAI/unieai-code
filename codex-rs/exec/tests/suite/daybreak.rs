@@ -127,6 +127,11 @@ async fn exec_custom_provider_daybreak_uses_capability() -> anyhow::Result<()> {
                 .cmd_with_server(&server)
                 .env_remove("CODEX_ACCESS_TOKEN")
                 .args([
+                    // The exec harness pins `model_provider = "openai"` on the command
+                    // line because the fork defaults to unieai; select the proxy
+                    // provider this test writes to config.toml again.
+                    "-c",
+                    "model_provider=\"proxy\"",
                     "--skip-git-repo-check",
                     "-c",
                     &format!("daybreak={enabled}"),

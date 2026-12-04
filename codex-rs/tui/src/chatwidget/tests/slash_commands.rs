@@ -1916,6 +1916,8 @@ async fn status_copies_the_open_report_from_any_tab() {
             .replace(&directory, "[[workspace]]")
             .replace(crate::version::CODEX_CLI_VERSION, "VERSION"),
     );
+    // The first row is the fork's Engine row; the model follows it.
+    chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Enter.into());
     assert_matches!(rx.try_recv(), Ok(AppEvent::CopySelection { text, .. }) if text.as_ref() == "gpt-5.5");
@@ -1936,6 +1938,8 @@ async fn status_copies_a_wrapped_directory_in_full() {
     let directory = chat.config.cwd.display().to_string();
     chat.dispatch_command(SlashCommand::Status);
     chat.handle_key_event(KeyCode::Right.into());
+    // Engine, Model, then Directory.
+    chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Down.into());
     render_bottom_popup_at_size(&chat, /*width*/ 32, /*height*/ 9);
@@ -2966,7 +2970,9 @@ async fn slash_loop_says_which_engine_serves_it() {
 
     chat.dispatch_command(SlashCommand::Loop);
 
-    let event = rx.try_recv().expect("expected an explanation, not a prompt");
+    let event = rx
+        .try_recv()
+        .expect("expected an explanation, not a prompt");
     match event {
         AppEvent::InsertHistoryCell(cell) => {
             let rendered = lines_to_single_string(&cell.display_lines(/*width*/ 80));

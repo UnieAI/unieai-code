@@ -457,7 +457,7 @@ async fn build_report(
                         )
                         .detail(error.to_string())
                         .remediation(
-                            "Fix the reported authentication error, then rerun codex doctor.",
+                            "Fix the reported authentication error, then rerun unieai doctor.",
                         ),
                     })
                 },
@@ -1271,7 +1271,7 @@ fn auth_check(config: &Config, workload_identity_authenticated: bool) -> DoctorC
             "authenticated using workload identity",
         )
         .details(details)
-        .detail("Run codex login status to check the current login.");
+        .detail("Run unieai login status to check the current login.");
     }
 
     match load_auth_dot_json(

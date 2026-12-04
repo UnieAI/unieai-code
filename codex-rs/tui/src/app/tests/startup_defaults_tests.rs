@@ -884,7 +884,9 @@ async fn startup_after_directory_trust() -> Result<()> {
         std::fs::write(
             &config_path,
             // The fork's default `unieai` provider has no catalog without a Studio login.
-            format!("model_provider = \"openai\"\nservice_tier = \"{tier}\"\n[projects.{project}]\ntrust_level = \"trusted\"\n"),
+            format!(
+                "model_provider = \"openai\"\nservice_tier = \"{tier}\"\n[projects.{project}]\ntrust_level = \"trusted\"\n"
+            ),
         )
     };
     write_tier("priority")?;
@@ -1017,6 +1019,12 @@ async fn cloud_startup_with_prompt() -> Result<()> {
     use codex_app_server_protocol::UserInput;
 
     let home = tempdir()?;
+    // The embedded bootstrap needs a model catalog. The fork's default
+    // `unieai` provider has none without a Studio login, so pin OpenAI.
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = \"openai\"\n",
+    )?;
     let config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .harness_overrides(ConfigOverrides {

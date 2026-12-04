@@ -776,7 +776,11 @@ export function createRabiEngine({
     } else {
       const decision = await requestApproval({
         tool,
-        action: call.name,
+        // rabi's ACP permission request carries only the call id, never a
+        // reason. The tool's name is not one: shown as the reason, the card
+        // read "bash" over the command. Leave both empty so the card shows the
+        // command alone.
+        action: null,
         detail: approvalDetail(call.name, input, call.rawInput),
         reason: null,
         callId: toolCall?.toolCallId ?? null,
