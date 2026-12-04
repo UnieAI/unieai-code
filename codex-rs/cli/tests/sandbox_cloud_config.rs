@@ -176,7 +176,8 @@ async fn run_cloud_sandbox(args: &[&str], bundle: Value) -> Result<Option<TempDi
     );
     if !nested_sandbox_unavailable {
         assert!(
-            String::from_utf8(output.stdout)?.starts_with("codex"),
+            // The fork's binary reports itself as `unieai <version>`.
+            String::from_utf8(output.stdout)?.starts_with("unieai"),
             "expected the sandboxed Codex version command to run",
         );
     }

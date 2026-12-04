@@ -12,6 +12,13 @@ use super::report_from_checks;
 #[tokio::test]
 async fn auth_check_reports_authenticated_workload_identity_without_stored_credentials() {
     let home = tempfile::tempdir().expect("create Codex home");
+    // Workload identity is OpenAI auth. The fork's default provider (unieai)
+    // authenticates with UNIEAI_API_KEY instead, so select OpenAI explicitly.
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = \"openai\"\n",
+    )
+    .expect("write config");
     let config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .build()
@@ -43,13 +50,13 @@ async fn auth_check_reports_authenticated_workload_identity_without_stored_crede
         },
     );
     insta::assert_snapshot!(rendered, @r"
-    Codex Doctor v1.2.3
+    UnieAI Code Doctor v1.2.3
 
     Configuration
       ✓ auth         authenticated using workload identity
           auth storage mode        File
           auth.json path (file backend/fallback) /codex-home/auth.json
-        · Run codex login status to check the current login.
+        · Run unieai login status to check the current login.
 
     ─────────────────────────────────────────────────────────────
     1 ok · 0 warn · 0 fail ok

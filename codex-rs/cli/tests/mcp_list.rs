@@ -456,7 +456,7 @@ fn get_reports_removal_scope_for_profile_servers() -> Result<()> {
               cwd: -
               env: -
               profile settings: <profile file>
-              removal scope: `codex mcp remove` only edits the global config.
+              removal scope: `unieai mcp remove` only edits the global config.
             ");
         }
     }
@@ -466,7 +466,7 @@ fn get_reports_removal_scope_for_profile_servers() -> Result<()> {
         .args(["-p", "work", "mcp", "get", "inherited"])
         .assert()
         .success()
-        .stdout(contains("remove: codex mcp remove inherited"));
+        .stdout(contains("remove: unieai mcp remove inherited"));
 
     Ok(())
 }

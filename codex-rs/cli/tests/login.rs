@@ -130,7 +130,9 @@ fn login_with_api_key_reads_stdin_and_writes_auth_json() -> Result<()> {
     Authentication is checked when you send a request.
     ");
 
-    for args in [vec!["login"], vec!["login", "--device-auth"]] {
+    // Plain `unieai login` signs in to UnieAI Studio; `--chatgpt` is the
+    // ChatGPT browser login that upstream's plain `login` starts.
+    for args in [vec!["login", "--chatgpt"], vec!["login", "--device-auth"]] {
         codex_command(codex_home.path())?
             .args(["-c", "forced_login_method=\"api\""])
             .args(args)
