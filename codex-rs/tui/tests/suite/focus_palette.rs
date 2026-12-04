@@ -335,7 +335,7 @@ fn quit_drains_mouse_reports_when_startup_da1_is_late() -> Result<()> {
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("GPT-5.6-Terra")?;
     terminal.write_input(b"\x1b[?1;2c/quit")?;
-    terminal.wait_for_screen("exit Codex")?;
+    terminal.wait_for_screen("exit UnieAI Code")?;
     terminal.write_input(b"\r")?;
     check_exit_reports(&mut terminal, b"\x1b[5n", b"\x1b[0n")
 }
