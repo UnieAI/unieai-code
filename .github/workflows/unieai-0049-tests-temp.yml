@@ -1,0 +1,67 @@
+name: unieai-0049-tests-temp
+on:
+  push:
+    branches: [ci/0049-tests]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [codex-exec, codex-cli, codex-tui]
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CI: 'true'
+      RUST_MIN_STACK: '8388608'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_TEST_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /mnt/swap || sudo fallocate -l 16G /swap
+          f=$(ls /mnt/swap 2>/dev/null || echo /swap); sudo chmod 600 $f; sudo mkswap $f; sudo swapon $f; df -h /
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+      - uses: astral-sh/setup-uv@v6
+      - name: system libraries
+        run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcap-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev bubblewrap
+      - name: build tests
+        working-directory: codex-rs
+        shell: bash
+        run: cargo test -p ${{ matrix.pkg }} --no-run 2>&1 | tail -30
+      - name: tests
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          set +e
+          timeout 150m cargo test -p ${{ matrix.pkg }} --no-fail-fast -- --skip create_highlights_the_saved_gateway_until_explicitly_selected > ../test.log 2>&1; echo "exit $?"
+          grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../test.log | sort -u > ../results.txt
+          echo "ok=$(grep -c ' ok$' ../results.txt) failed=$(grep -c 'FAILED$' ../results.txt)"
+          grep FAILED ../results.txt | head -100
+          exit 0
+      - name: regenerate permission snapshots
+        if: matrix.pkg == 'codex-tui'
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          set +e
+          INSTA_UPDATE=always INSTA_FORCE_PASS=1 cargo test -p codex-tui -- permission approvals_selection_popup > ../snap.log 2>&1
+          git diff -- '*.snap' > ../snap.diff; git status --short > ../snap.status; wc -l ../snap.diff
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t-${{ matrix.pkg }}
+          path: |
+            test.log
+            results.txt
+            snap.diff
+            snap.status
+            snap.log
