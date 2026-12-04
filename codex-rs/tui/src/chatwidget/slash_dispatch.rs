@@ -143,18 +143,20 @@ impl ChatWidget {
 
     /// Re-anchor the local daemon's sandbox at the session cwd. A profile ID
     /// cannot carry extra runtime roots or permissions from a remote executor.
-    pub(crate) fn diff_permission_profile(&self) -> Option<String> {
+    pub(super) fn local_workspace_permissions(
+        &self,
+    ) -> Option<&crate::legacy_core::config::Permissions> {
         if !self.remote_connection.as_ref()?.is_local_daemon {
             return None;
         }
-        let matches_workspace = match &self.primary_environment_cwd {
+        let matches_workspace = match &self.default_environment_cwd {
             // History and inferred sessions can borrow another thread's settings.
-            Some(primary) => {
+            Some(only) => {
                 self.thread_settings_confirmed
                     && !self.read_only_history
-                    && primary.is_server_local
-                    && primary.cwd_is_only_root
-                    && primary.path.to_path_buf() == self.session_cwd().to_path_buf()
+                    && only.is_server_local
+                    && only.cwd_is_only_root
+                    && only.path.to_path_buf() == self.session_cwd().to_path_buf()
             }
             // Before thread creation, the TUI only has the startup workspace.
             None => {
@@ -178,8 +180,11 @@ impl ChatWidget {
         {
             return None;
         }
-        self.config
-            .permissions
+        Some(&self.config.permissions)
+    }
+
+    pub(crate) fn diff_permission_profile(&self) -> Option<String> {
+        self.local_workspace_permissions()?
             .active_permission_profile()
             .map(|profile| profile.id)
     }
