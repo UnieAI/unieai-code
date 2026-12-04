@@ -1,0 +1,78 @@
+name: unieai-0049-merge-tests-temp
+on:
+  push:
+    branches: [ci/0049-merge-tests]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [codex-exec, codex-cli, codex-tui, codex-protocol, codex-app-server-protocol, codex-login, codex-config, codex-tools, codex-core]
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CI: 'true'
+      RUST_MIN_STACK: '8388608'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_TEST_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /mnt/swap || sudo fallocate -l 16G /swap
+          f=$(ls /mnt/swap 2>/dev/null || echo /swap); sudo chmod 600 $f; sudo mkswap $f; sudo swapon $f; df -h /
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-unknown-linux-gnu
+      - uses: astral-sh/setup-uv@v6
+      - name: system libraries
+        run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcap-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev bubblewrap
+      - name: build tests
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          if [ "${{ matrix.pkg }}" = codex-core ]; then SEL='--lib'; else SEL=''; fi
+          cargo test -p ${{ matrix.pkg }} $SEL --no-run 2>&1 | grep -E '^(error|warning: unused)|-->|could not compile|Finished' | head -80; exit ${PIPESTATUS[0]}
+      - name: tests
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          set +e
+          if [ "${{ matrix.pkg }}" = codex-core ]; then SEL='--lib'; FILT='config::'; else SEL=''; FILT=''; fi
+          INSTA_UPDATE=new timeout 150m cargo test -p ${{ matrix.pkg }} $SEL --no-fail-fast -- $FILT --skip create_highlights_the_saved_gateway_until_explicitly_selected > ../test.log 2>&1; echo "exit $?"
+          grep -aoE 'test [A-Za-z0-9_:]+ \.\.\. (FAILED|ok)' ../test.log | sort -u > ../results.txt
+          echo "ok=$(grep -c ' ok$' ../results.txt) failed=$(grep -c 'FAILED$' ../results.txt)"
+          grep FAILED ../results.txt | head -100
+          exit 0
+      - name: collect new snapshots
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p snapnew; find codex-rs -name '*.snap.new' -not -path '*/target/*' | while read f; do mkdir -p "snapnew/$(dirname "$f")"; cp "$f" "snapnew/$f"; done; find snapnew -type f | wc -l
+      - name: regenerate app-server schema
+        if: matrix.pkg == 'codex-app-server-protocol'
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          set +e
+          for e in 0 1; do CODEX_APP_SERVER_SCHEMA_ROOT=$PWD/app-server-protocol/schema CODEX_APP_SERVER_SCHEMA_EXPERIMENTAL=$e cargo test -p codex-app-server-protocol --lib schema_fixtures_tests::write_schema_fixtures_from_env -- --exact --ignored >> ../snap.log 2>&1; done
+          git status --short > ../snap.status; git diff --stat > ../snap.diff
+          mkdir -p ../schema-out && cp -r app-server-protocol/schema ../schema-out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t-${{ matrix.pkg }}
+          path: |
+            test.log
+            results.txt
+            snap.diff
+            snap.status
+            snap.log
+            schema-out
+            snapnew
