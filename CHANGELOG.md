@@ -33,6 +33,36 @@ it says how far. Upstream's own changes are listed on the
 "uac" is the UnieAI agent engine (unieai-agent-core, on rabi-harness),
 the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
+## 0.0.49 — 2026-12-04
+
+- Merged upstream Codex through
+  [`8e5955ebab`](https://github.com/openai/codex/commit/8e5955ebab) (2026-12-04).
+
+### Fixed
+
+- **`/new` 不再把工作階段切到 openai。** 0.0.48 合併上游後，沒有設定
+  `model_provider` 時（一般情況），`/new` 與 command center 開的新工作階段會改用
+  `openai` provider；現在跟啟動時一樣用 `unieai`。
+- **思考折疊行回來了。** 0.0.48 在預設的全螢幕畫面裡不再顯示「第一句……
+  (ctrl+t)」那行思考；現在恢復。在一組工具呼叫中間的思考，折疊行會排在那組之後。
+- **Rabi 的批准卡不再把工具名稱當成理由。** 以前卡片標題是 `bash` 之類的工具名，
+  現在只顯示要執行的指令。
+- `/permissions` 的 Full Access 說明、`unieai doctor` 的提示，以及 `--approve-for-me`
+  與 `unieai exec` 新的登入提示不再寫 `codex`。
+
+### Upstream
+
+- `unieai exec --cloud` / `--cloud-env` 可以不互動地跑 Cloud 任務；`exec --json`
+  保留 agent 訊息的 phase。
+- `--approve-for-me` 只套用在第一個對話（`unieai agents` 除外）。
+- `/cd`、權限等 TUI 執行時設定改為各後端分開保存；自訂狀態列在輸入變更時更新、
+  讀取失敗會重試；側欄檔案預覽的訊息更清楚。
+- 啟動時終端機探測逾時，離開時會清掉殘留的滑鼠回報，不再在 shell 留下亂碼。
+- 第一次 WebSocket 重試等待較久時會顯示出來。
+- 背景壓縮遵守每個對話的自動壓縮設定；外掛變更時重新整理技能清單；MCP 表單保留
+  整數精度。
+- 企業政策設定 `allow_local = false` 時，本機工作階段不會啟動。
+
 ## 0.0.48 — 2026-12-03
 
 - Merged upstream Codex through
