@@ -1564,7 +1564,13 @@ fn hidden_reasoning_keeps_the_next_command_in_the_same_tool_group() {
     );
     let cells: &[Arc<dyn HistoryCell>] = &[Arc::new(first), Arc::new(*reasoning)];
     let screen = parked_screen(&mut TranscriptView::default(), cells, Some(&next));
-    insta::assert_snapshot!(screen, @"    ▸ 2 tool calls · Running just test");
+    // The tool calls stay one group. UnieAI Code still shows the reasoning
+    // folded to its first sentence, after the group it does not split.
+    insta::assert_snapshot!(screen, @"
+        ▸ 2 tool calls · Running just test
+
+    • Checking tests (ctrl+t)
+    ");
 }
 
 #[test]

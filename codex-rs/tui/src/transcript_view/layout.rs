@@ -375,11 +375,10 @@ impl LayoutCache {
         presentation: CellPresentation,
         render: impl FnOnce() -> TextLayout,
     ) -> Arc<TextLayout> {
-        // Transcript-only reasoning takes no rows in compact mode. A run of
-        // these entries should not displace layouts for the surrounding text.
-        if !presentation.detailed && crate::thread_transcript::is_hidden_activity_detail(cell) {
-            return Arc::new(TextLayout::new(Vec::new(), width));
-        }
+        // Upstream returns an empty layout here for transcript-only reasoning in
+        // compact mode. UnieAI Code shows each such block folded to its first
+        // sentence (ReasoningSummaryCell::display_hyperlink_lines), so it is
+        // rendered and cached like any other entry.
         let source = Arc::downgrade(cell);
         let animation_tick = cell.transcript_animation_tick();
         if let Some(index) = self.entries.iter().position(|entry| {
