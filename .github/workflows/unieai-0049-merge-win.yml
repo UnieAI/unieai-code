@@ -1,0 +1,22 @@
+name: unieai-0049-merge-win-temp
+on:
+  push:
+    branches: [ci/0049-merge-win]
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_HOME: C:\ch
+      CARGO_TARGET_DIR: C:\t
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-pc-windows-msvc
+      - name: cargo check
+        working-directory: codex-rs
+        shell: bash
+        run: |
+          cargo check -p codex-cli --bin codex --target x86_64-pc-windows-msvc 2>&1 | grep -E '^error|-->|could not compile|Finished' | head -80; exit ${PIPESTATUS[0]}
