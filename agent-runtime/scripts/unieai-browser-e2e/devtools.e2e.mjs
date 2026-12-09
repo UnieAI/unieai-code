@@ -98,7 +98,9 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
     assert.match(issues[0], /^Vite error overlay: \[plugin:vite:react-babel\] \/src\/App\.tsx: Unexpected token, expected "," \(12:5\) in \/src\/App\.tsx:12:5 \| > 12 \| <div className="app"$/);
     assert.ok(issues.some((line) => /^Request failed: GET \/devtools-missing\.png → 404 Not Found — img "Company logo" \[ref=e\d+\] \[n\d+\]$/.test(line)), result.text);
     const overflow = issues.find((line) => line.startsWith("Page scrolls sideways"));
-    assert.match(overflow ?? "", /^Page scrolls sideways: content is 1600px wide in a 1280px viewport \(320px too wide\); widest element: .*div#hero\.hero-banner.* \[ref=e\d+\], 1600px wide/);
+    // The layout viewport: the window less a classic scrollbar (Windows), the whole window with overlay scrollbars (macOS).
+    const viewport = await h.pageEval("devtools-overlay.html", "document.documentElement.clientWidth");
+    assert.match(overflow ?? "", new RegExp(`^Page scrolls sideways: content is 1600px wide in a ${viewport}px viewport \\(${1600 - viewport}px too wide\\); widest element: .*div#hero\\.hero-banner.* \\[ref=e\\d+\\], 1600px wide`));
     assert.doesNotMatch(result.text, /2000px|scrolls inside/, "content that scrolls inside its own box is not page overflow");
     assert.ok(issues.join("\n").length <= 1200 && issues.length <= 8);
 
@@ -108,16 +110,18 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
 
   test("set_viewport emulates a size, reports overflow there, and resets", async () => {
     await h.call("navigate", { url: h.url("/devtools-overlay.html?viewport=1") });
+    const windowWidth = await h.pageEval("viewport=1", "innerWidth");
     const scaled = await h.call("set_viewport", { width: 390, height: 844, mobile: true });
     assert.match(scaled.text, /^The screen is now 390x844, emulating a phone\. The page has no usable <meta name="viewport">, so it is laid out \d+px wide/, scaled.text);
     const phone = await h.call("set_viewport", { width: 390, height: 844 });
     assert.equal(phone.isError, false, phone.text);
     assert.match(phone.text, /^The page is now 390x844\./);
-    assert.match(phone.text, /Page scrolls sideways: content is 1600px wide in a 390px viewport \(1210px too wide\)/);
+    const phoneViewport = await h.pageEval("viewport=1", "document.documentElement.clientWidth");
+    assert.match(phone.text, new RegExp(`Page scrolls sideways: content is 1600px wide in a ${phoneViewport}px viewport \\(${1600 - phoneViewport}px too wide\\)`));
     assert.equal((await h.call("evaluate", { expression: "innerWidth" })).text.split("\n").pop(), "390");
     const reset = await h.call("set_viewport", { reset: true });
-    assert.match(reset.text, /^Back to the real window: the page is 1280x\d+\./);
-    assert.equal((await h.call("evaluate", { expression: "innerWidth" })).text.split("\n").pop(), "1280");
+    assert.match(reset.text, new RegExp(`^Back to the real window: the page is ${windowWidth}x\\d+\\.`));
+    assert.equal((await h.call("evaluate", { expression: "innerWidth" })).text.split("\n").pop(), String(windowWidth));
     const bad = await h.call("set_viewport", { width: 20, height: 844 });
     assert.equal(bad.code, "invalid_params");
   });
@@ -126,7 +130,6 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
     const other = await h.startMcp();
     const opened = await other.call("navigate", { url: h.url("/page.html?viewport=released") });
     assert.equal(opened.isError, false, opened.text);
-    await other.call("set_viewport", { width: 500, height: 700 });
     const width = async () => {
       const target = await h.pageTarget("viewport=released");
       const { sessionId } = await h.devtools.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
@@ -136,6 +139,8 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
         await h.devtools.send("Target.detachFromTarget", { sessionId });
       }
     };
+    const windowWidth = await width();
+    await other.call("set_viewport", { width: 500, height: 700 });
     assert.equal(await width(), 500);
     await other.close();
     let now = 500;
@@ -143,7 +148,7 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
       await sleep(100);
       now = await width();
     }
-    assert.equal(now, 1280);
+    assert.equal(now, windowWidth);
   });
 
   test("console_messages: level, pattern, limit, clear and dropped", async () => {
@@ -258,7 +263,7 @@ describe("developer tools", { skip: chrome ? false : "no Chrome for Testing foun
     const byText = await h.call("inspect", { text: "First item" });
     assert.equal(byText.isError, false, byText.text);
     assert.match(byText.text, /#first\.item/, "plain text with no role of its own can be named by its words");
-    assert.match(result.text, /^Box: \d+×\d+ at x \d+, y \d+ in a 1280×\d+ viewport$/m);
+    assert.match(result.text, new RegExp(`^Box: \\d+×\\d+ at x \\d+, y \\d+ in a ${await h.pageEval("first=1", "innerWidth")}×\\d+ viewport$`, "m"));
     assert.match(result.text, /^Flex item: flex 1 1 0(px|%)/m);
     assert.match(result.text, /^Spacing: padding 4px 8px$/m);
     assert.match(result.text, new RegExp(`^- flex: 1 1 0 ← \\.toolbar \\.item in http://127\\.0\\.0\\.1:${port}/devtools-inspect\\.css:9$`, "m"));

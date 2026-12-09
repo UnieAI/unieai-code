@@ -17,17 +17,25 @@ const MAX_FULL_PAGE_HEIGHT = 16_384;
 const clampInt = (value, min, max, fallback) => (Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback);
 const optionalRef = (ref) => (typeof ref === "string" && ref.trim() ? ref.trim() : undefined);
 
-async function bringToFront(tabId, signal) {
+/**
+ * A hidden tab draws no frames, so there is nothing to capture. Show the tab
+ * for the capture; the answer is a function that gives the window back the
+ * tab the user had. The window itself is never focused.
+ */
+async function showForCapture(tabId, signal) {
   let info;
   try {
     info = await chrome.tabs.get(tabId);
   } catch {
-    return;
+    return async () => {};
   }
-  if (info.active) return;
-  // Activates the tab inside its window; the window itself is not focused.
+  if (info.active) return async () => {};
+  const [previous] = await chrome.tabs.query({ active: true, windowId: info.windowId });
   await chrome.tabs.update(tabId, { active: true });
   await sessions.sleep(150, { signal });
+  return async () => {
+    if (previous?.id !== undefined) await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+  };
 }
 
 /** One Page.captureScreenshot of a clip inside the viewport (document coordinates); base64. */
@@ -106,7 +114,17 @@ export default {
   async "page.screenshot"(session, { tabId, ref, fullPage, format = "png", quality }, { signal }) {
     if (format !== "png" && format !== "jpeg") throw invalidParams('format must be "png" or "jpeg".');
     const tab = await sessions.requireTab(session, tabId, { signal });
-    await bringToFront(tab.tabId, signal);
+    const giveBack = await showForCapture(tab.tabId, signal);
+    try {
+      return await capture(session, tab, { ref, fullPage, format, quality }, signal);
+    } finally {
+      await giveBack();
+    }
+  },
+};
+
+async function capture(session, tab, { ref, fullPage, format, quality }, signal) {
+  {
     const layout = await callPage(tab.tabId, "layoutInfo", {});
     const vw = layout.viewportWidth;
     const vh = layout.viewportHeight;
@@ -141,5 +159,5 @@ export default {
       ...(cut ? { cut: true, fullHeight: Math.round(layout.contentHeight) } : {}),
       ...(description ? { target: description } : {}),
     };
-  },
-};
+  }
+}

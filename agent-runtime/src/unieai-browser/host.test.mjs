@@ -2,9 +2,9 @@
 // The native host relay against a fake extension on in-memory streams and real socket clients.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
-import { startHost, originFromArgs } from "./host.mjs";
+import { startHost, originFromArgs, writeJsonAtomic } from "./host.mjs";
 import { hostsDir, socketEndpoint } from "./paths.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES, PROTOCOL } from "./protocol.mjs";
 import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
@@ -39,9 +39,14 @@ async function setup(t, { hello = true, home = null, grace = 3000 } = {}) {
 
 test("registry and socket are private, and hello goes both ways", async (t) => {
   const { home, ext, host, connect } = await setup(t);
-  assert.equal(statSync(hostsDir(home)).mode & 0o777, 0o700);
-  assert.equal(statSync(host.registryPath).mode & 0o777, 0o600);
-  assert.equal(statSync(host.endpoint).mode & 0o777, 0o600);
+  if (process.platform === "win32") {
+    // No file modes there: the files sit in the user's profile, the endpoint is a named pipe.
+    assert.match(host.endpoint, /^\\\\\.\\pipe\\unieai-[0-9a-f]{16}$/);
+  } else {
+    assert.equal(statSync(hostsDir(home)).mode & 0o777, 0o700);
+    assert.equal(statSync(host.registryPath).mode & 0o777, 0o600);
+    assert.equal(statSync(host.endpoint).mode & 0o777, 0o600);
+  }
   const entry = JSON.parse(readFileSync(host.registryPath, "utf8"));
   assert.equal(entry.protocol, PROTOCOL);
   assert.equal(entry.hostVersion, BROWSER_VERSION);
@@ -180,14 +185,19 @@ test("when stdin ends the host closes and removes its socket and registry file",
   assert.equal(existsSync(host.endpoint), false);
 });
 
-test("a home too deep for a socket path listens in the private temp fallback", async (t) => {
+test("a home too deep for a socket path listens in the private temp fallback (on Windows a pipe, as always)", async (t) => {
   const temp = tempDir();
   t.after(temp.cleanup);
   const home = path.join(temp.dir, "a-rather-long-directory-name-for-the-home".repeat(2));
   const { host, connect } = await setup(t, { home });
-  assert.equal(socketEndpoint(home, nextPid - 1).fallback, true);
   assert.equal(host.endpoint, socketEndpoint(home, nextPid - 1).endpoint);
-  assert.equal(statSync(path.dirname(host.endpoint)).mode & 0o777, 0o700);
+  if (process.platform === "win32") {
+    // A pipe name does not grow with the home, so there is nothing to fall back from.
+    assert.equal(socketEndpoint(home, nextPid - 1).fallback, false);
+  } else {
+    assert.equal(socketEndpoint(home, nextPid - 1).fallback, true);
+    assert.equal(statSync(path.dirname(host.endpoint)).mode & 0o777, 0o700);
+  }
   const client = await connect();
   assert.equal(client.ack.sessionId, "s1");
 });
@@ -195,4 +205,22 @@ test("a home too deep for a socket path listens in the private temp fallback", a
 test("the origin Chrome passes is picked out of the host's arguments", () => {
   assert.equal(originFromArgs(["chrome-extension://abc/", "--parent-window=12"]), "chrome-extension://abc/");
   assert.equal(originFromArgs([]), null);
+});
+
+test("a registry write retries a rename that a reader blocks, and leaves no temporary file when it gives up", (t) => {
+  const temp = tempDir();
+  t.after(temp.cleanup);
+  const file = path.join(temp.dir, "1.json");
+  const busy = (times) => {
+    let left = times;
+    return (from, to) => {
+      if (left-- > 0) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+      renameSync(from, to);
+    };
+  };
+  writeJsonAtomic(file, { a: 1 }, { rename: busy(3) });
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { a: 1 });
+  assert.throws(() => writeJsonAtomic(file, { a: 2 }, { rename: busy(99), attempts: 3 }), /operation not permitted/);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { a: 1 });
+  assert.deepEqual(readdirSync(temp.dir), ["1.json"]);
 });

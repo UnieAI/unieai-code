@@ -283,8 +283,9 @@ async function addToGroup(session, tab) {
 }
 
 /**
- * Open a tab for the session in the last focused normal window, active,
- * inside the session's group, and make it current. It starts at about:blank;
+ * Open a tab for the session in the last focused normal window, in the
+ * background so the user keeps the tab they are on, inside the session's
+ * group, and make it current. It starts at about:blank;
  * navigate it afterwards, once the debugger is attached, so the dialog
  * handling is in place before the page runs.
  */
@@ -292,7 +293,7 @@ export async function createTab(session) {
   const window = await lastFocusedNormalWindow();
   let created;
   if (window) {
-    created = await chrome.tabs.create({ windowId: window.id, url: "about:blank", active: true });
+    created = await chrome.tabs.create({ windowId: window.id, url: "about:blank", active: false });
   } else {
     const opened = await chrome.windows.create({ url: "about:blank", focused: false });
     created = opened.tabs[0];
@@ -339,12 +340,11 @@ export async function closeTab(session, tabId) {
   return { released: false };
 }
 
-/** Make a tab current (and the active tab of its window, so the user sees it). */
+/** Make a tab current: the one tools act on. The user's own active tab is left alone. */
 export async function selectTab(session, tabId) {
   const tab = tabs.get(tabId);
   if (!tab || tab.sessionId !== session.id) throw tabNotFound(tabId);
   session.currentTabId = tabId;
-  await chrome.tabs.update(tabId, { active: true }).catch(() => {});
   changed();
   return tab;
 }
@@ -852,15 +852,70 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabs.has(tabId)) dropTab(tabId);
 });
 
-chrome.tabs.onCreated.addListener((created) => {
-  if (created.openerTabId === undefined || tabs.has(created.id)) return;
-  const opener = tabs.get(created.openerTabId);
-  if (!opener) return;
+/**
+ * Tabs a session tab opens (target=_blank, window.open) join the session.
+ * Chrome names the opener in `openerTabId` only when the opener is the
+ * window's active tab; a tab opened from a background tab names the active
+ * tab instead. So the opener's own Page.windowOpen event is matched with the
+ * tab that appears, whichever of the two is seen first.
+ */
+const OPEN_MATCH_MS = 2000;
+/** { openerTabId, url, at } from Page.windowOpen, not yet matched with a tab */
+const pendingOpens = [];
+/** { tab, at } created tabs no session tab is known to have opened yet */
+const unclaimedTabs = [];
+
+const sameUrl = (opened, created) => {
+  const shown = created.pendingUrl || created.url || "";
+  return !shown || shown === "about:blank" || !opened || shown === opened;
+};
+
+function adopt(opener, created) {
   const session = sessions.get(opener.sessionId);
-  if (!session || session.stopped) return;
+  if (!session || session.stopped || tabs.has(created.id)) return;
   registerTab(session, created.id, { shared: false });
   session.newTabs.push(created.id);
   addToGroup(session, created);
+  // Chrome shows a tab a page opens. When the opener was in the background,
+  // the user was on another tab: give it back.
+  const before = created.openerTabId;
+  if (created.active && before !== undefined && before !== opener.tabId && !tabs.has(before)) {
+    chrome.tabs.update(before, { active: true }).catch(() => {});
+  }
+}
+
+cdp.on("Page.windowOpen", (tabId, params) => {
+  const opener = tabs.get(tabId);
+  if (!opener) return;
+  const now = Date.now();
+  // A tab the session opened itself was unclaimed for a moment too; it is registered by now.
+  const index = unclaimedTabs.findIndex((entry) => now - entry.at < OPEN_MATCH_MS && !tabs.has(entry.tab.id) && sameUrl(params?.url, entry.tab));
+  if (index !== -1) {
+    const [entry] = unclaimedTabs.splice(index, 1);
+    adopt(opener, entry.tab);
+    return;
+  }
+  pendingOpens.push({ openerTabId: tabId, url: params?.url, at: now });
+});
+
+chrome.tabs.onCreated.addListener((created) => {
+  if (tabs.has(created.id)) return;
+  const direct = created.openerTabId === undefined ? undefined : tabs.get(created.openerTabId);
+  if (direct) {
+    adopt(direct, created);
+    return;
+  }
+  const now = Date.now();
+  while (pendingOpens.length && now - pendingOpens[0].at >= OPEN_MATCH_MS) pendingOpens.shift();
+  while (unclaimedTabs.length && now - unclaimedTabs[0].at >= OPEN_MATCH_MS) unclaimedTabs.shift();
+  const index = pendingOpens.findIndex((entry) => sameUrl(entry.url, created));
+  if (index !== -1) {
+    const [entry] = pendingOpens.splice(index, 1);
+    const opener = tabs.get(entry.openerTabId);
+    if (opener) adopt(opener, created);
+    return;
+  }
+  unclaimedTabs.push({ tab: created, at: now });
 });
 
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {

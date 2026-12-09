@@ -2,6 +2,7 @@
 // Where the browser bridge keeps its files, per OS (platform, home and env injected).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import {
   MANIFEST_FILE,
   MAX_SOCKET_PATH_BYTES,
@@ -21,7 +22,7 @@ test("home: CODEX_HOME, then UNIEAI_HOME, then ~/.unieai (the uac server's order
   assert.equal(unieaiHome({ env: { CODEX_HOME: "/c", UNIEAI_HOME: "/u" }, userHome: "/h" }), "/c");
   assert.equal(unieaiHome({ env: { UNIEAI_HOME: "/u" }, userHome: "/h" }), "/u");
   assert.equal(unieaiHome({ env: { CODEX_HOME: "" , UNIEAI_HOME: "/u" }, userHome: "/h" }), "/u");
-  assert.equal(unieaiHome({ env: {}, userHome: "/h" }), "/h/.unieai");
+  assert.equal(unieaiHome({ env: {}, userHome: "/h" }), path.join("/h", ".unieai"));
 });
 
 test("browser files live under <home>/browser", () => {

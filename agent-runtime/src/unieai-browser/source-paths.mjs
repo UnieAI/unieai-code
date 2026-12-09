@@ -9,7 +9,9 @@
  *   webpack-internal:///(app-pages-browser)/./src/x.js → src/x.js
  *   webpack://app/./src/x.js                           → src/x.js
  *   http://localhost:3000/_next/static/chunks/a.js     → .next/static/chunks/a.js
+ *   file:///<cwd>/src/x.js:10                          → src/x.js:10
  *   <cwd>/src/App.tsx:42                               → src/App.tsx:42
+ *   C:\work\app\src\App.tsx:42, C:/work/app/src/App.tsx:42 (Windows)
  *
  * A location is rewritten only when the file exists under `cwd`; anything
  * else is left as it is. http(s) URLs are mapped only for development hosts
@@ -19,6 +21,7 @@
  */
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const defaultExists = (file) => {
   try {
@@ -59,11 +62,21 @@ function candidates(location, cwd) {
     const host = match[1].replace(/:\d+$/, "");
     if (!DEV_HOST.test(host)) return [];
     const pathname = decode(stripQuery(match[2] ?? "/"));
-    if (pathname.startsWith("/@fs/")) return [pathname.slice("/@fs".length)];
+    // On Windows Vite writes the drive after the prefix: /@fs/C:/work/app/x.ts
+    if (pathname.startsWith("/@fs/")) return [pathname.slice("/@fs".length).replace(/^\/(?=[A-Za-z]:\/)/, "")];
     if (pathname.startsWith("/_next/")) return [`.next/${pathname.slice("/_next/".length)}`];
     return [pathname.replace(/^\/+/, "")];
   }
-  if (path.isAbsolute(location) && cwd && (location === cwd || location.startsWith(cwd.endsWith(path.sep) ? cwd : `${cwd}${path.sep}`))) return [location];
+  if (/^file:\/\//i.test(location)) {
+    try {
+      return [fileURLToPath(stripQuery(location))];
+    } catch {
+      return [];
+    }
+  }
+  // Whether it is under cwd is checked by the caller, after resolving (which
+  // also settles / against \ and the drive letter's case on Windows).
+  if (path.isAbsolute(location)) return [location];
   return [];
 }
 
@@ -80,17 +93,17 @@ export function toWorkspacePath(location, { cwd, exists = defaultExists } = {}) 
   for (const candidate of candidates(bare, root)) {
     const cleaned = stripQuery(candidate).replace(/^\.\//, "");
     if (!cleaned) continue;
-    const absolute = path.resolve(root, cleaned);
-    const relative = path.relative(root, absolute);
+    const relative = path.relative(root, path.resolve(root, cleaned));
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
-    if (!exists(absolute)) continue;
+    // Rebuilt from cwd, so a location spelled c:\ or C:/ names the same file as cwd does.
+    if (!exists(path.join(root, relative))) continue;
     return `${relative.split(path.sep).join("/")}${position}`;
   }
   return null;
 }
 
-/** Tokens that may be locations: URLs of the schemes above and absolute paths. */
-const TOKEN = /(?:https?:\/\/|webpack-internal:\/\/\/|webpack:\/\/)[^\s()<>"'`,]+|(?<![\w.:/])\/[^\s()<>"'`,:]+(?::\d+){0,2}/g;
+/** Tokens that may be locations: URLs of the schemes above, absolute paths, and Windows drive paths. */
+const TOKEN = /(?:https?:\/\/|webpack-internal:\/\/\/|webpack:\/\/|file:\/\/)[^\s()<>"'`,]+|(?<![\w.:/\\])(?:[A-Za-z]:[\\/]|\/)[^\s()<>"'`,:]+(?::\d+){0,2}/g;
 
 /**
  * Every location in `text` that names a workspace file, rewritten to its

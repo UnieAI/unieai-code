@@ -17,6 +17,14 @@
  * the user's own Chrome and profile are never touched.
  * UNIEAI_BROWSER_E2E_HEADED=1 shows the browser.
  *
+ * Windows: Chrome finds native messaging hosts only through the registry
+ * (HKCU, then HKLM), never in the profile, so for the duration of a run the
+ * harness also points HKCU\Software\Chromium\NativeMessagingHosts\
+ * com.unieai.code_browser at the profile's manifest, and puts back what was
+ * there (or removes it) on close or exit. Runs on one machine must not
+ * overlap. Processes are found by command line through PowerShell and
+ * killed as a tree with taskkill.
+ *
  * The harness also keeps its own DevTools connection to the browser
  * (`--remote-debugging-port`), used only to observe (which targets have a
  * debugger attached) and for test-only steps the tools cannot do yet.
@@ -27,12 +35,14 @@ import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOST_NAME } from "../../src/unieai-browser/protocol.mjs";
 
 export const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
 export const BIN = fileURLToPath(new URL("../../bin/unieai-browser.mjs", import.meta.url));
 export const EXTENSION_ID = "pihcajjedfmkcahgjkkfjhjblhifehjj";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const IS_WINDOWS = process.platform === "win32";
 
 /** Chrome for Testing: UNIEAI_BROWSER_E2E_CHROME, else the newest in Playwright's cache, else null. */
 export function findChrome(env = process.env) {
@@ -260,7 +270,7 @@ async function connectDevTools(profile, deadline) {
     if (Date.now() > deadline) throw new Error("Chrome did not open its DevTools port");
     await sleep(50);
   }
-  const [port, browserPath] = readFileSync(file, "utf8").trim().split("\n");
+  const [port, browserPath] = readFileSync(file, "utf8").trim().split(/\r?\n/);
   const ws = new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
@@ -300,14 +310,26 @@ async function connectDevTools(profile, deadline) {
 
 /** Pids of processes whose command line contains `needle`. */
 function processesMatching(needle) {
-  const result = spawnSync("pgrep", ["-f", needle], { encoding: "utf8" });
-  return result.stdout
-    .split("\n")
+  const result = IS_WINDOWS
+    ? // The needle travels in the environment, so no quoting can go wrong; PowerShell's own command line does not contain it.
+      spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:UB_E2E_NEEDLE) } | ForEach-Object { $_.ProcessId }"],
+        { encoding: "utf8", env: { ...process.env, UB_E2E_NEEDLE: needle }, windowsHide: true },
+      )
+    : spawnSync("pgrep", ["-f", needle], { encoding: "utf8" });
+  return String(result.stdout ?? "")
+    .split(/\r?\n/)
     .map((line) => Number(line.trim()))
     .filter((pid) => pid && pid !== process.pid);
 }
 
+/** Signal a process group (POSIX), or end a process tree (Windows has no signals to send: taskkill /t /f). */
 function killGroup(pid, signal) {
+  if (IS_WINDOWS) {
+    spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
   try {
     process.kill(-pid, signal);
   } catch {
@@ -317,6 +339,58 @@ function killGroup(pid, signal) {
   }
 }
 
+function killPid(pid) {
+  if (IS_WINDOWS) return killGroup(pid);
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// Windows: the native messaging host in the registry
+
+/**
+ * Chromium's key: Chrome for Testing reads it (and Chrome's, not one of its
+ * own), and so do Chromium builds, so a run needs no other.
+ */
+const WINDOWS_HOST_VENDORS = ["Chromium"];
+
+const reg = (args) => spawnSync("reg", args, { encoding: "utf8", windowsHide: true });
+const regKeyExists = (key) => reg(["query", key]).status === 0;
+
+/**
+ * Point every vendor's host key at `manifestPath`. Returns the function that
+ * puts the registry back: earlier values restored, keys that did not exist
+ * removed, with the parents that had to be created for them.
+ */
+function registerWindowsHost(manifestPath) {
+  const saved = [];
+  for (const vendor of WINDOWS_HOST_VENDORS) {
+    const key = `HKCU\\Software\\${vendor}\\NativeMessagingHosts\\${HOST_NAME}`;
+    const parts = key.split("\\");
+    let created = null;
+    for (let depth = 3; depth <= parts.length && !created; depth++) {
+      const ancestor = parts.slice(0, depth).join("\\");
+      if (!regKeyExists(ancestor)) created = ancestor;
+    }
+    const query = created ? null : reg(["query", key, "/ve"]);
+    const previous = query?.status === 0 ? (query.stdout.match(/REG_SZ\s+(.*?)\s*$/m)?.[1] ?? "") : null;
+    saved.push({ key, created, previous });
+    const added = reg(["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
+    if (added.status !== 0) throw new Error(`reg add ${key} failed: ${added.stderr}`);
+  }
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    for (const { key, created, previous } of saved.reverse()) {
+      if (created) reg(["delete", created, "/f"]);
+      else if (previous !== null) reg(["add", key, "/ve", "/t", "REG_SZ", "/d", previous, "/f"]);
+      else reg(["delete", key, "/f"]);
+    }
+  };
+}
+
 /** Wait until no process mentions `needle`, killing stragglers at the end. Returns those that would not die. */
 async function reap(needle, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -324,11 +398,7 @@ async function reap(needle, timeoutMs = 5000) {
     if (!processesMatching(needle).length) return [];
     await sleep(100);
   }
-  for (const pid of processesMatching(needle)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
+  for (const pid of processesMatching(needle)) killPid(pid);
   await sleep(300);
   return processesMatching(needle);
 }
@@ -340,16 +410,16 @@ async function reap(needle, timeoutMs = 5000) {
  * Start everything. `routes` are added to the fixture server.
  * @returns the harness: `call(tool, args)`, `listTools()`, `rpc(method, params)`, `url(path)`,
  *   `mcp` (the first MCP client), `startMcp()` (another one on the same home), `devtools`,
- *   `targets()`, `pageTarget(urlPart)`, `clickInPage(urlPart, selector)`, `extensionEval(expression)`,
+ *   `targets()`, `pageTarget(urlPart)`, `pageEval(urlPart, expression)`, `clickInPage(urlPart, selector)`, `extensionEval(expression)`,
  *   `home`, `profile`, `close()` (resolves to the processes that outlived it, none expected).
  */
-export async function startHarness({ routes = {}, chrome = findChrome(), headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1", readyTimeoutMs = 30_000 } = {}) {
+export async function startHarness({ routes = {}, chrome = findChrome(), headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1", readyTimeoutMs = 30_000, browserArgs = [] } = {}) {
   if (!chrome) throw new Error("No Chrome for Testing found; set UNIEAI_BROWSER_E2E_CHROME or install one with Playwright.");
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const home = path.join(root, "home");
   const profile = path.join(root, "profile");
   const work = path.join(root, "e2e-workspace");
-  const resources = { server: null, browser: null, devtools: null, clients: [] };
+  const resources = { server: null, browser: null, devtools: null, clients: [], unregister: null };
   let exitGuard = null;
 
   const close = async () => {
@@ -363,8 +433,11 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
     }
     await resources.server?.close();
     // Chrome's helpers and the native host (which exits when its stdin closes) carry these paths in their command lines.
-    const leftovers = [...(await reap(profile)), ...(await reap(`native-host --home ${home}`))];
-    rmSync(root, { recursive: true, force: true });
+    // On Windows the wrapper quotes the home, and cmd.exe runs it: the temp root names all of them.
+    const leftovers = IS_WINDOWS ? await reap(root) : [...(await reap(profile)), ...(await reap(`native-host --home ${home}`))];
+    resources.unregister?.();
+    // Windows may hold a file of a process that just ended for a moment.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     return leftovers;
   };
 
@@ -378,6 +451,7 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
     });
     if (installed.status !== 0) throw new Error(`install failed: ${installed.stderr}`);
     const summary = JSON.parse(installed.stdout);
+    if (IS_WINDOWS) resources.unregister = registerWindowsHost(summary.manifests[0].path);
 
     const args = [
       ...(headed ? [] : ["--headless=new"]),
@@ -393,9 +467,10 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
       "--disable-background-networking",
       "--disable-component-update",
       "--window-size=1280,900",
+      ...browserArgs,
       "about:blank",
     ];
-    resources.browser = spawn(chrome, args, { detached: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home) });
+    resources.browser = spawn(chrome, args, { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home) });
     let browserLog = "";
     resources.browser.stderr.setEncoding("utf8");
     resources.browser.stderr.on("data", (chunk) => {
@@ -403,7 +478,10 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
     });
     // A test process that dies without close() must not leave Chrome behind.
     const browserPid = resources.browser.pid;
-    exitGuard = () => killGroup(browserPid, "SIGKILL");
+    exitGuard = () => {
+      killGroup(browserPid, "SIGKILL");
+      resources.unregister?.();
+    };
     process.on("exit", exitGuard);
 
     const deadline = Date.now() + readyTimeoutMs;
@@ -452,6 +530,16 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
         const client = await startMcp({ home, cwd: work, ...options });
         resources.clients.push(client);
         return client;
+      },
+      /**
+       * Evaluate `expression` in the main world of the page whose URL contains
+       * `urlPart`, outside the tools under test: for facts that differ by
+       * platform, such as a classic scrollbar's width on Windows.
+       */
+      async pageEval(urlPart, expression) {
+        const target = await pageTarget(urlPart);
+        if (!target) throw new Error(`no page with ${urlPart}`);
+        return withTarget(target.targetId, async (send) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value);
       },
       /** A real mouse click on `selector` in the page whose URL contains `urlPart`, outside the tools under test. */
       async clickInPage(urlPart, selector) {

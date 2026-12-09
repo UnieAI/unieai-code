@@ -115,7 +115,7 @@ test("command line: commands, repeatable options, --allow-origin with its enviro
   assert.deepEqual(install.extensionIds, ["abc", "def"]);
   assert.deepEqual(install.manifestDirs, [path.resolve("rel/dir")]);
   assert.equal(install.json, true);
-  assert.equal(install.home, "/h");
+  assert.equal(install.home, path.resolve("/h"));
   const mcp = parseArgs(["mcp", "--allow-origin", "https://a.test", "--allow-origin=*.b.test"], { env: { UNIEAI_BROWSER_ALLOW_ORIGINS: " https://c.test ,https://a.test," } });
   assert.deepEqual(mcp.allowOrigins, ["https://a.test", "*.b.test", "https://c.test"]);
   assert.deepEqual(parseArgs(["mcp"], { env: {} }).allowOrigins, []);

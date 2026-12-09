@@ -5,17 +5,13 @@
 //   node --test --test-concurrency=1 agent-runtime/scripts/unieai-browser-e2e/user.e2e.mjs
 //
 // Sites other than loopback need a name that resolves to the fixture server without touching
-// the system: Chrome is started through a small wrapper that adds
-// --host-resolver-rules="MAP *.test 127.0.0.1", so http://<name>.test:<port>/ reaches it.
+// the system: Chrome is started with --host-resolver-rules="MAP *.test 127.0.0.1", so
+// http://<name>.test:<port>/ reaches it.
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { EXTENSION_ID, findChrome, startHarness } from "./harness.mjs";
 
 const chrome = findChrome();
-const posix = process.platform !== "win32";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const EXT = `chrome-extension://${EXTENSION_ID}/`;
 
@@ -30,17 +26,8 @@ async function waitFor(what, fn, { timeoutMs = 10_000, intervalMs = 100 } = {}) 
   throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)})`);
 }
 
-/** A Chrome that resolves every *.test name to 127.0.0.1. */
-function wrapChrome(real, dir) {
-  const wrapper = path.join(dir, "chrome-with-test-hosts.sh");
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(real)} --host-resolver-rules="MAP *.test 127.0.0.1" "$@"\n`);
-  chmodSync(wrapper, 0o755);
-  return wrapper;
-}
-
-describe("the person in the loop", { skip: !chrome ? "no Chrome for Testing found" : !posix ? "the *.test wrapper is a shell script" : false }, () => {
+describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testing found" }, () => {
   let h;
-  let wrapDir;
   const site = (name, pathname = "/user-page.html") => `http://${name}.test:${h.server.port}${pathname}`;
   const origin = (name) => `http://${name}.test:${h.server.port}`;
 
@@ -145,15 +132,13 @@ describe("the person in the loop", { skip: !chrome ? "no Chrome for Testing foun
   const bannerPresent = (urlPart) => evalIn(urlPart, `Boolean(document.querySelector("[data-unieai-ui]"))`).catch(() => null);
 
   before(async () => {
-    wrapDir = mkdtempSync(path.join(tmpdir(), "ub-user-e2e-"));
-    h = await startHarness({ chrome: wrapChrome(chrome, wrapDir) });
+    h = await startHarness({ chrome, browserArgs: ["--host-resolver-rules=MAP *.test 127.0.0.1"] });
   });
   after(async () => {
     if (h) {
       const leftovers = await h.close();
       assert.deepEqual(leftovers, [], "no Chrome or native host process outlives the tests");
     }
-    if (wrapDir) rmSync(wrapDir, { recursive: true, force: true });
   });
 
   // -------------------------------------------------------------------------

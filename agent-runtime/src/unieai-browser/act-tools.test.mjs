@@ -110,7 +110,7 @@ test("screenshot saves relative to the session's directory and answers with the 
   assert.ok(existsSync(file));
   assert.deepEqual(readFileSync(file), png);
   assert.equal(result.content.find((part) => part.type === "image").mimeType, "image/png");
-  assert.match(textOf(result), /^Screenshot 800×600 \(CSS pixels\)\..*Saved to .*out\/shot\.png\./s);
+  assert.match(textOf(result), /^Screenshot 800×600 \(CSS pixels\)\..*Saved to .*out[\\/]shot\.png\./s);
   await tool("screenshot").handler({ path: "photo.jpg" }, { bridge, cwd });
   assert.equal(bridge.requests[1].params.format, "jpeg", "a .jpg path asks for jpeg");
 });

@@ -180,8 +180,9 @@ describe("reading the page", { skip: chrome ? false : "no Chrome for Testing fou
     assert.equal(shot.images.length, 1);
     assert.equal(shot.images[0].mimeType, "image/png");
     const size = imageSize(Buffer.from(shot.images[0].data, "base64"));
-    assert.deepEqual({ width: size.width, height: size.height }, { width: viewport.width, height: viewport.height }, shot.text);
-    assert.match(shot.text, new RegExp(`^Screenshot ${viewport.width}×${viewport.height} \\(CSS pixels\\)\\.`));
+    // The tab is shown for the capture, and a shown tab can be a different height from a hidden one.
+    assert.equal(size.width, viewport.width, shot.text);
+    assert.match(shot.text, new RegExp(`^Screenshot ${size.width}×${size.height} \\(CSS pixels\\)\\.`));
 
     const snapshot = await h.call("snapshot", {});
     const sized = refOn(snapshot.text, /button "Sized button"/);
@@ -198,21 +199,22 @@ describe("reading the page", { skip: chrome ? false : "no Chrome for Testing fou
 
     const saved = await h.call("screenshot", { path: "shots/page.png" });
     const file = path.join(path.dirname(h.home), "e2e-workspace", "shots", "page.png");
-    assert.match(saved.text, /Saved to .*shots\/page\.png\./);
+    assert.match(saved.text, /Saved to .*shots[\\/]page\.png\./);
     assert.ok(existsSync(file));
     const savedSize = imageSize(readFileSync(file));
-    assert.deepEqual({ width: savedSize.width, height: savedSize.height }, { width: viewport.width, height: viewport.height });
+    assert.deepEqual({ width: savedSize.width, height: savedSize.height }, { width: size.width, height: size.height });
   });
 
-  test("screenshot of a background tab brings it to the front first", async () => {
+  test("screenshot of a background tab shows it for the capture, then gives the window back", async () => {
     const list = await h.call("tabs", { action: "list" });
     const first = Number(list.text.match(/\[(\d+)\] \(current\)/)[1]);
     const other = await h.call("tabs", { action: "new", url: h.url("/page.html") });
     assert.equal(other.isError, false, other.text);
     const shot = await h.call("screenshot", { tab_id: first });
     assert.equal(shot.isError, false, shot.text);
+    assert.ok(imageSize(Buffer.from(shot.images[0].data, "base64")).height > 100);
     const active = await h.extensionEval(`chrome.tabs.get(${first}).then((tab) => tab.active)`);
-    assert.equal(active, true);
+    assert.equal(active, false, "the tab that was active before the capture is active again");
     const otherId = Number(other.text.match(/Opened tab (\d+)/)[1]);
     await h.call("tabs", { action: "close", tab_id: otherId });
     await h.call("tabs", { action: "select", tab_id: first });

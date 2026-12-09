@@ -649,3 +649,11 @@ body.options main {
   -webkit-mask: url("icons/unieai.png") center / contain no-repeat;
   mask: url("icons/unieai.png") center / contain no-repeat;
 }
+
+.popup .idle {
+  padding: 20px 16px 22px;
+}
+
+.popup .idle p + p {
+  margin-top: 4px;
+}

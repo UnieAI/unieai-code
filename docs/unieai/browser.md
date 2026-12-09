@@ -30,6 +30,12 @@ unieai browser status
 
 移除：`unieai browser uninstall`，再到 `chrome://extensions` 移除擴充套件。
 
+Windows 上，Chrome 只從登錄檔找本機橋接程式：設定檔放在
+`%USERPROFILE%\.unieai\browser\`，`install` 在
+`HKCU\Software\<瀏覽器>\NativeMessagingHosts\com.unieai.code_browser` 寫入它的路徑。
+Chrome 一定會寫；Edge、Brave、Chromium 只在這個 Windows 使用者開過它們時才寫，
+之後才裝的話再跑一次 `install`。`uninstall` 會移除這些值，以及安裝時為它們新建的空機碼。
+
 ## 使用
 
 直接用講的：

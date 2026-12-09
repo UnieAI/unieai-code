@@ -187,7 +187,9 @@ session owns which tabs.
   extension's popup (*Share this tab*). It never lists or reads the user's
   other tabs.
 - `navigate` with no tab yet opens one; other tools answer `no_tab`.
-- New tabs open in the last focused normal window, active, inside the group.
+- New tabs open in the last focused normal window, in the background (the user
+  keeps the tab they are on), inside the group. A tab a session tab opens is
+  adopted and the user's tab is made active again.
 - The debugger is attached to a tab on first use and stays attached for the
   session. On attach: `Page.enable`, `Runtime.enable`, `Network.enable`,
   `Log.enable`, `Emulation.setFocusEmulationEnabled({ enabled: true })` (the
@@ -373,9 +375,10 @@ links with their URLs, code blocks, tables as tab-separated rows; runs of
 blank lines collapsed.
 
 Screenshots are scaled to CSS pixels (`clip.scale = 1 / devicePixelRatio`),
-so a point in the image is the point `page.click` takes as `x`, `y`. A tab
-that is not the active one in its window is made active first; the window is
-not focused.
+so a point in the image is the point `page.click` takes as `x`, `y`. A hidden
+tab draws no frames, so a tab that is not the active one in its window is made
+active for the capture and the tab that was active is restored afterwards; the
+window is not focused.
 
 `page.inspect` is the Elements panel for one element, as text: tag and
 attributes, its box (position and size in the viewport, whether it is clipped
@@ -605,7 +608,9 @@ A tool group is three files that change together: `tools/<group>.mjs`
   the harness serves the fixture pages on a loopback port, starts Chrome for
   Testing (headless; `UNIEAI_BROWSER_E2E_HEADED=1` shows it) on a temporary
   profile with the extension loaded and the host manifest in that profile's
-  `NativeMessagingHosts/`, installs into a temporary home, starts the MCP
+  `NativeMessagingHosts/` (on Windows, where Chrome reads only the registry,
+  under `HKCU\Software\Chromium\NativeMessagingHosts` for the run, restored
+  afterwards), installs into a temporary home, starts the MCP
   server and calls tools over stdio exactly as an engine does. The browser is
   `UNIEAI_BROWSER_E2E_CHROME`, else the newest Chrome for Testing in
   Playwright's cache; with neither the tests skip. Branded Chrome is not

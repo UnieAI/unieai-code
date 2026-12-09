@@ -15,14 +15,20 @@ import {
   parseWrapper,
   regAddArgs,
   regDeleteArgs,
+  regTreeIsEmpty,
   status,
   uninstall,
   UsageError,
   wrapperScript,
 } from "./install.mjs";
-import { registryFile } from "./paths.mjs";
+import { extensionDir, installRecordPath, registryFile, windowsManifestPath, wrapperPath } from "./paths.mjs";
 import { BROWSER_VERSION, HOST_NAME, PROTOCOL } from "./protocol.mjs";
 import { tempDir } from "./test-helpers.mjs";
+
+const IS_WINDOWS = process.platform === "win32";
+// The macOS layout, on whatever machine runs the tests: on Windows these
+// paths mix separators (the home is a Windows path), which the file system takes.
+const MAC = { platform: "darwin" };
 
 const OUR_ID = "pihcajjedfmkcahgjkkfjhjblhifehjj";
 const OTHER_ID = "abcdefghijklmnopabcdefghijklmnop";
@@ -41,9 +47,9 @@ function fixture(t) {
 test("install writes the wrapper, the extension copy and the manifest, nothing else", (t) => {
   const { home, userHome, manifestDir, env } = fixture(t);
   const summary = install({ home, userHome, env, platform: "darwin", manifestDirs: [manifestDir], extensionIds: [OTHER_ID] });
-  const wrapper = path.join(home, "browser", "native-host");
+  const wrapper = wrapperPath(home, MAC);
   assert.equal(summary.wrapper, wrapper);
-  assert.equal(statSync(wrapper).mode & 0o777, 0o755);
+  if (!IS_WINDOWS) assert.equal(statSync(wrapper).mode & 0o777, 0o755);
   const script = readFileSync(wrapper, "utf8");
   assert.ok(script.startsWith("#!/bin/sh\n"));
   assert.match(script, /"\$@"\n$/, "the caller's origin is passed through");
@@ -117,9 +123,9 @@ test("uninstall removes what install wrote and leaves everything else", (t) => {
   assert.deepEqual(result.removed.sort(), [
     path.join(manifestDir, `${HOST_NAME}.json`),
     path.join(chromeDir, `${HOST_NAME}.json`),
-    path.join(home, "browser", "native-host"),
-    path.join(home, "browser", "extension"),
-    path.join(home, "browser", "install.json"),
+    wrapperPath(home, MAC),
+    extensionDir(home, MAC),
+    installRecordPath(home, MAC),
   ].sort(), "both installs' manifests are remembered");
   assert.equal(existsSync(chromeDir), false, "a directory install created and left empty goes too");
   assert.equal(existsSync(path.join(manifestDir, "com.other.host.json")), true);
@@ -169,6 +175,90 @@ test("Windows: a batch wrapper and reg arguments, written carefully", () => {
   const key = "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.unieai.code_browser";
   assert.deepEqual(regAddArgs(key, "C:\\Users\\a b\\.unieai\\browser\\com.unieai.code_browser.json"), ["add", key, "/ve", "/t", "REG_SZ", "/d", "C:\\Users\\a b\\.unieai\\browser\\com.unieai.code_browser.json", "/f"]);
   assert.deepEqual(regDeleteArgs(key), ["delete", key, "/f"]);
+  assert.doesNotMatch(script, /chcp/, "an all-ASCII wrapper leaves the code page alone");
+});
+
+test("Windows: a wrapper naming a non-ASCII path switches its console to UTF-8 before that line", () => {
+  const script = wrapperScript({ platform: "win32", nodePath: "C:\\Program Files\\nodejs\\node.exe", binPath: "C:\\Users\\王小明\\code\\unieai-browser.mjs", home: "C:\\Users\\王小明\\.unieai" });
+  const lines = script.split("\r\n");
+  const chcp = lines.findIndex((line) => /chcp\.com" 65001 >nul$/.test(line));
+  const run = lines.findIndex((line) => line.includes("native-host --home"));
+  assert.ok(chcp > 0 && chcp < run);
+  assert.deepEqual(parseWrapper(script, { platform: "win32" }), { nodePath: "C:\\Program Files\\nodejs\\node.exe", binPath: "C:\\Users\\王小明\\code\\unieai-browser.mjs", home: "C:\\Users\\王小明\\.unieai" });
+});
+
+test("Windows: an emptied registry tree is recognised whatever the default value is called", () => {
+  const top = "HKCU\\Software\\Chromium\\NativeMessagingHosts";
+  const empty = "\r\nHKEY_CURRENT_USER\\Software\\Chromium\\NativeMessagingHosts\r\n";
+  assert.equal(regTreeIsEmpty(empty, top, top), true);
+  assert.equal(regTreeIsEmpty(`${empty}    (預設值)    REG_SZ    \r\n`, top, top), true, "an empty default value counts as empty");
+  assert.equal(regTreeIsEmpty(`${empty}\r\nHKEY_CURRENT_USER\\Software\\Chromium\\NativeMessagingHosts\\com.other.host\r\n    (Default)    REG_SZ    C:\\other.json\r\n`, top, top), false);
+  const vendor = "HKCU\\Software\\Google";
+  const chain = "\r\nHKEY_CURRENT_USER\\Software\\Google\r\n\r\nHKEY_CURRENT_USER\\Software\\Google\\Chrome\r\n\r\nHKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts\r\n";
+  assert.equal(regTreeIsEmpty(chain, vendor, "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts"), true);
+  assert.equal(regTreeIsEmpty(`${chain}    lastrun    REG_SZ    1332\r\n`, vendor, "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts"), false, "a browser that ran since keeps its key");
+});
+
+/** A registry in memory, driven by the same `reg` arguments install passes. */
+function fakeRegistry(existing) {
+  const keys = new Map([...existing].map((key) => [key.toLowerCase(), { name: key, value: null }]));
+  const calls = [];
+  const ancestors = (key) => key.split("\\").map((_, index, parts) => parts.slice(0, index + 1).join("\\")).slice(2);
+  const runReg = (args) => {
+    calls.push(args);
+    const [verb, key] = args;
+    const lower = key.toLowerCase();
+    if (verb === "add") {
+      for (const ancestor of ancestors(key)) if (!keys.has(ancestor.toLowerCase())) keys.set(ancestor.toLowerCase(), { name: ancestor, value: null });
+      keys.get(lower).value = args[args.indexOf("/d") + 1];
+      return "The operation completed successfully.\r\n";
+    }
+    if (!keys.has(lower)) throw new Error("ERROR: The system was unable to find the specified registry key or value.");
+    if (verb === "delete") {
+      for (const other of [...keys.keys()]) if (other === lower || other.startsWith(`${lower}\\`)) keys.delete(other);
+      return "";
+    }
+    const below = [...keys.values()].filter((entry) => entry.name.toLowerCase() === lower || (args.includes("/s") && entry.name.toLowerCase().startsWith(`${lower}\\`)));
+    return below.map((entry) => `\r\n${entry.name.replace(/^HKCU/, "HKEY_CURRENT_USER")}\r\n${entry.value === null ? "" : `    (Default)    REG_SZ    ${entry.value}\r\n`}`).join("");
+  };
+  return { runReg, calls, has: (key) => keys.has(key.toLowerCase()), keys: () => [...keys.values()].map((entry) => entry.name).sort() };
+}
+
+test("Windows: install registers the browsers that have run (and Chrome), uninstall removes exactly that", { skip: !IS_WINDOWS && "writes Windows paths" }, (t) => {
+  const { home, userHome, env } = fixture(t);
+  const existing = ["HKCU\\Software", "HKCU\\Software\\Microsoft", "HKCU\\Software\\Microsoft\\Edge", "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts", "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.webex.meeting", "HKCU\\Software\\Chromium"];
+  const reg = fakeRegistry(existing);
+  const summary = install({ home, userHome, env, platform: "win32", runReg: reg.runReg });
+  const manifestPath = windowsManifestPath(home);
+  assert.equal(summary.wrapper, path.join(home, "browser", "native-host.bat"));
+  assert.ok(readFileSync(summary.wrapper, "utf8").startsWith("@echo off\r\n"));
+  assert.deepEqual(summary.manifests, [{ browser: "all", path: manifestPath, createdDir: false }]);
+  assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).path, summary.wrapper);
+  assert.deepEqual(
+    summary.registryKeys.map(({ browser, createdKey }) => [browser, createdKey]),
+    [
+      ["Chrome", "HKCU\\Software\\Google"],
+      ["Edge", null],
+      ["Chromium", "HKCU\\Software\\Chromium\\NativeMessagingHosts"],
+    ],
+    "Brave never ran, so it gets nothing; what install had to create is remembered",
+  );
+  const added = reg.calls.filter(([verb]) => verb === "add");
+  assert.deepEqual(added.map((args) => args[1]), summary.registryKeys.map((entry) => entry.key));
+  assert.ok(added.every((args) => args.at(-2) === manifestPath));
+
+  const again = install({ home, userHome, env, platform: "win32", runReg: reg.runReg });
+  assert.deepEqual(again.registryKeys, summary.registryKeys, "installing again still knows which keys it created");
+
+  const fine = status({ home, userHome, env, platform: "win32", runReg: reg.runReg });
+  assert.deepEqual(fine.problems, []);
+  assert.deepEqual(fine.registryKeys.filter((entry) => entry.ok).map((entry) => entry.browser), ["Chrome", "Edge", "Chromium"]);
+
+  const removed = uninstall({ home, userHome, env, platform: "win32", runReg: reg.runReg });
+  assert.deepEqual(reg.keys(), [...existing].sort(), "the registry is as it was before install");
+  assert.deepEqual(removed.registryKeys.sort(), [...summary.registryKeys.map((entry) => entry.key), "HKCU\\Software\\Google", "HKCU\\Software\\Chromium\\NativeMessagingHosts"].sort());
+  assert.equal(existsSync(path.join(home, "browser", "native-host.bat")), false);
+  assert.equal(existsSync(manifestPath), false);
 });
 
 test("a POSIX wrapper survives quotes in paths; extension ids are checked", () => {

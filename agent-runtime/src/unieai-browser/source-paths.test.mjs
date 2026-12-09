@@ -3,12 +3,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { mapSourceLocations, toWorkspacePath } from "./source-paths.mjs";
 
 const cwd = path.resolve("/work/app");
 const files = new Set(["src/App.tsx", "src/x.js", "src/styles.css", "lib/util.ts", ".next/static/chunks/app/page.js", "index.html"].map((file) => path.join(cwd, file)));
 const exists = (file) => files.has(file);
 const map = (location) => toWorkspacePath(location, { cwd, exists });
+/** The workspace as a dev server writes it in URLs: forward slashes, no leading slash (C:/work/app on Windows). */
+const cwdForUrl = cwd.split(path.sep).join("/").replace(/^\//, "");
 
 test("dev server URLs become workspace paths, keeping line and column", () => {
   assert.equal(map("http://localhost:5173/src/App.tsx:42:13"), "src/App.tsx:42:13");
@@ -21,7 +24,7 @@ test("dev server URLs become workspace paths, keeping line and column", () => {
 });
 
 test("Vite /@fs/ paths map when they are under the workspace", () => {
-  assert.equal(map(`http://localhost:5173/@fs${cwd}/lib/util.ts?v=9:3:1`), "lib/util.ts:3:1");
+  assert.equal(map(`http://localhost:5173/@fs/${cwdForUrl}/lib/util.ts?v=9:3:1`), "lib/util.ts:3:1");
   assert.equal(map("http://localhost:5173/@fs/elsewhere/lib/util.ts:3:1"), null);
 });
 
@@ -39,8 +42,9 @@ test("Next.js static chunks map into .next when that build output exists", () =>
 });
 
 test("absolute paths under the workspace become relative", () => {
-  assert.equal(map(`${cwd}/src/App.tsx:12:5`), "src/App.tsx:12:5");
+  assert.equal(map(`${path.join(cwd, "src", "App.tsx")}:12:5`), "src/App.tsx:12:5");
   assert.equal(map("/etc/hosts"), null);
+  assert.equal(map(`${pathToFileURL(path.join(cwd, "src", "x.js")).href}:10:2`), "src/x.js:10:2", "file: URLs too");
 });
 
 test("unknown, missing, public-host and escaping locations are left alone", () => {
@@ -58,7 +62,7 @@ test("locations inside text are rewritten, the rest untouched", () => {
     "Console error: boom at webpack-internal:///./src/x.js:3:7.",
     "Request failed: GET /api/user → 500 Internal Server Error [n4]",
     "- display: flex ← .row in http://localhost:5173/src/styles.css:3",
-    `Component: App (React), element written at ${cwd}/src/App.tsx:12:5`,
+    `Component: App (React), element written at ${path.join(cwd, "src", "App.tsx")}:12:5`,
     "at https://cdn.example.com/lib.js:1:1 (not ours)",
   ].join("\n");
   assert.equal(
@@ -74,4 +78,16 @@ test("locations inside text are rewritten, the rest untouched", () => {
   );
   assert.equal(mapSourceLocations("nothing here", { cwd, exists }), "nothing here");
   assert.equal(mapSourceLocations("http://localhost:5173/src/x.js", { cwd: undefined, exists }), "http://localhost:5173/src/x.js");
+});
+
+test("Windows: drive paths with either slash, any drive-letter case, in text too", { skip: process.platform !== "win32" && "Windows paths resolve only on Windows" }, () => {
+  assert.equal(map("C:/work/app/src/App.tsx:12:5"), "src/App.tsx:12:5");
+  assert.equal(map("c:\\work\\app\\src\\App.tsx:12"), "src/App.tsx:12");
+  assert.equal(map("http://localhost:5173/@fs/C:/work/app/lib/util.ts:3:1"), "lib/util.ts:3:1");
+  assert.equal(map("file:///C:/work/app/src/x.js:3:7"), "src/x.js:3:7");
+  assert.equal(map("D:/work/app/src/App.tsx"), null, "another drive is not the workspace");
+  assert.equal(
+    mapSourceLocations("element written at C:\\work\\app\\src\\App.tsx:12:5 and C:/work/app/src/x.js:1.", { cwd, exists }),
+    "element written at src/App.tsx:12:5 and src/x.js:1.",
+  );
 });

@@ -44,11 +44,29 @@ export function ensurePrivateDir(dir, { platform = process.platform } = {}) {
   if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
 }
 
-/** Write `data` as JSON through a temporary file, so readers never see half a file. */
-export function writeJsonAtomic(file, data, { mode = 0o600 } = {}) {
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Write `data` as JSON through a temporary file, so readers never see half a
+ * file. On Windows replacing a file fails while another process has it open
+ * (an MCP server reading the hosts registry at that moment), so the rename is
+ * retried briefly; the temporary file never outlives a failure.
+ */
+export function writeJsonAtomic(file, data, { mode = 0o600, rename = renameSync, attempts = 10 } = {}) {
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode });
-  renameSync(temp, file);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rename(temp, file);
+      return;
+    } catch (error) {
+      if (attempt >= attempts || !RENAME_RETRY_CODES.has(error.code)) {
+        rmSync(temp, { force: true });
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
+    }
+  }
 }
 
 /**

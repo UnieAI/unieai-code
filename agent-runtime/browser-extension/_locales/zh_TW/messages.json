@@ -484,5 +484,13 @@
   "optionsChangeShortcut": {
     "message": "變更快速鍵",
     "description": "Button: open Chrome's shortcut settings."
+  },
+  "popupIdleTitle": {
+    "message": "準備好了",
+    "description": "Popup, connected with no session: heading."
+  },
+  "popupIdleBody": {
+    "message": "在終端機請 UnieAI Code 用瀏覽器，工作階段就會出現在這裡。",
+    "description": "Popup, connected with no session: what to do."
   }
 }

@@ -210,6 +210,8 @@ function renderTab(tab, sessions, hasPending) {
 
   const canPoint = Boolean(owner) && !owner.stopped && !tab.blocked && !tab.pointing;
   $("#point-row").classList.toggle("hidden", !canPoint);
+  // A tab nothing can be done with (the extension's own pages, chrome://) is not worth a section.
+  section.classList.toggle("hidden", tab.blocked && !owner);
   // One primary button at a time: a waiting request takes it.
   $("#share").classList.toggle("primary", !hasPending);
   $("#point").classList.toggle("primary", !hasPending);
@@ -234,8 +236,13 @@ async function refresh({ force = false } = {}) {
   const usable = renderStatus(state.connection);
   // Not connected: only what to do about it.
   renderPending(state.pending);
-  $("#sessions-section").classList.toggle("hidden", !usable);
-  if (usable) {
+  // Nothing running and nothing asked: one line, not two empty sections.
+  const idle = usable && !state.sessions.length && !state.pending.length;
+  $("#idle").classList.toggle("hidden", !idle);
+  $("#sessions-section").classList.toggle("hidden", !usable || idle);
+  if (idle) {
+    $("#tab-section").classList.add("hidden");
+  } else if (usable) {
     renderSessions(state.sessions);
     renderTab(state.activeTab, state.sessions, state.pending.length > 0);
   } else {

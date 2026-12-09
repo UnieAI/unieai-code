@@ -484,5 +484,13 @@
   "optionsChangeShortcut": {
     "message": "Change shortcut",
     "description": "Button: open Chrome's shortcut settings."
+  },
+  "popupIdleTitle": {
+    "message": "Ready",
+    "description": "Popup, connected with no session: heading."
+  },
+  "popupIdleBody": {
+    "message": "Ask UnieAI Code in your terminal to use the browser. Its session shows up here.",
+    "description": "Popup, connected with no session: what to do."
   }
 }

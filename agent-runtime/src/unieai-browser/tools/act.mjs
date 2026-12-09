@@ -5,6 +5,7 @@
  * did to the page (`Changes:`), so the model rarely needs another snapshot.
  */
 import { statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { BridgeError } from "../bridge-client.mjs";
 import { ACTS, READ_ONLY, clampInt, formatActionResult, objectSchema, oneLine, pageHeader, param, textResult } from "../tool-format.mjs";
@@ -45,7 +46,7 @@ const click = {
 function filePaths(value, cwd) {
   const items = (Array.isArray(value) ? value : String(value).split("\n")).map((item) => String(item).trim()).filter(Boolean);
   if (!items.length) return {};
-  const resolved = items.map((item) => path.resolve(cwd, item.replace(/^~(?=[\\/])/, process.env.HOME ?? "~")));
+  const resolved = items.map((item) => path.resolve(cwd, item.replace(/^~(?=[\\/])/, () => homedir())));
   const exists = resolved.map((file) => {
     try {
       return statSync(file).isFile();

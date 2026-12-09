@@ -54,10 +54,16 @@ const batQuote = (text) => `"${String(text).replace(/%/g, "%%")}"`;
 /** The wrapper's text. */
 export function wrapperScript({ platform = process.platform, nodePath, binPath, home }) {
   if (platform === "win32") {
+    // cmd reads a batch file line by line in the console's code page (the
+    // system OEM page, such as 437 or 950), while this file is UTF-8. Switching
+    // the host's own console to UTF-8 first makes the following lines decode
+    // as written. Only needed, and only done, when a path is not ASCII.
+    const ascii = [nodePath, binPath, home].every((text) => /^[\x20-\x7e]*$/.test(String(text)));
     return [
       "@echo off",
       "rem UnieAI Code browser bridge: Chrome runs this to start the native host.",
       "rem Written by `unieai browser install`; run it again after moving Node or UnieAI Code.",
+      ...(ascii ? [] : ['"%SystemRoot%\\System32\\chcp.com" 65001 >nul']),
       `${batQuote(nodePath)} ${batQuote(binPath)} native-host --home ${batQuote(home)} %*`,
       "",
     ].join("\r\n");
@@ -120,6 +126,53 @@ const readJson = (file) => {
 export const regAddArgs = (key, manifestPath) => ["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"];
 export const regDeleteArgs = (key) => ["delete", key, "/f"];
 export const regQueryArgs = (key) => ["query", key, "/ve"];
+export const regQueryTreeArgs = (key) => ["query", key, "/s"];
+
+/** Whether registry `key` exists (`reg query` fails when it does not). */
+function regKeyExists(runReg, key) {
+  try {
+    runReg(["query", key]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The outermost key above `key` that does not exist yet, so `reg add` will
+ * create it (and everything below it), or null. Checked from the top:
+ * `HKCU\Software\Vendor`, then each level down to the parent of `key`.
+ */
+function firstMissingAncestor(runReg, key) {
+  const parts = key.split("\\");
+  for (let depth = 3; depth < parts.length; depth++) {
+    const ancestor = parts.slice(0, depth).join("\\");
+    if (!regKeyExists(runReg, ancestor)) return ancestor;
+  }
+  return null;
+}
+
+const fullHive = (key) => key.replace(/^HKCU\\/i, "HKEY_CURRENT_USER\\").toLowerCase();
+
+/**
+ * Whether `top` holds nothing but the empty chain of keys leading down to
+ * `below`: no values with data, no other subkeys. Value names are not
+ * compared, since `reg` prints the default value's name in the system language.
+ */
+export function regTreeIsEmpty(queryOutput, top, below) {
+  const chain = fullHive(below);
+  for (const line of String(queryOutput).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (/^HKEY_/i.test(line)) {
+      const key = line.trim().toLowerCase();
+      if (!(chain === key || chain.startsWith(`${key}\\`))) return false;
+      continue;
+    }
+    const [, , type, data] = line.split(/\s{4}/);
+    if (!(type === "REG_SZ" && !data)) return false;
+  }
+  return fullHive(below) === fullHive(top) || fullHive(below).startsWith(`${fullHive(top)}\\`);
+}
 
 // execFileSync passes each argument separately, so paths with spaces need no quoting.
 const defaultRunReg = (args) => execFileSync("reg", args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).toString();
@@ -232,9 +285,14 @@ export function install({
     const file = windowsManifestPath(home);
     writeFileSync(file, manifest);
     manifests.push({ browser: "all", path: file, createdDir: false });
-    for (const { browser, key } of windowsRegistryKeys()) {
+    for (const { browser, key, vendorKey } of windowsRegistryKeys()) {
+      // As with the data directories elsewhere, only browsers that have run
+      // for this user; Chrome always, so it finds the host on its first run.
+      const before = previous?.registryKeys?.find((entry) => entry.key === key);
+      if (!before && browser !== "Chrome" && !regKeyExists(runReg, vendorKey)) continue;
+      const createdKey = before ? (before.createdKey ?? null) : firstMissingAncestor(runReg, key);
       runReg(regAddArgs(key, file));
-      registryKeys.push({ browser, key });
+      registryKeys.push({ browser, key, createdKey });
     }
   } else {
     for (const { browser, dataDir } of browserDataDirs({ platform, userHome, env })) {
@@ -330,10 +388,20 @@ export function uninstall({ home, userHome = homedir(), platform = process.platf
     }
   }
   const registryKeys = [];
-  for (const { key } of record?.registryKeys ?? []) {
+  for (const { key, createdKey } of record?.registryKeys ?? []) {
     try {
       runReg(regDeleteArgs(key));
       registryKeys.push(key);
+    } catch {}
+    // The keys install had to create above the value go too, unless
+    // something else has been put in them since.
+    if (!createdKey) continue;
+    try {
+      const parent = key.split("\\").slice(0, -1).join("\\");
+      if (regTreeIsEmpty(runReg(regQueryTreeArgs(createdKey)), createdKey, parent)) {
+        runReg(regDeleteArgs(createdKey));
+        registryKeys.push(createdKey);
+      }
     } catch {}
   }
   for (const file of [wrapper, extensionDir(home, { platform }), recordFile]) {

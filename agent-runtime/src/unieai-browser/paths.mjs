@@ -107,14 +107,17 @@ export function browserDataDirs({ platform = process.platform, userHome = homedi
 /** `<dir>/NativeMessagingHosts/` for a browser data dir or a `--user-data-dir` profile. */
 export const nativeMessagingDir = (dataDir, { platform = process.platform } = {}) => pathFor(platform).join(dataDir, "NativeMessagingHosts");
 
-/** Registry keys whose default value names the manifest file, on Windows. */
+/**
+ * Registry keys whose default value names the manifest file, on Windows, with
+ * the browser's own key (`vendorKey`), which exists once it has run for this user.
+ */
 export function windowsRegistryKeys() {
   return [
     ["Chrome", "Google\\Chrome"],
     ["Edge", "Microsoft\\Edge"],
     ["Brave", "BraveSoftware\\Brave-Browser"],
     ["Chromium", "Chromium"],
-  ].map(([browser, vendor]) => ({ browser, key: `HKCU\\Software\\${vendor}\\NativeMessagingHosts\\${HOST_NAME}` }));
+  ].map(([browser, vendor]) => ({ browser, vendorKey: `HKCU\\Software\\${vendor}`, key: `HKCU\\Software\\${vendor}\\NativeMessagingHosts\\${HOST_NAME}` }));
 }
 
 /** On Windows the manifest lives in the browser home, named by the registry. */
