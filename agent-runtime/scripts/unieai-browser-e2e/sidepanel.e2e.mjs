@@ -518,8 +518,9 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
   await p.waitUi(`Boolean(document.querySelector('#sessions [data-focus="thread:${terminalId}"]'))`, "the terminal's session in the list");
   assert.equal(await p.text(`#sessions [data-focus^="stop:"]`), await p.message("panelStop"), "its browser session can be stopped from the list");
   await p.click(`#sessions [data-focus="thread:${terminalId}"]`);
-  const notice = await p.waitUi(`(() => { const box = document.querySelector("#feed .watch-notice"); return box ? { text: box.querySelector(".subtitle").textContent, command: box.querySelector(".cmdline code").textContent } : null; })()`, "the update notice");
-  assert.deepEqual(notice, { text: await p.message("watchNeedsUpdate"), command: "npm install -g @unieai/code" });
+  // The update that adds watching may not be released: the notice says what is missing, the command is only a footnote.
+  const notice = await p.waitUi(`(() => { const box = document.querySelector("#feed .watch-notice"); return box ? { text: box.querySelector(".subtitle").textContent, command: box.querySelector(".cmdline code").textContent, quiet: box.querySelector(".cmdline").classList.contains("quiet"), lead: box.querySelector(".cmdline .lead")?.textContent } : null; })()`, "the update notice");
+  assert.deepEqual(notice, { text: await p.message("watchNeedsUpdate"), command: "npm install -g @unieai/code", quiet: true, lead: await p.message("watchUpdateLater") });
   assert.equal(await p.pe(`document.querySelectorAll("#feed .turn").length`), 0, "no conversation instead");
   assert.equal(await p.visible("#composer-wrap"), false);
   assert.equal(await p.text("#readonly-stop"), await p.message("panelStop"));
@@ -540,7 +541,9 @@ test("the side panel without a project folder, and Browse… through the host's 
   // An executable script elsewhere; on Windows, which cannot run a `#!` script, a .mjs the host runs with node.
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const dialog = path.join(root, process.platform === "win32" ? "fake-dialog.mjs" : "fake-dialog");
-  writeFileSync(dialog, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n");\n`);
+  const dialogRuns = path.join(root, "dialog-runs");
+  // It takes a moment to answer, as the system's dialog takes a moment to appear.
+  writeFileSync(dialog, `#!/usr/bin/env node\nimport("node:fs").then((fs) => fs.appendFileSync(${JSON.stringify(dialogRuns)}, "x"));\nsetTimeout(() => process.stdout.write(${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n"), 800);\n`);
   chmodSync(dialog, 0o755);
   const h = await startHarness({ root, chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none", UNIEAI_BROWSER_FOLDER_DIALOG: dialog } });
   t.after(async () => {
@@ -566,10 +569,13 @@ test("the side panel without a project folder, and Browse… through the host's 
   assert.equal(await p.pe(`document.querySelector('[data-focus="folder:none"]').getAttribute("aria-checked")`), "true");
   assert.equal(await p.text("#folder-menu .note"), await p.message("folderNote"));
 
-  // Browse…: the host opens the dialog and checks its answer.
+  // Browse…: the row shows it is waiting at once, a second press opens nothing more, and the host checks the answer.
+  await p.click("#folder-browse");
+  assert.deepEqual(await p.pe(`(() => { const row = document.querySelector("#folder-browse"); return { waiting: row.classList.contains("waiting"), busy: row.getAttribute("aria-busy"), spinner: Boolean(row.querySelector(".spinner")), label: row.textContent }; })()`), { waiting: true, busy: "true", spinner: true, label: await p.message("folderBrowse") });
   await p.click("#folder-browse");
   await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.querySelector("#folder-label").textContent === "e2e-workspace"`, "the folder from the dialog");
   assert.equal(await p.pe(`panelApi.state.folder`), cwd);
+  assert.equal(readFileSync(dialogRuns, "utf8"), "x", "one dialog for two presses");
 
   // Back to no folder: the task runs in the host's scratch folder.
   await p.click("#folder");
@@ -636,7 +642,7 @@ process.exit(1);
   const watcher = setInterval(async () => {
     let calls = 0;
     try {
-      calls = readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n").length;
+      calls = readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n").filter((call) => !call.startsWith("browser ")).length;
     } catch {}
     if (calls <= seen) return;
     seen = calls;
@@ -654,9 +660,10 @@ process.exit(1);
     assert.deepEqual(leftovers, [], "no process outlived the run");
   });
   const mode = (value) => writeFileSync(path.join(h.home, "fake-cli-mode"), `${value} ${socketPath}`);
+  // The relay's starts only: at the extension's hello the host also runs `browser install --auto` (auto-install.e2e.mjs).
   const calls = () => {
     try {
-      return readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n");
+      return readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n").filter((call) => !call.startsWith("browser "));
     } catch {
       return [];
     }
@@ -709,8 +716,19 @@ process.exit(1);
   await p.click("#setup-action");
   await p.waitUi(`(${failure})?.title === chrome.i18n.getMessage("setupSignInTitle")`, "the signed-out reason", 30_000);
   assert.equal((await p.pe(failure)).command, "unieai login");
-  // Fixed: Retry sends the same message.
+  // Signed in but the engine exits: a plain sentence for the cause, the CLI's own words collapsed under Details.
   writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  await p.click("#setup-action");
+  await p.waitUi(`(${failure})?.title === chrome.i18n.getMessage("setupStartFailedTitle")`, "the start-failed reason", 30_000);
+  const startFailed = await p.pe(`(() => { const box = document.querySelector("#feed .turn.pending .cardless"); const raw = box.querySelector("details.raw"); return { subtitle: box.querySelector(".subtitle").textContent, open: raw.open, summary: raw.querySelector("summary").textContent, raw: raw.querySelector("pre").textContent, shown: raw.querySelector("pre").checkVisibility() }; })()`);
+  assert.equal(startFailed.subtitle, `${await p.message("causeExited")}${/^zh/i.test(await p.pe("chrome.i18n.getUILanguage()")) ? "" : " "}${await p.message("setupPressRetry")}`);
+  assert.equal(startFailed.open, false);
+  assert.equal(startFailed.shown, false, "the raw message starts collapsed");
+  assert.equal(startFailed.summary, await p.message("setupDetails"));
+  assert.match(startFailed.raw, /exited with exit status: 1/);
+  await p.click("#feed .turn.pending details.raw summary");
+  assert.equal(await p.pe(`(() => { const pre = document.querySelector("#feed .turn.pending details.raw pre"); return pre.checkVisibility() && pre.scrollWidth <= pre.clientWidth; })()`), true, "opened, it wraps inside the card");
+  // Fixed: Retry sends the same message.
   mode("start");
   await p.click("#setup-action");
   await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: try when too old"))`, "the message sent on Retry", 30_000);

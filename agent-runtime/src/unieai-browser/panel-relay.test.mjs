@@ -187,6 +187,45 @@ test("folder.browse: the system dialog, one at a time, its answer checked like a
   assert.deepEqual(await first, { cancelled: true });
 });
 
+test("folder.browse opens at the last chosen folder only when it is usable and on a local disk, else at the user's home", async (t) => {
+  const runs = [];
+  const temp = tempDir("ub-browse-start-");
+  t.after(() => temp.cleanup());
+  const project = realpathSync(temp.dir);
+  mkdirSync(path.join(project, "app"));
+  let mounts = [];
+  const { call, root } = await setup(t, {
+    panel: {
+      platform: "darwin",
+      readMounts: async () => mounts,
+      folderDialog: (start) => ({ command: "dialog", args: start ? [start] : [], kind: "osascript" }),
+      runFolderDialog: async (command) => {
+        runs.push(command);
+        return { code: 0, stdout: "\n", stderr: "" };
+      },
+    },
+  });
+  const userHome = path.join(root, "userhome");
+  // No home folder to fall back on: the dialog's own default.
+  await call("folder.browse", { start: "/home" });
+  assert.deepEqual(runs.at(-1).args, []);
+  mkdirSync(userHome, { recursive: true });
+  await call("folder.browse", { start: path.join(project, "app") });
+  assert.deepEqual(runs.at(-1).args, [path.join(project, "app")]);
+  // Automount points and network shares are never opened, nor stat'd; nor is a path that does not check out.
+  for (const start of ["/home", "/home/me", "/net/nas/share", "/Network/Servers", "relative/path", path.join(project, "missing"), undefined]) {
+    await call("folder.browse", start === undefined ? {} : { start });
+    assert.deepEqual(runs.at(-1).args, [userHome], String(start));
+  }
+  mounts = [project];
+  await call("folder.browse", { start: path.join(project, "app") });
+  assert.deepEqual(runs.at(-1).args, [userHome], "a folder on a network mount from the mount table");
+  // The home itself on a network volume: no start at all.
+  mounts = [project, root];
+  await call("folder.browse", {});
+  assert.deepEqual(runs.at(-1).args, []);
+});
+
 test("folder.browse without a dialog on this system is refused, and the panel is told there is none", async (t) => {
   const { call } = await setup(t);
   assert.equal((await call("state")).folderDialog, false);

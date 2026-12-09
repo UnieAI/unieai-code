@@ -89,7 +89,7 @@ function hostCall(method, params = {}, timeoutMs = CALL_TIMEOUT_MS) {
   if (!hostReady()) {
     const state = connectionState();
     if (state.connected && state.helloAcked) return Promise.reject(fail("host_too_old", "The UnieAI Code native host is older than the extension. Run `unieai browser install` again, then reload the extension."));
-    return Promise.reject(fail("host_unavailable", "The extension is not connected to UnieAI Code on this computer. Check that UnieAI Code is installed (`unieai browser install`)."));
+    return Promise.reject(fail("host_unavailable", "The extension is not connected to UnieAI Code on this computer. UnieAI Code sets the connection up when it starts; `unieai browser install` sets it up now."));
   }
   const id = ++callSeq;
   return new Promise((resolve, reject) => {

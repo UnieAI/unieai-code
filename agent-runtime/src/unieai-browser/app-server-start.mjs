@@ -238,11 +238,11 @@ export function probe(target, { timeoutMs = 600 } = {}) {
   });
 }
 
-/** Run the CLI's ensure step; resolves `{ code, stderr, timedOut }`. */
-export function runCli({ cli, home, env = process.env, nodePath = process.execPath, timeoutMs = CLI_TIMEOUT_MS }) {
+/** Run the CLI's ensure step (or the command `args` names); resolves `{ code, stderr, timedOut }`. */
+export function runCli({ cli, home, env = process.env, nodePath = process.execPath, timeoutMs = CLI_TIMEOUT_MS, args = ["remote-control", "devices"] }) {
   return new Promise((resolve) => {
     let stderr = "";
-    const child = spawn(cli.command, [...cli.args, "remote-control", "devices"], {
+    const child = spawn(cli.command, [...cli.args, ...args], {
       env: { ...env, UNIEAI_HOME: home, CODEX_HOME: home, UNIEAI_NODE: env.UNIEAI_NODE || nodePath },
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,

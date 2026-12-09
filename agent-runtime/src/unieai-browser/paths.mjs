@@ -33,6 +33,36 @@ export const extensionDir = (home, opts) => pathFor(opts?.platform ?? process.pl
 export const installRecordPath = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "install.json");
 export const registryFile = (home, pid, opts) => pathFor(opts?.platform ?? process.platform).join(hostsDir(home, opts), `${pid}.json`);
 
+/*
+ * Setting the bridge up without a terminal step (the Rust CLI's
+ * unieai_browser_auto.rs reads and writes the same names):
+ *   disabled.json   `uninstall` wrote it: nothing registers the bridge again
+ *                   until an explicit `install`
+ *   connected.json  the host wrote it at the extension's first hello on this
+ *                   machine: from then on the browser MCP server belongs in config.toml
+ *   mcp.json        the CLI wrote it once it dealt with config.toml's entry,
+ *                   so a removed entry is not added back
+ *   install.lock    held while an install runs, so concurrent starts do it once
+ */
+export const disabledMarkerPath = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "disabled.json");
+export const connectedMarkerPath = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "connected.json");
+export const mcpStatePath = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "mcp.json");
+
+/**
+ * UNIEAI_BROWSER_MANIFEST_DIRS: directories (separated as PATH is) to write
+ * the manifest into instead of the browsers' own, as `--manifest-dir` does;
+ * on Windows it also leaves the registry alone. For tests and the
+ * end-to-end harness, which must never touch the real browsers.
+ */
+export function manifestDirsFromEnv({ env = process.env, platform = process.platform } = {}) {
+  const p = pathFor(platform);
+  return String(env.UNIEAI_BROWSER_MANIFEST_DIRS ?? "")
+    .split(p.delimiter)
+    .map((dir) => dir.trim())
+    .filter(Boolean)
+    .map((dir) => p.resolve(dir));
+}
+
 /** The wrapper Chrome starts: a shell script, or a batch file on Windows. */
 export function wrapperPath(home, { platform = process.platform } = {}) {
   return pathFor(platform).join(browserHome(home, { platform }), platform === "win32" ? "native-host.bat" : "native-host");

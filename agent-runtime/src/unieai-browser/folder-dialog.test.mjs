@@ -4,20 +4,50 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { dialogCommand, encodePowerShell, readDialogResult, runDialog, WINDOWS_SCRIPT } from "./folder-dialog.mjs";
+import { dialogCommand, encodePowerShell, MAC_SCRIPT, readDialogResult, remoteFolder, remoteMounts, runDialog, WINDOWS_SCRIPT } from "./folder-dialog.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
-test("macOS: osascript brings its own dialog forward and opens at the starting folder, given as an argument", () => {
+test("macOS: an NSOpenPanel for folders from osascript's JavaScript, brought forward in-process, opening at the starting folder given as an argument", () => {
   const command = dialogCommand({ platform: "darwin", env: {}, start: "/Users/me/proj's" });
   assert.equal(command.command, "/usr/bin/osascript");
   assert.equal(command.kind, "osascript");
-  const lines = command.args.filter((_, index) => index % 2 === 1 && command.args[index - 1] === "-e");
-  assert.ok(lines.includes("activate"));
-  assert.ok(lines.some((line) => line.startsWith("set chosen to choose folder default location")));
+  assert.deepEqual(command.args, ["-l", "JavaScript", "-e", MAC_SCRIPT, "/Users/me/proj's"]);
+  assert.match(MAC_SCRIPT, /setActivationPolicy\(\$\.NSApplicationActivationPolicyAccessory\)/);
+  assert.match(MAC_SCRIPT, /activateIgnoringOtherApps\(true\)/);
+  assert.match(MAC_SCRIPT, /canChooseDirectories = true/);
+  // AppleScript's `activate` costs about two seconds before the dialog shows; another app's activation needs permission.
+  assert.doesNotMatch(MAC_SCRIPT, /System Events|\bactivate\b(?!IgnoringOtherApps)/);
   // The folder is never spliced into the script.
-  assert.equal(command.args.at(-1), "/Users/me/proj's");
-  assert.ok(!lines.some((line) => line.includes("proj")));
-  assert.equal(dialogCommand({ platform: "darwin", env: {} }).args.at(-1), "end run");
+  assert.ok(!MAC_SCRIPT.includes("proj"));
+  assert.deepEqual(dialogCommand({ platform: "darwin", env: {} }).args, ["-l", "JavaScript", "-e", MAC_SCRIPT]);
+});
+
+test("a starting folder on a network or automounted volume is recognised without touching it", async () => {
+  const darwin = (target, mounts = []) => remoteFolder(target, { platform: "darwin", mounts });
+  for (const target of ["/home", "/home/me", "/HOME/me", "/net/server/share", "/Network/Servers", "/System/Volumes/Data/home/me"]) assert.equal(darwin(target), true, target);
+  for (const target of ["/Users/me/proj", "/homework", "/Volumes/SSD/proj", "/"]) assert.equal(darwin(target), false, target);
+  // The mount table decides /Volumes and anything else mounted from elsewhere.
+  assert.equal(darwin("/Volumes/share/proj", ["/Volumes/share"]), true);
+  assert.equal(darwin("/Users/me/OrbStack/vm", ["/Users/me/OrbStack"]), true);
+  // Without a table, all of /Volumes is treated as remote.
+  assert.equal(remoteFolder("/Volumes/SSD/proj", { platform: "darwin", mounts: null }), true);
+  assert.equal(remoteFolder("\\\\server\\share\\proj", { platform: "win32" }), true);
+  assert.equal(remoteFolder("C:\\work", { platform: "win32" }), false);
+  assert.equal(remoteFolder("/home/me/app", { platform: "linux" }), false);
+
+  const table = [
+    "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
+    "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)",
+    "map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)",
+    "//me@nas/projects on /Volumes/projects (smbfs, nodev, nosuid, mounted by me)",
+    "/dev/disk4s1 on /Volumes/My SSD (apfs, local, nodev, nosuid, journaled, noowners)",
+    "OrbStack:/OrbStack on /Users/me/OrbStack (nfs, nodev, nosuid, noatime, mounted by me)",
+  ].join("\n");
+  assert.deepEqual(await remoteMounts({ run: (done) => done(null, table) }), ["/System/Volumes/Data/home", "/Volumes/projects", "/Users/me/OrbStack"]);
+  assert.equal(await remoteMounts({ run: (done) => done(new Error("no mount")) }), null);
+  const mounts = await remoteMounts({ run: (done) => done(null, table) });
+  assert.equal(darwin("/Volumes/My SSD/app", mounts), false);
+  assert.equal(darwin("/Volumes/projects/app", mounts), true);
 });
 
 test("Windows: hidden PowerShell with the script encoded, the starting folder only in the environment", () => {
@@ -56,7 +86,8 @@ test("UNIEAI_BROWSER_FOLDER_DIALOG: a program run as is, a script with this node
 });
 
 test("answers: a path, a cancel (each platform's way), a timeout, a failure", () => {
-  assert.deepEqual(readDialogResult("osascript", { code: 0, stdout: "/Users/me/proj/\n", stderr: "" }), { path: "/Users/me/proj/" });
+  assert.deepEqual(readDialogResult("osascript", { code: 0, stdout: "/Users/me/proj\n", stderr: "" }), { path: "/Users/me/proj" });
+  assert.deepEqual(readDialogResult("osascript", { code: 0, stdout: "\n", stderr: "" }), { cancelled: true });
   assert.deepEqual(readDialogResult("osascript", { code: 1, stdout: "", stderr: "0:120: execution error: User canceled. (-128)\n" }), { cancelled: true });
   assert.deepEqual(readDialogResult("osascript", { code: 1, stdout: "", stderr: "0:120: execution error: 使用者已取消。 (-128)\n" }), { cancelled: true });
   assert.deepEqual(readDialogResult("powershell", { code: 0, stdout: "\uFEFFC:\\Users\\me\\專案", stderr: "" }), { path: "C:\\Users\\me\\專案" });

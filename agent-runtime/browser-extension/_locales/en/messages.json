@@ -499,6 +499,18 @@
     "message": "Browse…",
     "description": "Folder menu: open the system folder dialog."
   },
+  "folderDialogUnavailable": {
+    "message": "No folder dialog here; type the path instead.",
+    "description": "Browse: no system folder dialog."
+  },
+  "folderDialogFailed": {
+    "message": "The folder dialog did not open; type the path instead.",
+    "description": "Browse: the system folder dialog failed."
+  },
+  "folderDialogOpen": {
+    "message": "The folder dialog is already open.",
+    "description": "Browse: a dialog is already open."
+  },
   "folderPathPlaceholder": {
     "message": "Type a path, e.g. ~/projects/app",
     "description": "Placeholder of the folder path field."
@@ -528,8 +540,12 @@
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "To watch terminal sessions here, update UnieAI Code:",
-    "description": "A terminal session on a server too old to watch safely."
+    "message": "This version of UnieAI Code can't show terminal sessions here yet.",
+    "description": "A terminal session on a server that cannot watch it safely; the update may not be released yet."
+  },
+  "watchUpdateLater": {
+    "message": "A later update adds it:",
+    "description": "Before the update command, under watchNeedsUpdate: the update that adds watching may not be released yet."
   },
   "stepOpened": {
     "message": "Opened",
@@ -975,9 +991,45 @@
     "message": "Copied",
     "description": "The command was copied."
   },
-  "setupReason": {
-    "message": "Reason: ",
-    "description": "Before the technical reason."
+  "setupDetails": {
+    "message": "Details",
+    "description": "Disclosure holding the raw failure message."
+  },
+  "setupReinstallThenRetry": {
+    "message": "Reinstall it, then press Retry.",
+    "description": "UnieAI Code's install is missing files."
+  },
+  "causeModule": {
+    "message": "UnieAI Code is missing some of its files.",
+    "description": "Failure cause: a module could not be found."
+  },
+  "causeNotFound": {
+    "message": "A program or file it needs is missing.",
+    "description": "Failure cause: command or file not found."
+  },
+  "causePermission": {
+    "message": "It was not allowed to open a file it needs.",
+    "description": "Failure cause: permission denied."
+  },
+  "causeTimeout": {
+    "message": "It took too long to respond.",
+    "description": "Failure cause: timed out."
+  },
+  "causeInUse": {
+    "message": "Another program is using the port or socket it needs.",
+    "description": "Failure cause: address or socket in use."
+  },
+  "causeRefused": {
+    "message": "The connection was refused.",
+    "description": "Failure cause: connection refused."
+  },
+  "causeExited": {
+    "message": "It quit unexpectedly.",
+    "description": "Failure cause: the program exited."
+  },
+  "causeUnknown": {
+    "message": "Something unexpected went wrong.",
+    "description": "Failure cause not recognised; the details hold the message."
   },
   "setupReload": {
     "message": "Reload the extension",
@@ -994,6 +1046,10 @@
   "setupHostMissingTitle": {
     "message": "Not connected to UnieAI Code",
     "description": "The native host is not installed."
+  },
+  "setupHostMissingBody": {
+    "message": "UnieAI Code sets this up by itself when it starts. To set it up now, run this in a terminal, then press Retry.",
+    "description": "Under the install command when the native host is not found: UnieAI Code registers it when it starts."
   },
   "setupForbiddenTitle": {
     "message": "This copy of the extension is not accepted",

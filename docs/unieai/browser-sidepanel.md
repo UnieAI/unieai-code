@@ -77,7 +77,7 @@ worker → page   { event, data }
 | `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
 | `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
-| `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check`) | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
+| `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check` and is on a local disk, the user's home instead) | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
 | `thread.start` | `cwd?, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }`; without `cwd` the thread runs in the scratch folder and `cwd` is null |
 | `turn.send` | `threadId, text` | `{ turnId }` |
 | `turn.steer` | `threadId, text, expectedTurnId?` | `{ turnId }` |
@@ -159,13 +159,23 @@ error, which the server treats as a refusal.
 
 **The folder dialog.** `folder.browse` runs the system's folder chooser in
 the host (`folder-dialog.mjs`); the only input is the starting folder, and
-the answer is checked like a typed path. One dialog at a time, closed after
+the answer is checked like a typed path. The dialog opens at the panel's
+last chosen folder when it passes `folder.check` and is on a local disk,
+else at the user's home (never at text only typed into the path field). A
+folder on a network or automounted volume is never a start: on macOS
+`/home`, `/net`, `/Network` (and their `/System/Volumes/Data` forms) are
+refused by name before anything touches them, then `mount`'s table rules
+out any mount without the `local` flag (or `autofs`); if the table cannot
+be read, all of `/Volumes` counts as remote. On Windows a UNC path is
+remote. Listing such a folder is what makes macOS ask "node wants to access
+files on a network volume", and a dialog given no start reopens wherever it
+was last. One dialog at a time, closed after
 5 minutes or when the host closes. `state` reports `folderDialog: true` when one is available, and
 the panel shows Browse… only then.
 
 | Platform | Dialog |
 |---|---|
-| macOS | `/usr/bin/osascript`: `activate`, then `choose folder` (with `default location` when there is a start). Cancel (error -128) is `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself |
+| macOS | `/usr/bin/osascript -l JavaScript`: an `NSOpenPanel` for folders (`directoryURL` the start, passed as an argument), after the osascript process makes itself an accessory app (no Dock icon) and activates itself, so the panel comes up over the browser. Cancel prints an empty line, `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself. AppleScript's `activate` took about 2 s before `choose folder` could appear; this shows the panel in about 0.5 s |
 | Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` if that fails. Output as UTF-8; the start folder goes in an environment variable, not the script. In a session with no desktop (a service or SSH session) it exits 2 at once, which is `dialog_unavailable`, instead of waiting unseen |
 | Linux | `zenity --file-selection --directory`, else `kdialog --getexistingdirectory`; neither: no Browse… |
 
@@ -206,7 +216,8 @@ engine is not uac, the panel gets `engine_not_uac`.
 
 The CLI path is recorded at install time, because Chrome starts the host
 with a bare environment (on macOS, PATH is `/usr/bin:/bin:/usr/sbin:/sbin`).
-`install` looks it up however it was run, and `install.json` gains
+`install` looks it up however it was run (by hand, or by the CLI itself at
+a session start: browser-protocol.md §2), and `install.json` gains
 `cliLauncher`:
 
 1. `UNIEAI_BROWSER_CLI`;
@@ -230,6 +241,13 @@ unless the user set it: `CODEX_MANAGED_PACKAGE_ROOT/bin/codex.js` when that
 file exists, else its own executable (not canonicalized; a `\\?\` prefix is
 dropped). So the record names the CLI that ran install and never depends on
 a lookup, which could find another install on PATH.
+
+**The browser tools come first.** At the extension's first hello on this
+machine the host runs `<cli> browser install --auto`, which adds the
+`unieai_browser` MCP server to config.toml (browser-protocol.md §2). The
+relay's first ensure waits for that run (at most 20 s), so the first
+session the panel starts already has the browser tools: the uac server
+reads `[mcp_servers]` as each thread opens.
 
 **When it starts.** The panel asks once when it opens and shows nothing
 if that fails; a send asks again, and the message shows at once with a
@@ -296,8 +314,10 @@ attaching the caller), stopping a browser session (the browser bridge, not
 the app server) and everything on panel threads keep working. The relay's
 `server` state carries `watchSupported` (true, false, or null before a
 connection said), and the panel shows, in place of the conversation, that
-watching terminal sessions needs a newer UnieAI Code, with
-`npm install -g @unieai/code`.
+this UnieAI Code version cannot show terminal sessions yet, with
+`npm install -g @unieai/code` as a quiet footnote ("a later update adds
+it"): the server change may not be in a released version yet, so updating
+is not offered as the fix.
 
 Changes in the app server for this (outside `src/unieai-browser/`):
 
@@ -410,7 +430,7 @@ goes away, the server declines it once no subscriber is left (fail closed).
 
 | Situation | What the panel gets |
 |---|---|
-| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel shows `unieai browser install` and Retry |
+| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel says UnieAI Code sets it up when it starts and shows `unieai browser install` to do it now, with Retry |
 | Host older than the extension (no `panel` feature) | `host_too_old`: run `unieai browser install` again |
 | Extension older than the host (no `instance`) | `extension_too_old` on `thread.start` |
 | No CLI found and no server running | `cli_not_found` (`server_not_running` when starting is turned off) |
@@ -421,7 +441,7 @@ goes away, the server declines it once no subscriber is left (fail closed).
 | Not signed in | `not_signed_in` when the server cannot start; `server` event `signedIn: false` |
 | Socket refused / file missing | the relay starts the server again (§3) and retries after 1, 2, 5, 10, 30 s while it needs the server; the panel shows nothing unless a send fails |
 | Upgrade refused (Windows token) | `server_unauthorized` |
-| Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server that does not confirm `unieaiWatchOnly` (§4): `watch_unsupported` on `thread.watch` of a terminal thread, and the panel says to update UnieAI Code |
+| Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server that does not confirm `unieaiWatchOnly` (§4): `watch_unsupported` on `thread.watch` of a terminal thread, and the panel says this version cannot show terminal sessions yet |
 | A frame over 1 MB | the relay cuts long strings (keeping their start, with "… [n more characters]") and drops the oldest list entries until the frame is under 900 000 bytes, with `truncated: true`; `history.page` is paged (≤ 20 turns). An event that still does not fit is replaced by `{ dropped: true, threadId }`; an answer that does not fit becomes `too_large` |
 | Host restarts mid-turn | the turn goes on in the server. The new host reads `panel-threads.json`, reconnects and resumes running panel threads, so later approvals arrive. An approval sent while no host was connected is declined by the server |
 | Service worker restarts mid-turn | the native port closes, so the host exits and Chrome starts a new one when the worker reconnects: same as a host restart. Queued approvals are dropped and arrive again only if the server re-sends them; activity survives in `chrome.storage.session` |
@@ -449,13 +469,22 @@ message field and the folder), **thread** (one session's conversation), **sessio
 waiting for an answer, sessions using the browser with Stop/Resume, recent
 sessions from the panel and the terminal in one list, and the tab the user
 is on with Give to / Take back) and **setup** (not connected: one sentence,
-the command to run and the one button that helps, per failure in §9).
+the command to run and the one button that helps, per failure in §9). A
+failure that carries a raw message (Chrome's, or the CLI's last line) says
+its cause in one plain sentence in the UI language (missing module,
+program or file not found, permission denied, timeout, port or socket in
+use, connection refused, exited; anything else "something unexpected went
+wrong"; none when the title already says it), and the raw text sits under
+a collapsed Details, selectable and wrapped. A missing module also offers
+`npm install -g @unieai/code`.
 
 - **Header.** No brand row (Chrome's panel title already shows the icon and
   name): the session title in a conversation, else nothing, and text
   buttons.
 - **Folder.** Optional. The menu lists "No folder", recent folders
-  (`recentCwds`), Browse… (`folder.browse`, when the host has a dialog) and
+  (`recentCwds`), Browse… (`folder.browse`, when the host has a dialog; a
+  spinner takes its icon's place until the dialog answers, and further
+  presses do nothing) and
   last a field for a typed path, with one line saying what a folder is for.
   A chosen folder is checked by `folder.check` before `thread.start`;
   without one the task runs in the scratch folder. The choice, including no

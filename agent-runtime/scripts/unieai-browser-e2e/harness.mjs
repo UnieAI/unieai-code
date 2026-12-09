@@ -178,11 +178,12 @@ function toolOutcome(message) {
 }
 
 /**
- * Start `bin/unieai-browser.mjs mcp` with `home` and initialize it.
+ * Start `bin/unieai-browser.mjs mcp` with `home` and initialize it; or
+ * `command` with `argv`, such as the CLI's `browser mcp` as config.toml names it.
  * @returns {Promise<{ pid: number, rpc: Function, request: Function, notify: Function, call: Function, listTools: Function, kill: Function, close: Function, exited: Promise<number|null>, stderr: () => string }>}
  */
-export async function startMcp({ home, cwd = home, args = [], env = {} } = {}) {
-  const child = spawn(process.execPath, [BIN, "mcp", ...args], { cwd, env: childEnv(home, env), stdio: ["pipe", "pipe", "pipe"] });
+export async function startMcp({ home, cwd = home, args = [], env = {}, command = process.execPath, argv = [BIN, "mcp", ...args] } = {}) {
+  const child = spawn(command, argv, { cwd, env: childEnv(home, env), stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map();
   let nextId = 1;
   let buffered = "";
@@ -496,8 +497,9 @@ export async function startHarness({
       ...browserArgs,
       "about:blank",
     ];
-    // `browserEnv` reaches the native host too: Chrome starts it with its own environment.
-    resources.browser = spawn(chrome, args, { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home, browserEnv) });
+    // `browserEnv` reaches the native host too: Chrome starts it with its own environment. The host
+    // runs no CLI unless a test names one (at the extension's hello it would add the MCP server).
+    resources.browser = spawn(chrome, args, { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home, { UNIEAI_BROWSER_CLI: "none", ...browserEnv }) });
     let browserLog = "";
     resources.browser.stderr.setEncoding("utf8");
     resources.browser.stderr.on("data", (chunk) => {

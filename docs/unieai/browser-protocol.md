@@ -51,6 +51,7 @@ dependency, no bundler, no build step.
 | Live host registry | `<home>/browser/hosts/<pid>.json` |
 | Host socket | `<home>/browser/hosts/<pid>.sock` (see §3 for long paths and Windows) |
 | Install record | `<home>/browser/install.json`: what `install` wrote, and `cliLauncher`, the UnieAI Code CLI the host runs to start the app server for the side panel (looked up when `install` runs, so it is there however install was started) |
+| Automatic setup | `<home>/browser/disabled.json` (`uninstall` turned it off; an explicit `install` removes it), `connected.json` (the extension's first hello on this machine, written once by the host), `mcp.json` (the CLI dealt with config.toml's entry: `added`, `updated`, `kept` or `declined`), `install.lock` (held while an install runs), `logs/auto-install.log` (§2, "Setting up without a terminal step") |
 | Side panel's scratch folder | `<home>/browser/workspace` (0700): where a task the side panel starts without a project folder runs |
 | Side panel's threads | `<home>/browser/panel-threads.json` (0600): the threads each browser's side panel started |
 
@@ -71,8 +72,9 @@ same commands as `unieai browser <command>` and passes arguments through.
 
 | Command | Does |
 |---|---|
-| `install [--extension-id ID]... [--manifest-dir DIR]... [--json]` | writes the host wrapper, copies the extension to `<home>/browser/extension`, writes the native messaging manifest for every Chromium browser found (or only into the given `--manifest-dir`s), prints what to do next |
-| `uninstall [--manifest-dir DIR]... [--json]` | removes what `install` wrote |
+| `install [--extension-id ID]... [--manifest-dir DIR]... [--json]` | writes the host wrapper, copies the extension to `<home>/browser/extension`, writes the native messaging manifest for every Chromium browser found (or only into the given `--manifest-dir`s), prints what to do next; turns automatic setup back on |
+| `install --auto` (hidden) | the run a session start or the host begins: does nothing after `uninstall`, keeps the extension ids and manifest directories an earlier install was given |
+| `uninstall [--manifest-dir DIR]... [--json]` | removes what `install` wrote, and turns automatic setup off (`disabled.json`) |
 | `status [--json]` | wrapper and manifests present, the node the wrapper names still runs, live hosts with their browser, extension version and sessions |
 | `mcp` | the MCP server on stdio |
 | `native-host` | the native host; Chrome runs it through the wrapper and passes the caller's origin as the first argument |
@@ -83,7 +85,8 @@ not on `PATH`.
 
 Registering the MCP server in `config.toml` is the Rust command's part
 (`unieai browser install` ends by running `unieai mcp add unieai_browser --
-unieai browser mcp` when no such server is configured). Run on its own, the
+unieai browser mcp` when no such server is configured, and records that in
+`mcp.json`; with `--no-mcp` it records `declined`). Run on its own, the
 Node `install` prints the config lines to add instead; `UNIEAI_BROWSER_VIA_CLI=1`
 (set by the Rust command) leaves that hint out.
 
@@ -93,7 +96,63 @@ Two more variables connect the bridge to the side panel:
 |---|---|
 | `UNIEAI_BROWSER_THREAD` | the agent thread an MCP server serves; the uac server sets it in the env of the browser MCP server it starts for each thread, and the MCP server sends it as `thread` in its hello (§4) |
 | `UNIEAI_BROWSER_CLI` | the UnieAI Code CLI the host runs to start the app server for the side panel; `install` records it as `cliLauncher`. Without it `install` records the npm package that ran it (`CODEX_MANAGED_PACKAGE_ROOT`), else the launcher beside this runtime, else `unieai` on PATH or beside node. `none` records nothing and never starts it |
+| `UNIEAI_BROWSER_AUTO_INSTALL` | `0` (or `false`, `off`, `no`) turns automatic setup off for the processes that see it |
+| `UNIEAI_BROWSER_MANIFEST_DIRS` | manifest directories to use instead of the browsers' own, separated as `PATH` is: `--manifest-dir` for every command, including the automatic install; on Windows the registry is left alone too. For tests, which must never write the real browsers' directories |
+| `UNIEAI_BROWSER_CLI_VERSION` | the CLI release `install` records as `cliVersion` (set by the Rust command) |
 | `UNIEAI_BROWSER_FOLDER_DIALOG` | the side panel's Browse… runs the system folder dialog (`folder-dialog.mjs`); `none` turns it off, a program's path runs that program instead (tests) |
+
+### Setting up without a terminal step
+
+Installing UnieAI Code and loading the extension is all a user does;
+`unieai browser install` stays as the explicit and repair command.
+
+**When.** Every session start (`unieai`, `unieai resume|fork|agents`, and
+`unieai exec` when stderr is a terminal) calls `register_on_start`
+(`codex-rs/cli/src/unieai_browser_auto.rs`) before anything else. It reads
+`install.json` and stats what it names, and nothing more: no node, no
+process. The registration is stale when there is no record or it does not
+parse; it names another CLI release (`cliVersion`, so every update refreshes
+the wrapper and the extension copy); its `binPath` is not the script beside
+this CLI; its `cliGiven` is not the launcher this CLI would record (unless
+the user set `UNIEAI_BROWSER_CLI`); the node it names is gone; the wrapper
+or the extension copy is gone; a recorded manifest is gone or names another
+wrapper; or a browser data directory recorded as absent (`browserDirs`) now
+exists. Only then it starts `<this executable> browser install --auto`
+detached (its own process group; no console on Windows; no stdio) and
+returns. That process takes `install.lock` (waiting up to 30 s; a lock older
+than 2 minutes is taken over), checks again, runs the script's
+`install --auto` (stopped after 60 s), and appends what it did to
+`logs/auto-install.log`. A failure leaves `logs/auto-install.failed`, and
+starts within the next hour do not try again. The session prints nothing
+and never fails because of any of this.
+
+**What.** The native messaging host: wrapper, extension copy, manifests for
+the browsers this user has (on Windows the HKCU values), and `install.json`
+with the CLI launcher. Not the MCP server: that waits for the extension.
+When the extension says hello on its protocol, the host writes
+`connected.json` once and, while there is no `mcp.json` and no
+`disabled.json`, runs the recorded CLI's `browser install --auto`
+(`afterExtensionHello` in `host.mjs`), which adds `[mcp_servers.unieai_browser]`
+the way `install` does and writes `mcp.json`. The side panel's first server
+start waits for that run (at most 20 s), so the first session it starts
+reads a config.toml that has the browser tools. A session start that finds
+`connected.json` without `mcp.json` does the same. People who never load
+the extension never get the 17 browser tools in their sessions; an entry
+the user wrote (`is_installed_entry` false) is left exactly as it is and
+recorded as `kept`; an entry the user removed later is not added back.
+
+**Off.** `unieai browser uninstall` writes `disabled.json`: neither a start
+nor the host registers anything until an explicit `unieai browser install`
+removes it. `UNIEAI_BROWSER_AUTO_INSTALL=0` turns the start-up check off; so
+do `CI` (unless `false` or `0`) and the agent sandbox (`CODEX_SANDBOX`), and
+a home that is not writable. An environment variable rather than a
+config.toml key: `--strict-config` rejects keys upstream's config does not
+declare. Chrome starts the host without the shell's environment, so the
+switch does not reach the host's run; on a machine where the bridge was
+never registered the host never runs.
+
+`unieai browser on-start [--wait]` (hidden) runs the start-up check and
+prints its decision on stderr, for tests.
 
 Manifest directories, user level:
 
@@ -668,6 +727,10 @@ A tool group is three files that change together: `tools/<group>.mjs`
   used: it ignores `--load-extension`. `sidepanel.e2e.mjs` opens the side
   panel as the toolbar button does and talks to `fake-app-server.mjs`, which
   speaks the app server's wire format with its real thread-client rules.
+  `auto-install.e2e.mjs` runs the Rust CLI (`UNIEAI_BROWSER_E2E_CLI`, else
+  the debug build) through `browser on-start` in temporary homes, then loads
+  the extension from a home only that check registered and has the side
+  panel start a session that gets the browser tools from config.toml.
 
 ## 12. Later
 
@@ -689,9 +752,10 @@ Designed for, not built yet:
   (`Page.startScreencast`) with the steps as captions, written as a
   self-contained HTML replay, or a GIF/MP4 when `ffmpeg` is there: evidence
   for a pull request, and a way to see what the agent did.
-- **Staying current.** When the CLI was updated, the MCP server rewrites the
-  wrapper and the extension copy on start and asks the extension to reload
-  itself (`chrome.runtime.reload()`), so an unpacked install follows the CLI.
+- **Staying current.** The CLI already rewrites the wrapper and the
+  extension copy at the first start after an update (§2); the extension
+  still has to be reloaded by hand. Next: the host asks it to reload itself
+  (`chrome.runtime.reload()`) when its copy on disk is newer.
 - **Remote sessions.** An agent on another machine (SSH, a dev container)
   with the browser on the user's laptop, through the Remote Control relay.
 - `unieai browser call <tool> [json]` for people and scripts, `batch` for

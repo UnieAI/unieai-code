@@ -16,6 +16,11 @@
 //! carries its own; and an MCP server entry for a home other than the default
 //! names it in its arguments.
 //!
+//! Running it by hand is optional: a session start registers the bridge by
+//! itself when it is missing or stale, and adds the MCP server once the
+//! extension has connected (see unieai_browser_auto.rs). `install` stays the
+//! explicit and repair command, and turns that back on after `uninstall`.
+//!
 //! `mcp` and `native-host` are protocol streams on stdio (MCP, and Chrome
 //! native messaging's length-prefixed binary frames), so nothing of this
 //! command's own may reach stdout there. On Unix the process becomes node
@@ -36,6 +41,10 @@ use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::find_codex_home;
 use codex_core::config::load_global_mcp_servers;
 
+#[path = "unieai_browser_auto.rs"]
+mod auto;
+pub use auto::register_on_start;
+
 /// The script, relative to the package root that holds `agent-runtime/`.
 const SCRIPT: &str = "agent-runtime/bin/unieai-browser.mjs";
 /// Path to the script, when it is not found beside the executable.
@@ -54,6 +63,8 @@ const MCP_ARGS: [&str; 2] = ["browser", "mcp"];
 const HOME_FLAG: &str = "--home";
 
 const HOME_ERROR: &str = "cannot find the UnieAI Code home directory";
+/// How long `install` and `uninstall` wait for an automatic install to end.
+const INSTALL_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, clap::Parser)]
 #[command(arg_required_else_help = true)]
@@ -81,6 +92,11 @@ enum BrowserSubcommand {
     /// calling extension's origin as the first argument.
     #[command(hide = true)]
     NativeHost(NativeHostArgs),
+
+    /// Run the check a session start runs, and with `--wait` wait for the
+    /// installer it starts; prints the decision on stderr.
+    #[command(hide = true)]
+    OnStart(OnStartArgs),
 }
 
 #[derive(Debug, PartialEq, clap::Args)]
@@ -101,6 +117,18 @@ struct InstallArgs {
     /// Leave config.toml alone: do not add the `unieai_browser` MCP server.
     #[arg(long)]
     no_mcp: bool,
+
+    /// The run a session start or the native host begins: only what is
+    /// missing or stale, nothing after `uninstall`, output to the log.
+    #[arg(long, hide = true)]
+    auto: bool,
+}
+
+#[derive(Debug, PartialEq, clap::Args)]
+struct OnStartArgs {
+    /// Wait for the installer the check starts, if any.
+    #[arg(long)]
+    wait: bool,
 }
 
 #[derive(Debug, PartialEq, clap::Args)]
@@ -157,6 +185,9 @@ impl BrowserSubcommand {
             Self::Install(args) => {
                 push_each(&mut out, "--extension-id", &args.extension_ids);
                 push_each(&mut out, "--manifest-dir", &args.manifest_dirs);
+                if args.auto {
+                    out.push("--auto".into());
+                }
                 args.json
             }
             Self::Uninstall(args) => {
@@ -164,6 +195,7 @@ impl BrowserSubcommand {
                 args.json
             }
             Self::Status(args) => args.json,
+            Self::OnStart(_) => false,
             Self::Mcp(McpArgs { args }) | Self::NativeHost(NativeHostArgs { args }) => {
                 out.extend(args.iter().cloned());
                 false
@@ -182,6 +214,7 @@ impl BrowserSubcommand {
             Self::Status(_) => "status",
             Self::Mcp(_) => "mcp",
             Self::NativeHost(_) => "native-host",
+            Self::OnStart(_) => "on-start",
         }
     }
 
@@ -192,7 +225,7 @@ impl BrowserSubcommand {
         match self {
             Self::Install(args) => !args.no_mcp,
             Self::Uninstall(_) | Self::Status(_) => true,
-            Self::Mcp(_) | Self::NativeHost(_) => false,
+            Self::Mcp(_) | Self::NativeHost(_) | Self::OnStart(_) => false,
         }
     }
 
@@ -203,7 +236,7 @@ impl BrowserSubcommand {
         match self {
             Self::Install(_) | Self::Uninstall(_) | Self::Status(_) => true,
             Self::Mcp(McpArgs { args }) => !args.iter().any(|arg| is_home_flag(arg)),
-            Self::NativeHost(_) => false,
+            Self::NativeHost(_) | Self::OnStart(_) => false,
         }
     }
 }
@@ -224,20 +257,48 @@ fn push_each<T: AsRef<OsStr>>(out: &mut Vec<OsString>, flag: &str, values: &[T])
 
 pub async fn run_browser_command(command: BrowserCommand) -> anyhow::Result<()> {
     let subcommand = command.subcommand;
+    // Neither looks for node unless there is work: both run unattended.
+    match &subcommand {
+        BrowserSubcommand::Install(InstallArgs { auto: true, .. }) => {
+            if let Ok(codex_home) = find_codex_home() {
+                auto::run_auto(&codex_home).await;
+            }
+            return Ok(());
+        }
+        BrowserSubcommand::OnStart(OnStartArgs { wait }) => {
+            let auto::StartCheck { decision, child } = auto::check_on_start();
+            eprintln!("{decision:?}");
+            if let Some(mut child) = child
+                && *wait
+            {
+                let status = tokio::task::spawn_blocking(move || child.wait()).await??;
+                eprintln!("installer exited with {status}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     let runtime = BrowserRuntime::locate()?;
     let home = if subcommand.needs_home() {
         Some(find_codex_home().context(HOME_ERROR)?)
     } else {
         None
     };
-    let args = subcommand.script_args(home.as_deref());
+    let args = subcommand.script_args(home.as_deref().map(script_home).as_deref());
     match &subcommand {
         BrowserSubcommand::Mcp(_) | BrowserSubcommand::NativeHost(_) => runtime.exec(args),
+        BrowserSubcommand::OnStart(_) => Ok(()),
         BrowserSubcommand::Install(install) => {
             let codex_home = home.context(HOME_ERROR)?;
-            let status = runtime.run(args, subcommand.registers_mcp_server()).await?;
-            exit_on_failure(status);
+            // An automatic run in progress finishes first; one that hangs
+            // does not keep the user's command from running.
+            let lock = auto::InstallLock::acquire(&codex_home, INSTALL_LOCK_WAIT).await;
+            let status = runtime.run(args, subcommand.registers_mcp_server()).await;
+            drop(lock);
+            exit_on_failure(status?);
             if install.no_mcp {
+                // Asked by hand: the extension's first connection does not add it either.
+                let _ = auto::record_mcp_state(&codex_home, "declined");
                 return Ok(());
             }
             // Not canonicalized: nvm-windows reaches the npm prefix through a
@@ -246,16 +307,20 @@ pub async fn run_browser_command(command: BrowserCommand) -> anyhow::Result<()> 
             if let Some(warning) = warning {
                 eprintln!("{warning}");
             }
-            let line = register_mcp_server(&codex_home, &command).await.context(
-                "the browser host is installed, but adding the MCP server to config.toml failed",
-            )?;
+            let line = register_mcp_server_recorded(&codex_home, &command)
+                .await
+                .context(
+                    "the browser host is installed, but adding the MCP server to config.toml failed",
+                )?;
             say(install.json, &line);
             Ok(())
         }
         BrowserSubcommand::Uninstall(uninstall) => {
             let codex_home = home.context(HOME_ERROR)?;
-            let status = runtime.run(args, subcommand.registers_mcp_server()).await?;
-            exit_on_failure(status);
+            let lock = auto::InstallLock::acquire(&codex_home, INSTALL_LOCK_WAIT).await;
+            let status = runtime.run(args, subcommand.registers_mcp_server()).await;
+            drop(lock);
+            exit_on_failure(status?);
             if let Some(line) = unregister_mcp_server(&codex_home).await.context(
                 "the browser host is removed, but removing the MCP server from config.toml failed",
             )? {
@@ -303,6 +368,15 @@ impl BrowserRuntime {
 
     /// Run the script to completion with stdio inherited.
     async fn run(&self, args: Vec<OsString>, via_cli: bool) -> anyhow::Result<ExitStatus> {
+        self.command(args, via_cli)
+            .status()
+            .await
+            .with_context(|| self.start_error())
+    }
+
+    /// The script's command line, with what it hears from this command: that
+    /// the MCP server is registered here, the CLI to record, this release.
+    fn command(&self, args: Vec<OsString>, via_cli: bool) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.node);
         command.arg(&self.script).args(args);
         if via_cli {
@@ -315,7 +389,8 @@ impl BrowserRuntime {
         ) {
             command.env(CLI_ENV_VAR, cli);
         }
-        command.status().await.with_context(|| self.start_error())
+        command.env(auto::CLI_VERSION_ENV_VAR, auto::CLI_VERSION);
+        command
     }
 
     /// Hand stdio to the script for good: on Unix this process becomes node;
@@ -469,6 +544,16 @@ fn mcp_command(exe: Option<std::io::Result<PathBuf>>) -> (String, Option<String>
     )
 }
 
+/// The home as the script gets it: without the `\\?\` prefix a home named in
+/// `UNIEAI_HOME` or `CODEX_HOME` gets when it is made canonical on Windows,
+/// since the script writes it into the wrapper and the manifests Chrome reads.
+fn script_home(codex_home: &Path) -> PathBuf {
+    match codex_home.to_str() {
+        Some(home) => PathBuf::from(without_verbatim_prefix(home)),
+        None => codex_home.to_path_buf(),
+    }
+}
+
 /// `path` without a `\\?\` verbatim prefix (present when the executable was
 /// started by such a path), which not every program that starts the command
 /// accepts.
@@ -589,24 +674,54 @@ fn with_command(existing: &McpServerConfig, command: &str) -> Option<McpServerCo
 /// Add the MCP server running `command`, or point the entry `install` wrote
 /// at `command`; any other entry of that name is left exactly as it is.
 /// Returns the line to show.
+#[cfg(test)]
 async fn register_mcp_server(codex_home: &Path, command: &str) -> anyhow::Result<String> {
+    register_mcp_server_with_outcome(codex_home, command)
+        .await
+        .map(|(_, line)| line)
+}
+
+/// [`register_mcp_server`], then `mcp.json`, so the entry is not added again
+/// at the extension's next first connection once the user has removed it.
+async fn register_mcp_server_recorded(codex_home: &Path, command: &str) -> anyhow::Result<String> {
+    let (outcome, line) = register_mcp_server_with_outcome(codex_home, command).await?;
+    auto::record_mcp_state(codex_home, outcome).with_context(|| {
+        format!(
+            "failed to write {}",
+            auto::browser_dir(codex_home)
+                .join(auto::MCP_STATE_FILE)
+                .display()
+        )
+    })?;
+    Ok(line)
+}
+
+/// [`register_mcp_server`] with what it did: `added`, `updated` or `kept`.
+async fn register_mcp_server_with_outcome(
+    codex_home: &Path,
+    command: &str,
+) -> anyhow::Result<(&'static str, String)> {
     let servers = load_global_mcp_servers(codex_home)
         .await
         .with_context(|| format!("failed to read {}", config_toml(codex_home).display()))?;
-    let (entry, done) = match servers.get(MCP_SERVER_NAME) {
+    let (entry, done, outcome) = match servers.get(MCP_SERVER_NAME) {
         None => (
             mcp_server_entry(
                 command.to_string(),
-                mcp_server_args(codex_home, default_home().as_deref())?,
+                mcp_server_args(&script_home(codex_home), default_home().as_deref())?,
             ),
             "Added MCP server",
+            "added",
         ),
         Some(existing) => match with_command(existing, command) {
-            Some(entry) => (entry, "Updated MCP server"),
+            Some(entry) => (entry, "Updated MCP server", "updated"),
             None => {
-                return Ok(format!(
-                    "MCP server `{MCP_SERVER_NAME}` is already configured (`{}`); left it as it is.",
-                    describe_server(existing)
+                return Ok((
+                    "kept",
+                    format!(
+                        "MCP server `{MCP_SERVER_NAME}` is already configured (`{}`); left it as it is.",
+                        describe_server(existing)
+                    ),
                 ));
             }
         },
@@ -616,10 +731,13 @@ async fn register_mcp_server(codex_home: &Path, command: &str) -> anyhow::Result
         .apply()
         .await
         .with_context(|| format!("failed to write {}", config_toml(codex_home).display()))?;
-    Ok(format!(
-        "{done} `{MCP_SERVER_NAME}` (`{}`) in {}.",
-        describe_server(&entry),
-        config_toml(codex_home).display()
+    Ok((
+        outcome,
+        format!(
+            "{done} `{MCP_SERVER_NAME}` (`{}`) in {}.",
+            describe_server(&entry),
+            config_toml(codex_home).display()
+        ),
     ))
 }
 

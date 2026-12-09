@@ -50,7 +50,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { connectAppServer, AppServerError } from "./app-server-client.mjs";
 import { ensureAppServer, hasCredentials } from "./app-server-start.mjs";
-import { dialogCommand, readDialogResult, runDialog } from "./folder-dialog.mjs";
+import { dialogCommand, readDialogResult, remoteFolder, remoteMounts, runDialog } from "./folder-dialog.mjs";
 import { frameBodyLength } from "./native-messaging.mjs";
 import { browserHome } from "./paths.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES } from "./protocol.mjs";
@@ -274,6 +274,7 @@ export function createPanelRelay({
   connect = connectAppServer,
   folderDialog = (start) => dialogCommand({ platform, env, start }),
   runFolderDialog = (command, { signal } = {}) => runDialog(command, { env, signal }),
+  readMounts = () => (platform === "darwin" ? remoteMounts() : Promise.resolve(null)),
   idleCloseMs = IDLE_CLOSE_MS,
   reconnectDelaysMs = RECONNECT_DELAYS_MS,
   maxFrameBytes = MAX_HOST_TO_EXTENSION_BYTES,
@@ -559,6 +560,33 @@ export function createPanelRelay({
     return conn;
   };
 
+  /**
+   * Where the dialog opens: the page's folder (the last one chosen) when it
+   * passes the check and is on a local disk, else the user's home. The only
+   * thing taken from the page. A network or automounted folder is refused
+   * before anything touches it: listing one makes macOS ask for access to
+   * network volumes, and the dialog would otherwise reopen wherever it was.
+   */
+  const dialogStart = async (given) => {
+    const mounts = await readMounts().catch(() => null);
+    const p = platform === "win32" ? path.win32 : path.posix;
+    const local = (folder) => !remoteFolder(folder, { platform, mounts });
+    if (typeof given === "string" && given.trim()) {
+      const typed = given.trim();
+      const expanded = typed === "~" || /^~[\\/]/.test(typed) ? p.join(userHome, typed.slice(1)) : typed;
+      if (local(expanded)) {
+        try {
+          const real = checkFolder(typed, { userHome, platform });
+          if (local(real)) return real;
+        } catch {}
+      }
+    }
+    try {
+      if (local(userHome) && statSync(userHome).isDirectory()) return userHome;
+    } catch {}
+    return null;
+  };
+
   // --- The allow-list: every method the panel may call ----------------------
 
   const METHODS = {
@@ -628,22 +656,13 @@ export function createPanelRelay({
     },
 
     async "folder.browse"(params) {
-      // The only thing taken from the page: where the dialog opens, itself a folder that passes the check.
-      let start = null;
-      if (params?.start !== undefined && params?.start !== null) {
-        try {
-          start = checkFolder(params.start, { userHome, platform });
-        } catch {
-          start = null;
-        }
-      }
-      const command = folderDialog(start);
-      if (!command) throw new PanelError("dialog_unavailable", "This computer has no folder dialog the browser can open; type the folder's path instead.");
+      if (!folderDialog(null)) throw new PanelError("dialog_unavailable", "This computer has no folder dialog the browser can open; type the folder's path instead.");
       if (dialogOpen) throw new PanelError("dialog_open", "The folder dialog is already open.");
       dialogOpen = true;
       dialogAbort = new AbortController();
       let outcome;
       try {
+        const command = folderDialog(await dialogStart(params?.start));
         outcome = readDialogResult(command.kind, await runFolderDialog(command, { signal: dialogAbort.signal }));
       } finally {
         dialogOpen = false;

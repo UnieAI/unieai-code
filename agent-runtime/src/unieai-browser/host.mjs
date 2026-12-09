@@ -16,13 +16,14 @@
  *
  * Nothing but frames may be written to stdout: Chrome reads it.
  */
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { isPipeName } from "../app-server/unieai-local-endpoint.mjs";
 import { FrameDecoder, LineDecoder, encodeFrame, encodeLine } from "./native-messaging.mjs";
+import { ensureAppServer, findCli, runCli } from "./app-server-start.mjs";
 import { createPanelRelay } from "./panel-relay.mjs";
-import { hostsDir, registryFile, socketEndpoint } from "./paths.mjs";
+import { connectedMarkerPath, disabledMarkerPath, hostsDir, mcpStatePath, registryFile, socketEndpoint } from "./paths.mjs";
 import {
   BROWSER_VERSION,
   ERROR_CODES,
@@ -92,8 +93,15 @@ export async function startHost({
   extensionGraceMs = 3000,
   env = process.env,
   panel = {},
+  // Called once, at the extension's first hello on its protocol: `(extension) => Promise`.
+  // The side panel's first server start waits for it (at most `setupWaitMs`).
+  onExtension = null,
+  setupWaitMs = SETUP_WAIT_MS,
 }) {
   const startedAt = Date.now();
+  /** What `onExtension` returned, until it settles; `setupStarted` keeps it to once per host. */
+  let setup = null;
+  let setupStarted = false;
   const dir = hostsDir(home, { platform });
   ensurePrivateDir(path.dirname(dir), { platform });
   ensurePrivateDir(dir, { platform });
@@ -296,6 +304,14 @@ export async function startHost({
         for (const waiter of [...extensionWaiters]) waiter(true);
         writeRegistry();
         log(`extension ${extension.id} ${extension.version} said hello`);
+        if (extensionReady() && onExtension && !setupStarted) {
+          setupStarted = true;
+          const said = extension;
+          setup = Promise.resolve()
+            .then(() => onExtension(said))
+            .catch((error) => log(`setup after the extension's hello failed: ${error.message}`))
+            .finally(() => (setup = null));
+        }
         if (extensionReady()) relay.start();
         return;
       }
@@ -360,6 +376,16 @@ export async function startHost({
       }
     },
     ...panel,
+    // A session the panel starts reads config.toml when it opens: let the
+    // browser MCP server be added there first (afterExtensionHello).
+    ensureServer: async (options) => {
+      if (setup) {
+        let timer;
+        await Promise.race([setup, new Promise((resolve) => (timer = setTimeout(resolve, setupWaitMs)))]);
+        clearTimeout(timer);
+      }
+      return (panel.ensureServer ?? ((opts) => ensureAppServer(opts)))(options);
+    },
   });
 
   const frames = new FrameDecoder({ maxBytes: MAX_EXTENSION_TO_HOST_BYTES, onInvalid: (error) => log(`unreadable frame from the extension: ${error.message}`) });
@@ -410,6 +436,57 @@ export async function startHost({
   };
 }
 
+/** How long the side panel's first server start waits for the setup after the extension's hello. */
+export const SETUP_WAIT_MS = 20_000;
+/** How long the CLI may take to add the browser MCP server. */
+const SETUP_CLI_TIMEOUT_MS = 60_000;
+
+/**
+ * The extension connected: the moment the browser tools have a browser to
+ * work in. Record it (`connected.json`, written once per home, never
+ * overwritten), and while the CLI has not yet dealt with config.toml's browser
+ * MCP server (no `mcp.json`) and the user has not turned the bridge off (no
+ * `disabled.json`), have the CLI add it: `<cli> browser install --auto`,
+ * which leaves an entry the user wrote alone. Until the extension first
+ * connects, sessions carry no browser tools; afterwards, a session the side
+ * panel starts finds the server in config.toml with no terminal step.
+ * Resolves `{ ran, code?, stderr?, timedOut? }`.
+ */
+export async function afterExtensionHello({
+  home,
+  extension = null,
+  env = process.env,
+  platform = process.platform,
+  nodePath = process.execPath,
+  findCliFor = () => findCli({ home, env, nodePath, platform }),
+  run = runCli,
+  timeoutMs = SETUP_CLI_TIMEOUT_MS,
+  log = () => {},
+  now = () => new Date(),
+}) {
+  try {
+    ensurePrivateDir(path.dirname(connectedMarkerPath(home, { platform })), { platform });
+    writeFileSync(
+      connectedMarkerPath(home, { platform }),
+      `${JSON.stringify({ firstAt: now().toISOString(), extension: { id: extension?.id ?? null, version: extension?.version ?? null, browser: extension?.browser ?? null } }, null, 2)}\n`,
+      { flag: "wx", mode: 0o600 },
+    );
+    log("recorded the extension's first connection on this machine");
+  } catch (error) {
+    if (error.code !== "EEXIST") log(`could not record the extension's connection: ${error.message}`);
+  }
+  if (existsSync(mcpStatePath(home, { platform })) || existsSync(disabledMarkerPath(home, { platform }))) return { ran: false };
+  const cli = findCliFor();
+  if (!cli) {
+    log("no UnieAI Code CLI found to add the browser MCP server with");
+    return { ran: false };
+  }
+  const result = await run({ cli, home, env, nodePath, timeoutMs, args: ["browser", "install", "--auto"] });
+  const last = String(result.stderr ?? "").trim().split(/\r?\n/).at(-1) ?? "";
+  log(`${[cli.command, ...cli.args].join(" ")} browser install --auto: exit ${result.code}${result.timedOut ? " (timed out)" : ""}${last ? `: ${last}` : ""}`);
+  return { ran: true, ...result };
+}
+
 /** Parse what Chrome passes the host: the caller's origin, and on Windows `--parent-window=<hwnd>`. */
 export function originFromArgs(args) {
   return args.find((arg) => /^chrome-extension:\/\//.test(arg)) ?? null;
@@ -420,7 +497,7 @@ export function originFromArgs(args) {
  * process when the relay closes.
  */
 export async function runNativeHost({ home, args = [], log = () => {} }) {
-  const host = await startHost({ home, origin: originFromArgs(args), log });
+  const host = await startHost({ home, origin: originFromArgs(args), log, onExtension: (extension) => afterExtensionHello({ home, extension, log }) });
   const stop = (reason) => host.close(reason);
   process.on("SIGTERM", () => stop("SIGTERM"));
   process.on("SIGINT", () => stop("SIGINT"));

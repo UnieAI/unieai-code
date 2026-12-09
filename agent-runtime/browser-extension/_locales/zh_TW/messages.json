@@ -499,6 +499,18 @@
     "message": "瀏覽…",
     "description": "Folder menu: open the system folder dialog."
   },
+  "folderDialogUnavailable": {
+    "message": "這台電腦開不了資料夾視窗，請直接輸入路徑。",
+    "description": "Browse: no system folder dialog."
+  },
+  "folderDialogFailed": {
+    "message": "資料夾視窗沒有開啟，請直接輸入路徑。",
+    "description": "Browse: the system folder dialog failed."
+  },
+  "folderDialogOpen": {
+    "message": "資料夾視窗已經開著。",
+    "description": "Browse: a dialog is already open."
+  },
   "folderPathPlaceholder": {
     "message": "輸入路徑，例如 ~/projects/app",
     "description": "Placeholder of the folder path field."
@@ -528,8 +540,12 @@
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "要在這裡看終端機的工作階段，請先更新 UnieAI Code：",
-    "description": "A terminal session on a server too old to watch safely."
+    "message": "這版 UnieAI Code 還不能顯示終端機的工作階段。",
+    "description": "A terminal session on a server that cannot watch it safely; the update may not be released yet."
+  },
+  "watchUpdateLater": {
+    "message": "之後更新就能看：",
+    "description": "Before the update command, under watchNeedsUpdate: the update that adds watching may not be released yet."
   },
   "stepOpened": {
     "message": "開啟",
@@ -975,9 +991,45 @@
     "message": "已複製",
     "description": "The command was copied."
   },
-  "setupReason": {
-    "message": "原因：",
-    "description": "Before the technical reason."
+  "setupDetails": {
+    "message": "詳細資訊",
+    "description": "Disclosure holding the raw failure message."
+  },
+  "setupReinstallThenRetry": {
+    "message": "重新安裝後按「重試」。",
+    "description": "UnieAI Code's install is missing files."
+  },
+  "causeModule": {
+    "message": "UnieAI Code 的安裝缺少檔案。",
+    "description": "Failure cause: a module could not be found."
+  },
+  "causeNotFound": {
+    "message": "找不到需要的程式或檔案。",
+    "description": "Failure cause: command or file not found."
+  },
+  "causePermission": {
+    "message": "沒有權限開啟需要的檔案。",
+    "description": "Failure cause: permission denied."
+  },
+  "causeTimeout": {
+    "message": "等候回應逾時。",
+    "description": "Failure cause: timed out."
+  },
+  "causeInUse": {
+    "message": "需要的連接埠或通訊端正被其他程式使用。",
+    "description": "Failure cause: address or socket in use."
+  },
+  "causeRefused": {
+    "message": "連線被拒絕。",
+    "description": "Failure cause: connection refused."
+  },
+  "causeExited": {
+    "message": "程式意外結束了。",
+    "description": "Failure cause: the program exited."
+  },
+  "causeUnknown": {
+    "message": "發生未預期的錯誤。",
+    "description": "Failure cause not recognised; the details hold the message."
   },
   "setupReload": {
     "message": "重新載入擴充功能",
@@ -994,6 +1046,10 @@
   "setupHostMissingTitle": {
     "message": "還沒連上 UnieAI Code",
     "description": "The native host is not installed."
+  },
+  "setupHostMissingBody": {
+    "message": "UnieAI Code 啟動時會自動設定。要現在設定，在終端機執行這行，再按「重試」。",
+    "description": "Under the install command when the native host is not found: UnieAI Code registers it when it starts."
   },
   "setupForbiddenTitle": {
     "message": "這份擴充功能不被接受",

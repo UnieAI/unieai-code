@@ -6,7 +6,7 @@
  * native host. The Rust CLI exposes the same commands as
  * `unieai browser <command>` and passes the arguments through.
  *
- *   node agent-runtime/bin/unieai-browser.mjs install [--extension-id ID]... [--manifest-dir DIR]... [--json] [--open]
+ *   node agent-runtime/bin/unieai-browser.mjs install [--extension-id ID]... [--manifest-dir DIR]... [--json] [--open] [--auto]
  *   node agent-runtime/bin/unieai-browser.mjs uninstall [--manifest-dir DIR]... [--json]
  *   node agent-runtime/bin/unieai-browser.mjs status [--json]
  *   node agent-runtime/bin/unieai-browser.mjs mcp [--allow-origin PATTERN]...
@@ -23,6 +23,9 @@
  *                                    server for the side panel ("none": never start it)
  *   UNIEAI_BROWSER_DEBUG=1           log to <home>/browser/logs/ and stderr
  *   UNIEAI_BROWSER_VIA_CLI=1         install leaves out the config.toml hint
+ *   UNIEAI_BROWSER_CLI_VERSION       the CLI release install records (set by the Rust CLI)
+ *   UNIEAI_BROWSER_MANIFEST_DIRS     manifest directories to use instead of the browsers' own
+ *                                    (separated as PATH is; tests)
  */
 import { parseArgs, USAGE, UsageError } from "../src/unieai-browser/cli.mjs";
 import { createLogger } from "../src/unieai-browser/log.mjs";
@@ -48,13 +51,14 @@ async function main(argv) {
       const { install, formatInstall, UsageError: InstallUsageError } = await import("../src/unieai-browser/install.mjs");
       let summary;
       try {
-        summary = install({ home, extensionIds: options.extensionIds, manifestDirs: options.manifestDirs, open: options.open });
+        summary = install({ home, extensionIds: options.extensionIds, manifestDirs: options.manifestDirs, open: options.open, auto: options.auto });
       } catch (error) {
         if (!(error instanceof InstallUsageError)) throw error;
         process.stderr.write(`unieai browser install: ${error.message}\n`);
         return 2;
       }
-      process.stdout.write(options.json ? `${JSON.stringify(summary, null, 2)}\n` : `${formatInstall(summary)}\n`);
+      if (summary.skipped) process.stdout.write(options.json ? `${JSON.stringify(summary)}\n` : "Not installed: automatic setup is off since `unieai browser uninstall`.\n");
+      else process.stdout.write(options.json ? `${JSON.stringify(summary, null, 2)}\n` : `${formatInstall(summary)}\n`);
       return 0;
     }
     case "uninstall": {

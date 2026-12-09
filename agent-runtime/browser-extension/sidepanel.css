@@ -608,6 +608,10 @@ button.step:hover:not(:disabled) {
   align-self: flex-start;
 }
 
+.turn.pending .cardless .raw summary {
+  margin-left: -4px;
+}
+
 .group h3 {
   margin: 0 0 6px 2px;
   font-size: var(--fs-2);
@@ -1017,6 +1021,15 @@ button.send.steer:hover:not(:disabled) {
   color: var(--fg-secondary);
 }
 
+/* Browse… while the system dialog is on its way: the spinner takes the icon's place. */
+.menu .item.waiting {
+  cursor: progress;
+}
+
+.menu .item.waiting > .spinner {
+  margin: 0 1px;
+}
+
 .menu .item .tick {
   margin-left: auto;
   color: var(--fg);
@@ -1163,18 +1176,84 @@ button.big {
   width: 100%;
 }
 
-.cardless .why {
-  margin-top: 6px;
-  font-size: var(--fs-2);
-  color: var(--fg-secondary);
-  overflow-wrap: anywhere;
-}
-
-.cardless .why code {
-  font-size: var(--fs-2);
+/* A command that may not be needed yet: no box, the size of a footnote. */
+.cmdline.quiet {
+  justify-content: center;
+  gap: 0 4px;
+  padding: 0;
   border: 0;
   background: none;
-  padding: 0;
+}
+
+.cmdline.quiet {
+  flex-wrap: wrap;
+  font-size: var(--fs-2);
+  color: var(--fg-secondary);
+}
+
+.cmdline.quiet .lead {
+  flex-basis: 100%;
+  text-align: center;
+}
+
+.cmdline.quiet code {
+  flex: 0 1 auto;
+  font-size: var(--fs-2);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+}
+
+/* The raw failure message: collapsed, for whoever needs the exact words. */
+.cardless .raw {
+  margin-top: 2px;
+  font-size: var(--fs-2);
+  color: var(--fg-secondary);
+  min-width: 0;
+}
+
+.cardless .raw summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.cardless .raw summary::-webkit-details-marker {
+  display: none;
+}
+
+.cardless .raw summary:hover {
+  color: var(--fg);
+}
+
+.cardless .raw .chev {
+  transition: transform 160ms var(--ease-out);
+}
+
+.cardless .raw[open] .chev {
+  transform: rotate(180deg);
+}
+
+.cardless .raw pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  line-height: 1.5;
+  color: var(--fg-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1184,5 +1263,9 @@ button.big {
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 2.4s;
+  }
+
+  .cardless .raw .chev {
+    transition: none;
   }
 }

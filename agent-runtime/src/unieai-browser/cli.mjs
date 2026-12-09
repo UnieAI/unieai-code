@@ -14,6 +14,8 @@ Commands:
                 --json              print the result as JSON
                 --open              then open the browser's extensions page and the
                                     extension folder, to load it unpacked
+                --auto              the CLI's own run when a session starts: nothing after
+                                    uninstall; keeps the ids and directories given before
   uninstall   remove what install wrote
                 --manifest-dir DIR  also remove the manifest from DIR (repeatable)
                 --json
@@ -32,7 +34,7 @@ Options for every command:
 export class UsageError extends Error {}
 
 const COMMANDS = {
-  install: ["--extension-id", "--manifest-dir", "--json", "--open"],
+  install: ["--extension-id", "--manifest-dir", "--json", "--open", "--auto"],
   uninstall: ["--manifest-dir", "--json"],
   status: ["--json"],
   mcp: ["--allow-origin"],
@@ -48,7 +50,7 @@ const listFromEnv = (value) =>
 
 /**
  * Parse the arguments after the script path. Returns `{ command: "help" }`
- * or `{ command, home, json, open, extensionIds, manifestDirs, allowOrigins, positional }`;
+ * or `{ command, home, json, open, auto, extensionIds, manifestDirs, allowOrigins, positional }`;
  * throws UsageError on bad usage.
  */
 export function parseArgs(argv, { env = process.env } = {}) {
@@ -56,7 +58,7 @@ export function parseArgs(argv, { env = process.env } = {}) {
   if (!command || command === "-h" || command === "--help" || command === "help") return { command: "help" };
   const allowed = COMMANDS[command];
   if (!allowed) throw new UsageError(`Unknown command: ${command}`);
-  const options = { command, home: null, json: false, open: false, extensionIds: [], manifestDirs: [], allowOrigins: [], positional: [] };
+  const options = { command, home: null, json: false, open: false, auto: false, extensionIds: [], manifestDirs: [], allowOrigins: [], positional: [] };
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index];
     if (arg === "-h" || arg === "--help") return { command: "help" };
@@ -72,6 +74,7 @@ export function parseArgs(argv, { env = process.env } = {}) {
     if (flag === "--home") options.home = path.resolve(value());
     else if (allowed.includes(flag) && flag === "--json") options.json = true;
     else if (allowed.includes(flag) && flag === "--open") options.open = true;
+    else if (allowed.includes(flag) && flag === "--auto") options.auto = true;
     else if (allowed.includes(flag) && flag === "--extension-id") options.extensionIds.push(value());
     else if (allowed.includes(flag) && flag === "--manifest-dir") options.manifestDirs.push(path.resolve(value()));
     else if (allowed.includes(flag) && flag === "--allow-origin") options.allowOrigins.push(value());

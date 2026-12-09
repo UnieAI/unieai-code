@@ -1346,6 +1346,20 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+    // UnieAI: a session start registers the browser bridge when it is missing
+    // or stale, in the background and silently (codex_cli::unieai_browser).
+    if matches!(
+        subcommand,
+        None | Some(
+            Subcommand::Agents(_)
+                | Subcommand::Resume(_)
+                | Subcommand::Fork(_)
+                | Subcommand::Exec(_)
+        )
+    ) {
+        let exec = matches!(subcommand, Some(Subcommand::Exec(_)));
+        codex_cli::unieai_browser::register_on_start(exec);
+    }
     match subcommand {
         None | Some(Subcommand::Agents(_)) => {
             prepend_config_flags(

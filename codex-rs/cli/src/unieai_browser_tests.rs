@@ -57,6 +57,7 @@ fn install_forwards_repeated_flags_and_keeps_no_mcp_to_itself() {
             manifest_dirs: vec![PathBuf::from("/tmp/one"), PathBuf::from("rel/two")],
             json: true,
             no_mcp: true,
+            auto: false,
         })
     );
     assert_eq!(
@@ -701,5 +702,37 @@ fn the_script_hears_which_cli_ran_install_unless_the_user_named_one() {
             /*user_set*/ None, /*package_root*/ None, /*exe*/ None
         ),
         None
+    );
+}
+
+#[test]
+fn the_automatic_install_and_the_start_check_are_hidden() {
+    assert_eq!(
+        forwarded(&["install", "--auto"]),
+        vec!["install", "--home", HOME, "--auto"]
+    );
+    assert_eq!(
+        parse(&["on-start", "--wait"]),
+        BrowserSubcommand::OnStart(OnStartArgs { wait: true })
+    );
+    let help = BrowserCommand::command().render_long_help().to_string();
+    assert!(!help.contains("on-start"), "{help}");
+    let install_help = BrowserCommand::command()
+        .find_subcommand_mut("install")
+        .expect("install")
+        .render_long_help()
+        .to_string();
+    assert!(!install_help.contains("--auto"), "{install_help}");
+}
+
+#[test]
+fn the_script_gets_the_home_without_a_verbatim_prefix() {
+    assert_eq!(
+        script_home(Path::new(r"\\?\C:\Users\u\.unieai")),
+        PathBuf::from(r"C:\Users\u\.unieai")
+    );
+    assert_eq!(
+        script_home(Path::new("/home/u/.unieai")),
+        PathBuf::from("/home/u/.unieai")
     );
 }

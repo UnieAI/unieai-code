@@ -8,19 +8,19 @@ codex 與 uac 兩個引擎都支援。
 
 ## 安裝
 
-```bash
-unieai browser install --open
-```
+1. 安裝 UnieAI Code（`npm install -g @unieai/code`，需要 Node 22 以上）。它每次啟動時
+   會自己把瀏覽器橋接設定好：把擴充套件複製到 `~/.unieai/browser/extension`，並寫好
+   讓 Chrome 找得到本機橋接程式的設定檔。更新 UnieAI Code 或 Node 之後，以及新裝了
+   瀏覽器之後（macOS、Linux），下次啟動也會自己更新。不用另外執行指令。
+2. 安裝擴充套件：開 `chrome://extensions`，在頁面右上角打開「開發人員模式」，按「載入
+   未封裝項目」，選 `~/.unieai/browser/extension`（UnieAI Code 啟動過一次後才有）。
+   macOS 的選檔視窗不會顯示 `.unieai` 這種隱藏資料夾：按 `⌘⇧G` 貼上路徑，或按 `⌘⇧.`
+   顯示隱藏資料夾。
 
-這會做三件事：
-
-1. 把擴充套件複製到 `~/.unieai/browser/extension`，並寫好讓 Chrome 找得到本機
-   橋接程式的設定檔。
-2. 在 `~/.unieai/config.toml` 加上 MCP server `unieai_browser`。
-3. `--open` 會開啟 `chrome://extensions` 和擴充套件資料夾。在頁面右上角打開
-   「開發人員模式」，按「載入未封裝項目」，選那個資料夾。macOS 的選檔視窗不會顯示
-   `.unieai` 這種隱藏資料夾：按 `⌘⇧G` 貼上 `~/.unieai/browser/extension`，或按
-   `⌘⇧.` 顯示隱藏資料夾。
+擴充套件第一次連上之後，UnieAI Code 會在 `~/.unieai/config.toml` 加上 MCP server
+`unieai_browser`，之後開的工作階段（包含從側邊欄開始的）就有瀏覽器工具。沒裝擴充套件
+的話，工作階段不會多出這些工具。你自己寫過或刪掉的 `unieai_browser` 設定，它不會改、
+也不會再加回來。
 
 確認狀態：
 
@@ -28,15 +28,31 @@ unieai browser install --open
 unieai browser status
 ```
 
-看到 `No problems found.` 且列出已連線的瀏覽器就可以用了。需要 Node 22 以上。
+看到 `No problems found.` 且列出已連線的瀏覽器就可以用了。
 
-移除：`unieai browser uninstall`，再到 `chrome://extensions` 移除擴充套件。
+### 關掉自動設定
 
-Windows 上，Chrome 只從登錄檔找本機橋接程式：設定檔放在
-`%USERPROFILE%\.unieai\browser\`，`install` 在
-`HKCU\Software\<瀏覽器>\NativeMessagingHosts\com.unieai.code_browser` 寫入它的路徑。
-Chrome 一定會寫；Edge、Brave、Chromium 只在這個 Windows 使用者開過它們時才寫，
-之後才裝的話再跑一次 `install`。`uninstall` 會移除這些值，以及安裝時為它們新建的空機碼。
+- `unieai browser uninstall`：移除橋接程式和 MCP server，並記住你關掉了。之後啟動
+  UnieAI Code 不會再自動設定，直到你執行 `unieai browser install`。擴充套件要另外到
+  `chrome://extensions` 移除。
+- 環境變數 `UNIEAI_BROWSER_AUTO_INSTALL=0`：啟動時不自動設定（適合 CI、共用機器）。
+  有設定 `CI` 時也不會自動設定；`unieai exec` 只有在終端機裡執行時才會設定。
+
+自動設定做了什麼記在 `~/.unieai/browser/logs/auto-install.log`。
+
+### 疑難排解
+
+- **側邊欄顯示「還沒連上 UnieAI Code」**：在終端機執行 `unieai browser install`
+  （馬上設定好，也會重新打開被 `uninstall` 關掉的自動設定），再按「重試」。
+  `unieai browser install --open` 會順便開啟 `chrome://extensions` 和擴充套件資料夾。
+- **更新後側邊欄或工具行為怪怪的**：UnieAI Code 已經換了擴充套件資料夾裡的檔案，到
+  `chrome://extensions` 按 UnieAI Code 的重新載入按鈕。
+- **Windows**：Chrome 只從登錄檔找本機橋接程式。設定檔放在
+  `%USERPROFILE%\.unieai\browser\`，並在
+  `HKCU\Software\<瀏覽器>\NativeMessagingHosts\com.unieai.code_browser` 寫入它的路徑。
+  Chrome 一定會寫；Edge、Brave、Chromium 只在這個 Windows 使用者開過它們時才寫，之後
+  才裝的話執行 `unieai browser install`。`uninstall` 會移除這些值，以及當初為它們新建的
+  空機碼。
 
 ## 使用
 

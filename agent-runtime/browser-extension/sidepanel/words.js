@@ -3,7 +3,8 @@
  * words.js — how the side panel words what happened: a step line for each
  * browser action (from the activity record's `args`, in the user's language;
  * the English `text` only for records that have no `args`), for commands
- * and file changes, plus times, folder names and session names.
+ * and file changes, plus times, folder names, session names, and raw
+ * failure messages in plain words.
  *
  * A step is `{ icon, verb, target, mono, badge?: { text, bad }, delta?,
  * details?: { lines | text | diff }, failed, running, since }`. Nothing here
@@ -188,4 +189,27 @@ export const folderName = (path) => String(path ?? "").replace(/[/\\]+$/, "").sp
 export function threadName(thread) {
   const name = String(thread?.name ?? "").trim() || String(thread?.preview ?? "").replace(/\s+/g, " ").trim();
   return name || t("panelUntitled");
+}
+
+/**
+ * Raw failure messages (Chrome's or UnieAI Code's) in plain words: a message
+ * key, or null where the failure's title already says it. Checked in order.
+ */
+const CAUSES = [
+  [/native messaging host (was )?not found|native messaging host is forbidden|communicating with the native messaging host|connection to UnieAI Code closed/i, null],
+  [/cannot find (module|package)|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/i, "causeModule"],
+  [/EADDRINUSE|address already in use/i, "causeInUse"],
+  [/EACCES|EPERM|permission denied|operation not permitted|access is denied/i, "causePermission"],
+  [/ENOENT|command not found|is not recognized as an internal or external command|no such file or directory/i, "causeNotFound"],
+  [/ETIMEDOUT|timed out|did not (start|finish|answer) within/i, "causeTimeout"],
+  [/ECONNREFUSED|connection refused/i, "causeRefused"],
+  [/has exited|exited with|exit status|exit code/i, "causeExited"],
+];
+
+/** The message key for a raw failure message (`causeUnknown` when nothing matches); null when there is nothing to add. */
+export function causeKey(message) {
+  const text = String(message ?? "").trim();
+  if (!text) return null;
+  for (const [pattern, key] of CAUSES) if (pattern.test(text)) return key;
+  return "causeUnknown";
 }

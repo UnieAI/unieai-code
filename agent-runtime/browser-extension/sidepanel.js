@@ -45,7 +45,7 @@ import { createChannel } from "./sidepanel/channel.js";
 import { icon } from "./sidepanel/icons.js";
 import { parseMarkdown, renderMarkdown } from "./sidepanel/markdown.js";
 import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, splitPointed, turnFromHistory, turnRows, toMs } from "./sidepanel/transcript.js";
-import { activityStep, browserCallStep, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, threadName, tildePath } from "./sidepanel/words.js";
+import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, threadName, tildePath } from "./sidepanel/words.js";
 
 const ARM_DELAY_MS = 800;
 const HISTORY_PAGE = 10;
@@ -281,22 +281,31 @@ function pendingBlock(pending) {
 
 // --- setup (not connected) ----------------------------------------------------
 
-/** What a failure means and the one thing that helps: `{ title, body, command?, action, reason? }`. */
+/** What a failure means and the one thing that helps: `{ title, body, cause?, command?, action, reason? }`. */
 function failureFor(kind, code, message) {
+  const failure = baseFailure(kind, code, message);
+  if (failure.reason === undefined) return failure;
+  failure.cause = failure.cause === undefined ? causeKey(failure.reason) : failure.cause;
+  // An install with files missing: reinstalling is the one thing that helps.
+  if (failure.cause === "causeModule" && !failure.command) Object.assign(failure, { body: t("setupReinstallThenRetry"), command: UPDATE_COMMAND });
+  return failure;
+}
+
+function baseFailure(kind, code, message) {
   const retryHost = { label: t("setupRetry"), run: () => reconnectHost() };
   // A message that could not be sent is sent again; otherwise the connection is tried again.
   const retryServer = { label: t("setupRetry"), run: () => (state.pending ? sendPending() : connectServer()) };
-  const update = "npm install -g @unieai/code";
+  const update = UPDATE_COMMAND;
   const reload = { label: t("setupReload"), run: () => chrome.runtime.reload() };
   const install = "unieai browser install";
   if (kind === "host") {
     switch (code) {
       case "host_missing":
-        return { title: t("setupHostMissingTitle"), body: t("setupRunThenRetry"), command: install, action: retryHost, reason: message };
+        return { title: t("setupHostMissingTitle"), body: t("setupHostMissingBody"), command: install, action: retryHost, reason: message, cause: null };
       case "forbidden":
-        return { title: t("setupForbiddenTitle"), body: t("setupRunThenReload"), command: install, action: reload, reason: message };
+        return { title: t("setupForbiddenTitle"), body: t("setupRunThenReload"), command: install, action: reload, reason: message, cause: null };
       case "mismatch":
-        return { title: t("setupMismatchTitle"), body: t("setupRunThenReloadHere"), command: install, action: reload, reason: message };
+        return { title: t("setupMismatchTitle"), body: t("setupRunThenReloadHere"), command: install, action: reload, reason: message, cause: null };
       case "host_too_old":
         return { title: t("setupHostOldTitle"), body: t("setupRunThenRetry"), command: install, action: retryHost };
       default:
@@ -326,14 +335,14 @@ function failureFor(kind, code, message) {
     case "timeout":
       return { title: t("setupTimeoutTitle"), body: t("setupPressRetry"), action: retryServer };
     case "host_too_old":
-      return failureFor("host", "host_too_old", message);
+      return baseFailure("host", "host_too_old", message);
     default:
       return { title: t("setupDisconnectedTitle"), body: t("setupPressRetry"), action: retryServer, reason: message };
   }
 }
 
-/** A command to run, with a button that copies it. */
-function commandLine(command) {
+/** A command to run, with a button that copies it; `lead`: a quiet footnote line, the command after a few words. */
+function commandLine(command, { lead = null } = {}) {
   const copy = el("button", {
     type: "button",
     class: "icon",
@@ -354,7 +363,7 @@ function commandLine(command) {
       } catch {}
     },
   }, [icon("copy", 14)]);
-  return el("div", { class: "cmdline" }, [el("code", { text: command }), copy]);
+  return el("div", { class: `cmdline${lead ? " quiet" : ""}` }, [lead ? el("span", { class: "lead", text: lead }) : null, el("code", { text: command }), copy]);
 }
 
 function problemBlock(failure, { big = true } = {}) {
@@ -378,11 +387,19 @@ function problemBlock(failure, { big = true } = {}) {
   });
   return el("div", { class: "cardless", role: big ? "group" : "alert", "aria-labelledby": "setup-title" }, [
     el("h2", { id: "setup-title", text: failure.title }),
-    el("p", { class: "subtitle", text: failure.body }),
+    el("p", { class: "subtitle", text: failure.cause ? sentences(t(failure.cause), failure.body) : failure.body }),
     failure.command ? commandLine(failure.command) : null,
     action,
-    failure.reason ? el("p", { class: "why" }, [document.createTextNode(t("setupReason")), el("code", { text: failure.reason })]) : null,
+    failure.reason ? rawDetails(failure.reason) : null,
   ]);
+}
+
+/** Two sentences in the UI language: Chinese runs them together, others put a space between. */
+const sentences = (first, second) => (/^zh/i.test(chrome.i18n.getUILanguage()) ? `${first}${second}` : `${first} ${second}`);
+
+/** The raw message, collapsed: for someone who wants the exact words (selectable, wraps). */
+function rawDetails(text) {
+  return el("details", { class: "raw" }, [el("summary", {}, [el("span", { text: t("setupDetails") }), icon("down", 12, "chev")]), el("pre", { text })]);
 }
 
 function renderSetup() {
@@ -620,7 +637,8 @@ function renderThread() {
   }
   if (current.error?.code === "watch_unsupported") {
     // The server would let watching take the terminal's place as the session's driver, so the relay does not watch.
-    feed.replaceChildren(el("div", { class: "setup inline watch-notice" }, [el("div", { class: "cardless", role: "status" }, [el("p", { class: "subtitle", text: t("watchNeedsUpdate") }), commandLine(UPDATE_COMMAND)])]));
+    // The update that adds it may not be out yet, so the command is offered quietly, not as the fix.
+    feed.replaceChildren(el("div", { class: "setup inline watch-notice" }, [el("div", { class: "cardless", role: "status" }, [el("p", { class: "subtitle", text: t("watchNeedsUpdate") }), commandLine(UPDATE_COMMAND, { lead: t("watchUpdateLater") })])]));
     feed._turns = new Map();
     return;
   }
@@ -1347,7 +1365,16 @@ function showComposerError(error) {
 }
 
 function folderError(error) {
-  return { folder_not_found: t("folderNotFound"), not_a_folder: t("folderNotAFolder"), folder_refused: t("folderRefused") }[error?.code] ?? null;
+  return (
+    {
+      folder_not_found: t("folderNotFound"),
+      not_a_folder: t("folderNotAFolder"),
+      folder_refused: t("folderRefused"),
+      dialog_unavailable: t("folderDialogUnavailable"),
+      dialog_failed: t("folderDialogFailed"),
+      dialog_open: t("folderDialogOpen"),
+    }[error?.code] ?? null
+  );
 }
 
 /** Codes that mean the app server cannot be used at all (failureFor has their fix). */
@@ -1584,10 +1611,17 @@ let browsing = false;
 async function browseFolder(button) {
   if (browsing) return;
   browsing = true;
-  button.disabled = true;
+  // The dialog is another program and takes a moment to appear: the row says it is on its way.
+  const mark = button.firstElementChild;
+  const wait = spinner();
+  mark?.replaceWith(wait);
+  button.classList.add("waiting");
+  button.setAttribute("aria-busy", "true");
+  button.setAttribute("aria-disabled", "true");
   const error = $("#folder-error");
   error.classList.add("hidden");
   try {
+    // Only the last chosen folder; text typed in the field is not a choice until it is checked.
     const answer = await call("folder.browse", state.folder ? { start: state.folder } : {});
     if (answer?.path) chooseFolder(answer.path);
     else if (button.isConnected) button.focus();
@@ -1596,7 +1630,10 @@ async function browseFolder(button) {
     error.classList.remove("hidden");
   } finally {
     browsing = false;
-    if (button.isConnected) button.disabled = false;
+    if (mark && wait.isConnected) wait.replaceWith(mark);
+    button.classList.remove("waiting");
+    button.removeAttribute("aria-busy");
+    button.removeAttribute("aria-disabled");
   }
 }
 

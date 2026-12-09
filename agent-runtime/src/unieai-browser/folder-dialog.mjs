@@ -6,9 +6,12 @@
  * platform's dialog is started as a separate program that prints the chosen
  * path on stdout:
  *
- *   macOS    osascript: `activate` (the osascript process itself, which
- *            needs no permission to control another app) then `choose
- *            folder`; user cancel is error -128
+ *   macOS    osascript running JavaScript for Automation: an NSOpenPanel
+ *            for folders, after making the osascript process an accessory
+ *            app and activating it (in-process, no permission to control
+ *            another app). AppleScript's `activate` took about 2 s before
+ *            `choose folder` could appear; this shows the panel in about
+ *            0.5 s. Cancel prints nothing
  *   Windows  Windows PowerShell, hidden: the Vista folder picker
  *            (IFileOpenDialog with FOS_PICKFOLDERS) owned by a hidden
  *            topmost form so it is not lost behind the browser, falling back
@@ -19,13 +22,15 @@
  *            panel offers no Browse
  *
  * The dialog titles are the system's own (localised by the OS); the page
- * passes nothing but an optional starting folder, already checked.
+ * passes nothing but an optional starting folder, already checked, and never
+ * one on a network or automounted volume (`remoteFolder`): the dialog would
+ * list it at once, which on macOS asks for access to network volumes.
  * UNIEAI_BROWSER_FOLDER_DIALOG=none turns the dialog off; set to the path of
  * a program, that program is run instead (tests) and prints the folder. A
  * .js/.mjs/.cjs program runs with this node: Windows cannot start a script by
  * its `#!` line.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 
@@ -47,18 +52,62 @@ const onPath = (name, env, exists) => {
   return null;
 };
 
-const MAC_SCRIPT = [
-  "on run argv",
-  // Brings osascript's own dialog in front of the browser; telling another app to activate would need automation permission.
-  "activate",
-  "if (count of argv) > 0 then",
-  "set chosen to choose folder default location (POSIX file (item 1 of argv))",
-  "else",
-  "set chosen to choose folder",
-  "end if",
-  "return POSIX path of chosen",
-  "end run",
-];
+/** JXA, run with the starting folder as its only argument; prints the chosen folder, or an empty line on cancel. */
+export const MAC_SCRIPT = `ObjC.import("AppKit");
+function run(argv) {
+  $.NSApplication.sharedApplication;
+  // An accessory app has no Dock icon but can come to the front, over the browser.
+  $.NSApp.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  $.NSApp.activateIgnoringOtherApps(true);
+  var panel = $.NSOpenPanel.openPanel;
+  panel.canChooseFiles = false;
+  panel.canChooseDirectories = true;
+  panel.canCreateDirectories = true;
+  panel.allowsMultipleSelection = false;
+  if (argv.length > 0) panel.directoryURL = $.NSURL.fileURLWithPathIsDirectory(argv[0], true);
+  if (panel.runModal != $.NSModalResponseOK) return "";
+  return panel.URL.path.js;
+}`;
+
+/** Mount points not backed by a local disk (network shares, automounts), from `mount`; null when it cannot be read. */
+export function remoteMounts({ run = (done) => execFile("/sbin/mount", { timeout: 2000 }, done) } = {}) {
+  return new Promise((resolve) => {
+    run((error, stdout) => {
+      if (error) return resolve(null);
+      const remote = [];
+      for (const line of String(stdout).split("\n")) {
+        const match = /^(.*?) on (\/.*) \(([^()]*)\)$/.exec(line.trim());
+        if (!match) continue;
+        const flags = match[3].split(",").map((flag) => flag.trim());
+        if (flags[0] === "autofs" || !flags.includes("local")) remote.push(match[2]);
+      }
+      resolve(remote);
+    });
+  });
+}
+
+/** Lexically under `root` (POSIX). */
+const under = (target, root) => target === root || target.startsWith(root.endsWith("/") ? root : `${root}/`);
+
+/** macOS automount points, checked before anything touches the path: even a stat would mount them. */
+const MAC_AUTOMOUNTS = ["/home", "/net", "/Network", "/System/Volumes/Data/home", "/System/Volumes/Data/net", "/System/Volumes/Data/Network"];
+
+/**
+ * Whether `target` (absolute) is on a network or automounted volume, which
+ * the folder dialog should not open in. macOS: the automount points, then the
+ * mount table (`mounts`, from remoteMounts); without a table, anything under
+ * /Volumes counts as remote. Windows: UNC paths. Elsewhere: no.
+ */
+export function remoteFolder(target, { platform = process.platform, mounts = null } = {}) {
+  if (typeof target !== "string" || !target) return false;
+  if (platform === "win32") return /^[\\/]{2}/.test(target);
+  if (platform !== "darwin") return false;
+  // The startup volume compares case-insensitively.
+  const normal = path.posix.normalize(target).toLowerCase();
+  const inside = (root) => root !== "/" && under(normal, root.toLowerCase());
+  if (MAC_AUTOMOUNTS.some(inside)) return true;
+  return mounts ? mounts.some(inside) : inside("/Volumes");
+}
 
 /** The PowerShell program for Windows. The starting folder comes in UNIEAI_FOLDER_START, never on the command line. */
 export const WINDOWS_SCRIPT = String.raw`
@@ -182,7 +231,7 @@ export function dialogCommand({ platform = process.platform, env = process.env, 
     return /\.(c|m)?js$/i.test(override) ? { command: nodePath, args: [override, ...args], kind: "custom" } : { command: override, args, kind: "custom" };
   }
   if (platform === "darwin") {
-    return { command: "/usr/bin/osascript", args: [...MAC_SCRIPT.flatMap((line) => ["-e", line]), ...(start ? [start] : [])], kind: "osascript" };
+    return { command: "/usr/bin/osascript", args: ["-l", "JavaScript", "-e", MAC_SCRIPT, ...(start ? [start] : [])], kind: "osascript" };
   }
   if (platform === "win32") {
     const root = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
@@ -248,7 +297,7 @@ export function readDialogResult(kind, { code, stdout, stderr, timedOut, signal 
   if (code === 0 && chosen) return { path: chosen };
   if (code === 0) return { cancelled: true };
   if (kind === "powershell" && code === 2) return { unavailable: true };
-  // Cancel: osascript says error -128; zenity and kdialog exit 1 with nothing printed.
+  // Cancel: AppleScript's dialogs say error -128; zenity and kdialog exit 1 with nothing printed.
   if (kind === "osascript" && /\(-128\)/.test(stderr ?? "")) return { cancelled: true };
   if ((kind === "zenity" || kind === "kdialog" || kind === "custom") && code === 1 && !chosen) return { cancelled: true };
   if (signal) return { cancelled: true };
