@@ -24,7 +24,7 @@ async function setup(t, { hello = true, home = null, grace = 3000 } = {}) {
   });
   if (hello) {
     ext.send(EXT_HELLO);
-    assert.deepEqual(await ext.next((m) => m.type === "hello_ack"), { type: "hello_ack", protocol: PROTOCOL, host: { pid: nextPid - 1, version: BROWSER_VERSION } });
+    assert.deepEqual(await ext.next((m) => m.type === "hello_ack"), { type: "hello_ack", protocol: PROTOCOL, host: { pid: nextPid - 1, version: BROWSER_VERSION }, features: ["panel"] });
   }
   const connect = async (info = { name: "test", version: "1", pid: 1, label: "repo" }) => {
     const client = socketClient(host.endpoint);

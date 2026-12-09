@@ -16,7 +16,11 @@
  *   CODEX_HOME / UNIEAI_HOME         the UnieAI home (default ~/.unieai); --home overrides
  *   UNIEAI_BROWSER_EXTENSION_IDS     more extension ids the host accepts (comma separated)
  *   UNIEAI_BROWSER_ALLOW_ORIGINS     more --allow-origin patterns for mcp (comma separated)
- *   UNIEAI_BROWSER_HOST              pid of the host the MCP server uses (default: newest)
+ *   UNIEAI_BROWSER_HOST              pid of the host the MCP server uses (default: the one whose
+ *                                    side panel started UNIEAI_BROWSER_THREAD, else the newest)
+ *   UNIEAI_BROWSER_THREAD            the agent thread an MCP server serves (set by the uac server)
+ *   UNIEAI_BROWSER_CLI               the UnieAI Code CLI the native host runs to start the app
+ *                                    server for the side panel ("none": never start it)
  *   UNIEAI_BROWSER_DEBUG=1           log to <home>/browser/logs/ and stderr
  *   UNIEAI_BROWSER_VIA_CLI=1         install leaves out the config.toml hint
  */

@@ -94,12 +94,16 @@ export function onChange(listener) {
 // ---------------------------------------------------------------------------
 // Sessions
 
-/** The client as the host describes it; `allowOrigins` (from `--allow-origin`) is kept as given, not enforced here. */
+/**
+ * The client as the host describes it; `allowOrigins` (from `--allow-origin`) is kept as given, not enforced here.
+ * `thread` is the agent thread the session serves, when the engine says (the side panel groups activity by it).
+ */
 const sessionClient = (client) => ({
   name: client?.name ?? null,
   version: client?.version ?? null,
   label: client?.label ?? null,
   allowOrigins: Array.isArray(client?.allowOrigins) ? client.allowOrigins.filter((pattern) => typeof pattern === "string") : [],
+  thread: typeof client?.thread === "string" ? client.thread : null,
 });
 
 export function openSession(id, client = {}) {
@@ -153,6 +157,7 @@ export function listSessions() {
     label: session.client?.label ?? null,
     name: session.client?.name ?? null,
     allowOrigins: [...(session.client?.allowOrigins ?? [])],
+    thread: session.client?.thread ?? null,
     tabIds: [...session.tabIds],
     currentTabId: session.currentTabId,
     stopped: session.stopped,

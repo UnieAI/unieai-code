@@ -15,7 +15,10 @@ test("manifest.json: MV3 module worker, the development key, the version of this
   assert.equal(manifest.version, BROWSER_VERSION);
   assert.equal(manifest.key, EXTENSION_KEY);
   assert.deepEqual(manifest.background, { service_worker: "background.js", type: "module" });
-  assert.deepEqual([...manifest.permissions].sort(), ["alarms", "debugger", "nativeMessaging", "storage", "tabGroups", "tabs"]);
+  assert.deepEqual([...manifest.permissions].sort(), ["alarms", "debugger", "nativeMessaging", "sidePanel", "storage", "tabGroups", "tabs"]);
+  // The toolbar button opens the side panel (setPanelBehavior), so no popup is declared.
+  assert.equal(manifest.side_panel?.default_path, "sidepanel.html");
+  assert.equal(manifest.action?.default_popup, undefined);
   assert.equal(manifest.host_permissions, undefined, "page code runs through CDP, so no host permissions");
   assert.equal(manifest.content_scripts, undefined);
   assert.ok(manifest.action?.default_title);

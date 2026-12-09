@@ -1079,11 +1079,16 @@ export function createHandlers({
     // meaningless "unknown variant" error. Absorb it here.
     async initialized() { return null; },
 
-    async initialize(params) {
+    async initialize(params, ctx) {
       // What the client says it supports shapes what we may send it. Ignoring it
       // meant answering every client identically, including ones that had opted
       // OUT of notifications we then sent anyway.
       clientCapabilities = params?.capabilities ?? null;
+      // A client that only watches threads started elsewhere (the browser side
+      // panel) must never become their driver: resuming a thread to see it, or
+      // answering its approvals, would otherwise take the client tools away
+      // from the terminal that hosts them (unieai-thread-clients.mjs).
+      if (ctx && params?.capabilities?.unieaiWatchOnly === true) ctx.watchOnly = true;
       return {
         userAgent: userAgent(version),
         codexHome,

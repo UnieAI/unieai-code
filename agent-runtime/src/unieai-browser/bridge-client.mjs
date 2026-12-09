@@ -1,8 +1,10 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * bridge-client.mjs — how the MCP server reaches a native host: find the
- * live hosts in `<home>/browser/hosts/`, dial the newest (or the one
- * `UNIEAI_BROWSER_HOST` pins) on the first request, say hello, then send
+ * live hosts in `<home>/browser/hosts/`, dial the one `UNIEAI_BROWSER_HOST`
+ * pins, else the one whose side panel started this session's thread (the
+ * thread comes from `UNIEAI_BROWSER_THREAD`, which the uac server sets per
+ * thread), else the newest, on the first request, say hello, then send
  * requests and match responses by id. A dropped connection fails what was in
  * flight and is dialled again on the next request, so a browser restarted
  * between tool calls is picked up without restarting the MCP server.
@@ -79,14 +81,25 @@ export function listHosts({ home, platform = process.platform, isAlive = pidAliv
   return hosts.sort((a, b) => (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0) || b.pid - a.pid);
 }
 
+/**
+ * `hosts` with those whose side panel started `thread` first (the browser
+ * the user started it from), the rest in their order.
+ */
+export function preferThreadHost(hosts, thread) {
+  if (!thread) return hosts;
+  const own = hosts.filter((entry) => Array.isArray(entry.threads) && entry.threads.includes(thread));
+  return own.length ? [...own, ...hosts.filter((entry) => !own.includes(entry))] : hosts;
+}
+
 const DROPPED_MESSAGE = "The connection to the browser closed before it answered. Try again; if it keeps failing, ask the user to check that Chrome is still running.";
 
 /**
  * A lazily connected client of one host.
  * @param {object} options
  * @param {string} options.home
- * @param {{ name?: string, version?: string, label?: string, pid?: number, allowOrigins?: string[] }} [options.client]
- *   what the host and the extension's popup show for this session; `allowOrigins` travels to the extension's session as is
+ * @param {{ name?: string, version?: string, label?: string, pid?: number, allowOrigins?: string[], thread?: string|null }} [options.client]
+ *   what the host and the extension's popup show for this session; `allowOrigins` travels to the extension's session as is;
+ *   `thread` names the agent thread this session serves
  * @param {(event: string, data: object) => void} [options.onEvent]
  */
 export function createBridge({
@@ -110,6 +123,7 @@ export function createBridge({
     pid: client.pid ?? process.pid,
     label: client.label ?? null,
     allowOrigins: [...(client.allowOrigins ?? [])],
+    ...(client.thread ? { thread: client.thread } : {}),
   });
 
   const dial = (entry) =>
@@ -187,6 +201,7 @@ export function createBridge({
     const pinned = env.UNIEAI_BROWSER_HOST ? Number(env.UNIEAI_BROWSER_HOST) : null;
     let hosts = listHosts({ home, platform });
     if (pinned) hosts = hosts.filter((entry) => entry.pid === pinned);
+    else hosts = preferThreadHost(hosts, client.thread);
     if (!hosts.length) {
       throw new BridgeError(ERROR_CODES.extensionUnavailable, pinned ? `The browser host pinned by UNIEAI_BROWSER_HOST (pid ${pinned}) is not running. ${NO_HOST_MESSAGE}` : NO_HOST_MESSAGE);
     }

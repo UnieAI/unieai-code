@@ -139,7 +139,10 @@ export async function runMcpServer({
   tools = TOOLS,
   allowOrigins = [],
 } = {}) {
-  const client = { name: "unieai-browser", version: BROWSER_VERSION, pid: process.pid, label: path.basename(cwd) || cwd, allowOrigins };
+  // The uac server names the thread this MCP server was started for, so the
+  // browser can tell which session acts (and the side panel show it).
+  const thread = typeof env.UNIEAI_BROWSER_THREAD === "string" && /^[\w.:-]{1,200}$/.test(env.UNIEAI_BROWSER_THREAD) ? env.UNIEAI_BROWSER_THREAD : null;
+  const client = { name: "unieai-browser", version: BROWSER_VERSION, pid: process.pid, label: path.basename(cwd) || cwd, allowOrigins, thread };
   const ownBridge = !bridge;
   bridge ??= createBridge({ home, client, env, log });
   const server = createMcpServer({

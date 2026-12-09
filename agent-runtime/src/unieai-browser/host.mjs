@@ -8,7 +8,9 @@
  *
  * Browser state lives in the extension; this process only assigns session
  * ids, routes requests and responses by session and id, and keeps the
- * registry file MCP servers find it by. It exits when stdin ends (the
+ * registry file MCP servers find it by. It also carries the extension's side
+ * panel to the uac app server (panel-relay.mjs): those frames come only from
+ * stdin, never from the socket. It exits when stdin ends (the
  * extension or the browser went away) or on SIGTERM/SIGINT, and removes its
  * socket and registry file on the way out.
  *
@@ -19,6 +21,7 @@ import net from "node:net";
 import path from "node:path";
 import { isPipeName } from "../app-server/unieai-local-endpoint.mjs";
 import { FrameDecoder, LineDecoder, encodeFrame, encodeLine } from "./native-messaging.mjs";
+import { createPanelRelay } from "./panel-relay.mjs";
 import { hostsDir, registryFile, socketEndpoint } from "./paths.mjs";
 import {
   BROWSER_VERSION,
@@ -34,6 +37,9 @@ import {
  * A directory only the user can enter. On a shared temp dir another user
  * could have created it first, so ownership and mode are checked, not assumed.
  */
+/** What this host offers the extension beyond protocol 1's relay. */
+export const HOST_FEATURES = Object.freeze(["panel"]);
+
 export function ensurePrivateDir(dir, { platform = process.platform } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (platform === "win32") return;
@@ -84,6 +90,8 @@ export async function startHost({
   platform = process.platform,
   log = () => {},
   extensionGraceMs = 3000,
+  env = process.env,
+  panel = {},
 }) {
   const startedAt = Date.now();
   const dir = hostsDir(home, { platform });
@@ -94,13 +102,15 @@ export async function startHost({
   if (socket.path) rmSync(socket.path, { force: true });
   const registryPath = registryFile(home, pid, { platform });
 
-  /** @type {null | { id: string|null, version: string|null, browser: any, protocol: number|null }} */
+  /** @type {null | { id: string|null, version: string|null, browser: any, protocol: number|null, instance: string|null }} */
   let extension = null;
   const extensionWaiters = new Set();
   const clients = new Set();
   /** sessionId -> client */
   const sessions = new Map();
   let sessionSeq = 0;
+  /** The side panel's relay (created below, once the frame writers exist). */
+  let relay = null;
   let closing = null;
   let resolveClosed;
   const closed = new Promise((resolve) => (resolveClosed = resolve));
@@ -113,7 +123,10 @@ export async function startHost({
     origin,
     startedAt: new Date(startedAt).toISOString(),
     ...(extension ? { extension: { id: extension.id, version: extension.version, browser: extension.browser, protocol: extension.protocol } } : {}),
-    sessions: [...sessions.entries()].map(([id, client]) => ({ id, label: client.info?.label ?? null, name: client.info?.name ?? null, pid: client.info?.pid ?? null })),
+    sessions: [...sessions.entries()].map(([id, client]) => ({ id, label: client.info?.label ?? null, name: client.info?.name ?? null, pid: client.info?.pid ?? null, ...(typeof client.info?.thread === "string" ? { thread: client.info.thread } : {}) })),
+    // Threads this browser's side panel started: an MCP server serving one of
+    // them picks this host (bridge-client.mjs).
+    threads: relay ? relay.ownedThreads() : [],
   });
   const writeRegistry = () => {
     if (closing) return;
@@ -162,7 +175,8 @@ export async function startHost({
   const openSession = (client) => {
     const info = client.info ?? {};
     const allowOrigins = Array.isArray(info.allowOrigins) ? info.allowOrigins.filter((pattern) => typeof pattern === "string") : [];
-    toExtension({ type: "session_open", session: client.sessionId, client: { name: info.name ?? null, version: info.version ?? null, label: info.label ?? null, allowOrigins } });
+    const thread = typeof info.thread === "string" && info.thread ? info.thread : null;
+    toExtension({ type: "session_open", session: client.sessionId, client: { name: info.name ?? null, version: info.version ?? null, label: info.label ?? null, allowOrigins, ...(thread ? { thread } : {}) } });
   };
 
   const handleRequest = async (client, message) => {
@@ -274,15 +288,21 @@ export async function startHost({
     switch (message.type) {
       case "hello": {
         const info = message.extension ?? {};
-        extension = { id: info.id ?? null, version: info.version ?? null, browser: info.browser ?? null, protocol: message.protocol ?? null };
-        toExtension({ type: "hello_ack", protocol: PROTOCOL, host: { pid, version: BROWSER_VERSION } });
+        const instance = typeof info.instance === "string" && /^[\w-]{8,64}$/.test(info.instance) ? info.instance : null;
+        extension = { id: info.id ?? null, version: info.version ?? null, browser: info.browser ?? null, protocol: message.protocol ?? null, instance };
+        toExtension({ type: "hello_ack", protocol: PROTOCOL, host: { pid, version: BROWSER_VERSION }, features: HOST_FEATURES });
         if (extensionReady()) for (const client of sessions.values()) openSession(client);
         else log(`extension speaks protocol ${extension.protocol}, host ${PROTOCOL}`);
         for (const waiter of [...extensionWaiters]) waiter(true);
         writeRegistry();
         log(`extension ${extension.id} ${extension.version} said hello`);
+        if (extensionReady()) relay.start();
         return;
       }
+      case "panel_request":
+        // The side panel's calls: only ever from stdin, the extension's port.
+        if (extensionReady()) relay.handle(message);
+        return;
       case "response": {
         const client = sessions.get(message.session);
         if (!client?.pending.get(message.id)?.forwarded) return;
@@ -307,6 +327,7 @@ export async function startHost({
 
   const close = (reason = "closed") => {
     if (closing) return closing;
+    relay.close();
     closing = new Promise((resolve) => {
       log(`host closing: ${reason}`);
       for (const waiter of [...extensionWaiters]) waiter(false);
@@ -320,6 +341,26 @@ export async function startHost({
     });
     return closing;
   };
+
+  relay = createPanelRelay({
+    home,
+    env,
+    platform,
+    log: (line) => log(`panel: ${line}`),
+    instance: () => extension?.instance ?? null,
+    onOwnedChange: writeRegistry,
+    send: (message) => {
+      if (closing) return false;
+      try {
+        output.write(encodeFrame(message, { maxBytes: MAX_HOST_TO_EXTENSION_BYTES }));
+        return true;
+      } catch (error) {
+        log(`panel frame not sent: ${error.message}`);
+        return false;
+      }
+    },
+    ...panel,
+  });
 
   const frames = new FrameDecoder({ maxBytes: MAX_EXTENSION_TO_HOST_BYTES, onInvalid: (error) => log(`unreadable frame from the extension: ${error.message}`) });
   input.on("data", (chunk) => {

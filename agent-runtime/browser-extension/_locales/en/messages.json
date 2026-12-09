@@ -492,5 +492,43 @@
   "popupIdleBody": {
     "message": "Ask UnieAI Code in your terminal to use the browser. Its session shows up here.",
     "description": "Popup, connected with no session: what to do."
+  },
+  "approvalTitle": {
+    "message": "UnieAI Code needs your OK",
+    "description": "Window title: approval of a side panel session's command or file change."
+  },
+  "approvalHeading": {
+    "message": "Approve this in $folder$?",
+    "description": "Heading of the approval window.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "~/projects/shop"
+      }
+    }
+  },
+  "approvalCommandBody": {
+    "message": "UnieAI Code wants to run this command:",
+    "description": "Approval window: a command waits."
+  },
+  "approvalFileBody": {
+    "message": "UnieAI Code wants to change files outside the folder it may write to.",
+    "description": "Approval window: a file change waits."
+  },
+  "approvalAccept": {
+    "message": "Allow",
+    "description": "Button: approve the command or change."
+  },
+  "approvalDecline": {
+    "message": "Don't allow",
+    "description": "Button: refuse the command or change."
+  },
+  "approvalQuestionBody": {
+    "message": "UnieAI Code has a question for you. Answer it in the side panel.",
+    "description": "Approval window: a question waits; questions are answered in the side panel."
+  },
+  "approvalOpenPanel": {
+    "message": "Open the side panel",
+    "description": "Button: open the side panel."
   }
 }

@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Copyright (c) 2026 UnieAI. All rights reserved. -->
+<!-- Development scaffold for the side panel's data API (src/panel.js); the real panel UI replaces it. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>UnieAI Code</title>
+  </head>
+  <body>
+    <p><b>Side panel scaffold</b> (development only)</p>
+    <p>
+      Folder: <input id="cwd" size="40" list="recent" /> <datalist id="recent"></datalist>
+      <button id="start">Start session</button>
+    </p>
+    <p>Session: <select id="thread"></select> <button id="watch">Watch</button> <button id="history">History</button> <button id="stop">Stop</button></p>
+    <textarea id="text" rows="4" cols="60"></textarea>
+    <p><button id="send">Send</button></p>
+    <div id="approvals"></div>
+    <pre id="log"></pre>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

@@ -1,0 +1,352 @@
+# UnieAI Code in the browser — the side panel
+
+The extension's side panel lets the user start and steer a UnieAI Code
+session from Chrome, and watch the ones they started in a terminal. This
+note covers the channel under the panel: the messages, who starts what,
+how a session is tied to this browser, approvals, security, and failures.
+The panel's look is designed separately; `sidepanel.html` in the extension
+is a bare development scaffold that drives the same API.
+
+Only the uac engine is supported. A session the panel starts belongs to the
+panel: it may send turns to it, steer it and stop it. A session started in a
+terminal is view-only: the panel may watch it and answer its approvals, and
+never sends it a turn or becomes its driver.
+
+```
+ side panel page          sidepanel.html            chrome.runtime.connect({ name: "unieai-panel" })
+        │  port messages  { id, op, params } / { event, data }
+        ▼
+ service worker           src/panel.js              approval queue, badge, prompt-window fallback
+        │  native messaging  panel_request / panel_response / panel_event
+        ▼
+ native host              host.mjs → panel-relay.mjs   allow-list, parameters rebuilt, frames fitted
+        │  JSON-RPC over WebSocket on the uac socket
+        ▼
+ uac app server           bin/unieai-uac-server.mjs (one per home)
+        │  starts the browser MCP server for each thread with UNIEAI_BROWSER_THREAD=<thread>
+        ▼
+ MCP server → host socket → extension        (the existing browser bridge, browser-protocol.md)
+```
+
+Plain Node built-ins and plain extension JavaScript, as for the rest of the
+bridge.
+
+## 1. Files
+
+| Part | File |
+|---|---|
+| App-server client (WebSocket over a unix socket or loopback, JSON-RPC) | `agent-runtime/src/unieai-browser/app-server-client.mjs` |
+| Finding and starting the app server | `agent-runtime/src/unieai-browser/app-server-start.mjs` |
+| The relay (allow-list, threads, approvals, frame fitting) | `agent-runtime/src/unieai-browser/panel-relay.mjs` |
+| Host routing (`panel_request` from stdin only) | `agent-runtime/src/unieai-browser/host.mjs` |
+| Worker side: port, calls, approvals, badge | `agent-runtime/browser-extension/src/panel.js` |
+| Activity record | `agent-runtime/browser-extension/src/activity.js` |
+| Approval fallback window | `permit.html` / `permit.js` with `?approval=<id>` |
+| Scaffold page | `agent-runtime/browser-extension/sidepanel.html`, `sidepanel.js` |
+| Owned threads | `<home>/browser/panel-threads.json` (0600) |
+| Fake app server for tests (real wire, real thread-client rules) | `agent-runtime/src/unieai-browser/fake-app-server.mjs` |
+
+## 2. Messages
+
+### Page ⇄ service worker
+
+The page opens one long-lived port named `unieai-panel`. The worker
+accepts it only when `sender.id` is this extension, `sender.url` is
+`chrome-extension://<id>/sidepanel.html` and `sender.tab` is absent (a side
+panel is not a tab; the same page opened in a tab is refused). Any other
+port with that name is disconnected.
+
+```
+page → worker   { id, op, params }
+worker → page   { id, ok: true, value }  |  { id, ok: false, code, message }
+worker → page   { event, data }
+```
+
+| op | params | value |
+|---|---|---|
+| `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions }` |
+| `connect` | — | the relay's server state; starts the app server if needed (§3) |
+| `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
+| `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
+| `folder.check` | `path` | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
+| `thread.start` | `cwd, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }` |
+| `turn.send` | `threadId, text` | `{ turnId }` |
+| `turn.steer` | `threadId, text, expectedTurnId?` | `{ turnId }` |
+| `turn.stop` | `threadId, turnId?` | `{ interrupted, turnId }` |
+| `thread.watch` | `threadId` | `{ thread, owned, activeTurnId, model, reasoningEffort, sandbox, approvalPolicy }` |
+| `thread.unwatch` | `threadId` | `{ unsubscribed }` |
+| `history.page` | `threadId, cursor?, limit? (≤ 20)` | `{ data: [turn with items], nextCursor }`, newest first |
+| `approval.answer` | `requestId, decision? \| answers?` | `true` when the answer reached the server |
+| `activity` | `threadId? \| sessionId?, sinceSeq?, limit?` | activity entries (§6) |
+
+Events: `host` (native host connected or gone), `server` (app server
+`connecting`/`connected`/`disconnected`/`error`, with `signedIn` and the
+server's `userAgent`), `notification` (an app-server notification:
+`{ method, params }`; `turn/completed` also carries `stoppedByUser`),
+`approval` (`{ action: "added", approval }` or `{ action: "resolved",
+requestId, reason }`), `activity` (an entry added or finished), `sessions`
+(the browser sessions changed).
+
+### Service worker ⇄ native host
+
+Three new frame types on the existing native-messaging channel:
+
+```
+extension → host   { type: "panel_request", id, method, params }
+host → extension   { type: "panel_response", id, result } | { type: "panel_response", id, error: { code, message } }
+host → extension   { type: "panel_event", event, data, truncated? }
+```
+
+The extension's `hello` gains `extension.instance` (§5) and the host's
+`hello_ack` gains `features: ["panel"]`. A host without the feature is
+reported to the panel as `host_too_old`.
+
+### The relay's allow-list
+
+The relay accepts exactly these methods; anything else, including every raw
+app-server method (`config/*`, `fs/*`, `command/exec`,
+`thread/shellCommand`, `account/*`, `thread/start` …), is answered with
+`method_not_allowed` and never reaches the server.
+
+| Relay method | App-server call it builds |
+|---|---|
+| `state` | none |
+| `connect` | `initialize` |
+| `presence { open }` | none (keeps the driver connection; closes the watch connection when false) |
+| `threads.list` | `thread/list { limit ≤ 50, sortKey: "updated_at", cursor?, searchTerm? }` |
+| `models.list` | `model/list {}` |
+| `folder.check` | none |
+| `thread.start` | `thread/start { cwd, sandbox: "workspace-write", approvalPolicy: "on-request", model?, effort? }` |
+| `turn.start` | `turn/start { threadId, input: [text] }` (panel threads only) |
+| `turn.steer` | `turn/steer { threadId, input, expectedTurnId }` (panel threads only) |
+| `turn.interrupt` | `turn/interrupt { threadId, turnId }` (panel threads only) |
+| `thread.watch` | `thread/resume { threadId, excludeTurns: true }` on the driver (panel threads) or watch connection (others) |
+| `thread.unwatch` | `thread/unsubscribe { threadId }` |
+| `turns.list` | `thread/turns/list { threadId, limit ≤ 20, sortDirection: "desc", itemsView: "full", cursor? }` |
+| `answer` | the response to a waiting server request, reduced to `{ decision }` (one of accept, acceptForSession, decline, cancel; anything else becomes decline) or `{ answers }` (strings only) |
+
+Every field is read by name, type-checked and bounded (text ≤ 200 000
+characters, model id `[\w.:/-]{1,120}` and, once `model/list` has
+answered, one of its non-hidden ids; effort one of none, minimal, low,
+medium, high, xhigh). The server's notifications are forwarded only from
+a fixed list (turn, item, plan, token usage, thread status and name,
+`error`); account, MCP and config notifications stay in the host. Of the
+server's requests only command approvals, file-change approvals and
+`item/tool/requestUserInput` are forwarded; others are answered with an
+error, which the server treats as a refusal.
+
+## 3. Lifecycle and starting the server
+
+**Host.** Chrome starts the native host when the extension connects, as
+before. The relay lives inside it and connects to the app server only when
+the panel first needs it. The driver connection stays open while a panel
+is open, a panel-started turn is running, an approval waits, or a call is in
+flight; 30 s after none holds, it closes (the uac server then exits on its
+own once it has no clients). The native port itself is held open by the
+worker for as long as the extension runs, so a panel turn keeps running when
+the panel closes.
+
+**Finding the server.** The socket is the one the TUI uses:
+`<home>/uac/app-server.sock`, or `<tmpdir>/unieai-uac-<user>/<fnv1a64(home)>.sock`
+when that path is longer than 100 bytes. On Windows the server listens on
+127.0.0.1 and `<socket>.json` holds its port and a bearer token, sent in
+the upgrade's `Authorization` header.
+
+**Starting it.** The relay does not start the server itself. It runs the
+installed CLI:
+
+```
+<cli> remote-control devices         with UNIEAI_HOME=CODEX_HOME=<home>, UNIEAI_NODE=<node>
+```
+
+which is read-only and goes through the CLI's `ensure_uac_server`: the
+version and account stamp check, replacing a server from an older release,
+and starting one detached. The relay then dials the socket. When the CLI
+fails but a server answers, that server is used; when the CLI says the
+engine is not uac, the panel gets `engine_not_uac`.
+
+The CLI path is recorded at install time, because Chrome starts the host
+with a bare environment: `install.json` gains `cliLauncher` (the npm
+package's `bin/codex.js`, run with the recorded node, or
+`UNIEAI_BROWSER_CLI` when the Rust CLI installs the bridge).
+`UNIEAI_BROWSER_CLI=none` turns starting off (tests).
+
+A dedicated subcommand would be better than borrowing `remote-control
+devices`; proposed for the Rust CLI:
+
+```
+unieai app-server ensure --json
+  → { "socket": "...", "pid": 123, "version": "...", "started": true|false }
+  exit 3 with { "error": "engine_not_uac" } when the configured engine is codex
+```
+
+## 4. Driving and watching
+
+The uac server's thread clients (`src/app-server/unieai-thread-clients.mjs`)
+have one driver and any number of subscribers. `thread/start`, `turn/start`
+and `turn/steer` claim the driver role; `thread/resume` takes it only when
+nobody drives. That would let a panel that resumes a terminal's idle thread
+become its driver.
+
+So the relay uses two connections. Panel threads live on the driver
+connection, which is free to claim them. Other threads are resumed on a
+watch connection whose `initialize` carries
+`capabilities.unieaiWatchOnly: true`; the server marks that connection and
+`attach` never makes it a driver (the same rule that already applies to
+remote clients). Approvals fan out to every subscriber, so the panel can
+answer a terminal's approval; the first answer wins. The relay also refuses
+`turn.*` on any thread it did not start (`not_panel_thread`), so the watch
+connection only ever sends `thread/resume`, `thread/unsubscribe` and
+answers.
+
+Changes in the app server for this (outside `src/unieai-browser/`):
+
+- `src/app-server/server.mjs`: `initialize` sets `ctx.watchOnly` from
+  `capabilities.unieaiWatchOnly === true`.
+- `src/app-server/unieai-thread-clients.mjs`: `attach` drives only when
+  `!ctx.remote && !ctx.watchOnly`.
+
+## 5. Binding a session to this browser
+
+Two things need to line up: the browser MCP server a panel thread starts
+should reach this browser's host, and the extension should know which
+thread a browser session serves.
+
+- The uac server passes the thread id to the browser MCP server it starts
+  for a thread: `UNIEAI_BROWSER_THREAD=<threadId>` in that server's env
+  (`withBrowserThread` in `src/unieai-rabi/unieai-mcp-servers.mjs`, called
+  from `bin/unieai-uac-server.mjs`; `unieai-launch.mjs` now passes the
+  thread id to `buildEngine`). The browser server is recognised by its
+  config name `unieai_browser` or by `browser mcp` / `unieai-browser.mjs
+  mcp` in its arguments. Rabi already takes per-server env, so nothing
+  changes in the rabi package.
+- The MCP server sends `thread` in its socket `hello`; the host passes it on
+  in `session_open.client.thread`, and the extension's session keeps it.
+- The extension sends a random `instance` id in its `hello` (made once,
+  kept in `chrome.storage.local`). The host files the threads the panel
+  starts under it in `panel-threads.json` and lists them in its registry
+  entry (`threads`). When several hosts run (several browser profiles), the
+  MCP server prefers the host that lists its thread, unless
+  `UNIEAI_BROWSER_HOST` pins one. Another profile's panel cannot send turns
+  to these threads.
+
+## 6. Activity record
+
+On uac a browser tool call shows up in the thread only as a command item
+named after the tool, so the extension records what it did. `dispatch` is
+wrapped (`activity.observe`): the wrapper records method, a short line, the
+final status and timing, and returns the same result or throws the same
+error. An action hook (`registerActionHook`) adds where the action ended
+(tab, URL, title, navigated). Tool behaviour does not change.
+
+```
+{ seq, at, sessionId, threadId, method, kind, text, target?,
+  url?, title?, tabId?, navigated?, durationMs?,
+  status: "running" | "ok" | "error", error?: { code, message },
+  issues: { console, exceptions, requests, other, lines: [≤ 5] } }
+```
+
+`text` is a short line ("opened localhost:3000/login", `clicked button
+"Sign in"`, "filled 2 fields and submitted", "pressed Enter"). What was
+typed is never recorded. The newest 200 entries per session are kept, plus
+the records of the last 20 closed sessions; the record is mirrored to
+`chrome.storage.session`, so it survives a worker restart (entries that were
+running are then marked `interrupted`). The panel groups entries by
+`threadId`.
+
+## 7. Approvals
+
+Every approval or question the relay forwards is queued in the worker
+(`requestId`, method, thread, `owned`, and what to show: command and cwd,
+the file-change root, or the questions) and counted on the toolbar badge.
+
+- A panel is open: it shows them; the answer goes `approval.answer` →
+  `answer` → the server.
+- No panel is open and the approval is for a panel thread: the worker opens
+  the extension's small prompt window (`permit.html?approval=<id>`, the
+  same window and pointer-only rules as site permission requests). A
+  question opens the window with a button that opens the side panel, where
+  it is answered.
+- The last panel closes while approvals wait: the same fallback, for panel
+  threads.
+- A terminal thread's approval is answered in the terminal or in an open
+  panel; it never opens a window (the panel is not watching once closed).
+- Answered anywhere (panel, window, terminal), the server's
+  `serverRequest/resolved` removes it, its window closes and the badge
+  drops.
+
+The uac server waits for an answer without a time limit by default
+(`UNIEAI_APPROVAL_TIMEOUT_MS`). If the connection that received a request
+goes away, the server declines it once no subscriber is left (fail closed).
+
+## 8. Security
+
+- The relay is reachable only from the extension's stdio. The host socket
+  (where MCP servers, and so a model that read a hostile page, connect) has
+  no route to it; a `panel_request` there is ignored.
+- Native messaging already limits the host to this extension
+  (`allowed_origins`); within the extension, only the side panel document
+  gets a port, and the prompt window's answers go through the worker's
+  existing page-message check.
+- The relay never forwards raw methods. Sandbox and approval policy are
+  fixed by the host (`workspace-write`, `on-request`), and the folder is
+  checked: it exists, is a directory, is absolute, and is neither the
+  filesystem root nor the user's home. Symlinks are resolved before the
+  check.
+- Terminal threads cannot be typed into from the browser: refused in the
+  relay, and the watch connection cannot become a driver in the server.
+- `panel-threads.json` and the registry are 0600 under the 0700 browser
+  home. The panel never sees credentials; `signedIn` is a yes/no.
+- What the user types into a page through the agent is not recorded in the
+  activity log.
+
+## 9. Failure modes
+
+| Situation | What the panel gets |
+|---|---|
+| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect) |
+| Host older than the extension (no `panel` feature) | `host_too_old`: run `unieai browser install` again |
+| Extension older than the host (no `instance`) | `extension_too_old` on `thread.start` |
+| No CLI recorded and no server running | `server_not_running` |
+| Engine is codex | `engine_not_uac` |
+| CLI ran but the server did not come up | `server_start_failed`, with the CLI's last error line |
+| Not signed in | `server` event `signedIn: false`; the server's own error on `thread.start` / `model/list` |
+| Socket refused / file missing | `server_not_running`; the relay retries after 1, 2, 5, 10, 30 s while it needs the server |
+| Upgrade refused (Windows token) | `server_unauthorized` |
+| Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server older than the watch-only change ignores `unieaiWatchOnly`, so on it `thread.watch` of an idle terminal thread could take its driver; no minimum version is enforced yet (§12) |
+| A frame over 1 MB | the relay cuts long strings (keeping their start, with "… [n more characters]") and drops the oldest list entries until the frame is under 900 000 bytes, with `truncated: true`; `history.page` is paged (≤ 20 turns). An event that still does not fit is replaced by `{ dropped: true, threadId }`; an answer that does not fit becomes `too_large` |
+| Host restarts mid-turn | the turn goes on in the server. The new host reads `panel-threads.json`, reconnects and resumes running panel threads, so later approvals arrive. An approval sent while no host was connected is declined by the server |
+| Service worker restarts mid-turn | the native port closes, so the host exits and Chrome starts a new one when the worker reconnects: same as a host restart. Queued approvals are dropped and arrive again only if the server re-sends them; activity survives in `chrome.storage.session` |
+| App server restarts mid-turn | the turn is lost with it; the relay reconnects and reports the thread idle |
+
+## 10. Windows
+
+- The app server listens on 127.0.0.1; `<socket>.json` gives the port and
+  a bearer token. The relay reads it and sends `Authorization: Bearer`.
+- The host's own socket is a named pipe, as before; the relay is not on it.
+- The CLI is `codex.js` run with the recorded `node.exe`, or the Rust
+  `unieai.exe` once it records itself.
+- `checkFolder` refuses drive roots (`C:\`) and the user's profile folder,
+  and compares case-insensitively (as on macOS).
+- The tests' fake app server listens on a unix socket on macOS and Linux and
+  on loopback with a token on Windows; the side panel e2e is skipped on
+  Windows for now.
+
+## 11. Data API in the scaffold
+
+`sidepanel.js` exposes `globalThis.panelApi.call(op, params)` and
+`panelApi.events`; the e2e test drives the panel through it, and the
+designed panel can keep the same calls. The scaffold has a folder field
+with recent folders, a session list (panel and terminal), a textarea and
+Send (steers when a turn runs), Stop, Watch, History, approval buttons and
+a log.
+
+## 12. Open questions
+
+- A Rust `unieai app-server ensure --json` (§3) instead of borrowing
+  `remote-control devices`.
+- A minimum server version for watching terminal threads, so an old server
+  that ignores `unieaiWatchOnly` is never watched.
+- Whether `acceptForSession` should be offered from the browser at all.
+- Whether questions (`requestUserInput`) should be answerable in the
+  fallback window rather than only in the panel.

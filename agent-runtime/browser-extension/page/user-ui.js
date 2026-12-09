@@ -28,7 +28,6 @@
  */
 const api = globalThis.__unieai;
 const BINDING = "__unieaiUserAnswer";
-const ACCENT = "#2c55ee";
 /**
  * The extension calls userUi.show every 500 ms while it waits. When the calls
  * stop (the session closed, the debugger was detached, the worker went away)
@@ -62,69 +61,124 @@ function describeElement(element) {
   return name ? `${tag} "${name.replace(/"/g, "'")}"` : tag;
 }
 
+/*
+ * Token values: the same as the token block of ui.css (the extension pages'
+ * stylesheet), which a page's CSP and the shadow root keep this banner from
+ * loading. A change to one goes to the other.
+ */
+const TOKENS = {
+  light: {
+    bg: "#ffffff",
+    fg: "#171717",
+    "fg-secondary": "#595959",
+    hover: "#f2f2f2",
+    border: "#e0e0e0",
+    "border-strong": "#b8b8b8",
+    "control-border": "#8c8c8c",
+    "primary-bg": "#171717",
+    "primary-fg": "#ffffff",
+    "primary-hover": "#000000",
+    shadow: "rgba(0, 0, 0, 0.14)",
+  },
+  dark: {
+    bg: "#0a0a0a",
+    fg: "#ededed",
+    "fg-secondary": "#a1a1a1",
+    hover: "#1a1a1a",
+    border: "#2e2e2e",
+    "border-strong": "#444444",
+    "control-border": "#636363",
+    "primary-bg": "#ededed",
+    "primary-fg": "#0a0a0a",
+    "primary-hover": "#ffffff",
+    shadow: "rgba(0, 0, 0, 0.6)",
+  },
+  font: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif',
+  fs: "14px",
+  "fs-1": "13px",
+  radius: "6px",
+};
+const vars = (set) =>
+  Object.entries(set)
+    .map(([name, value]) => `--u-${name}: ${value};`)
+    .join(" ");
+
+/*
+ * The variables are set on the banner's own elements, not on :host: the page
+ * can style the host element (and custom properties inherit through it), but
+ * not what is inside the closed shadow root.
+ */
 const STYLE = `
 :host { all: initial; }
+.bar, .outline { ${vars(TOKENS.light)} --u-font: ${TOKENS.font}; --u-fs: ${TOKENS.fs}; --u-fs-1: ${TOKENS["fs-1"]}; --u-radius: ${TOKENS.radius}; }
+@media (prefers-color-scheme: dark) {
+  .bar, .outline { ${vars(TOKENS.dark)} }
+}
 .bar {
   box-sizing: border-box; width: 100%;
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
-  color: #1b1f29; background: #ffffff; border-bottom: 1px solid #d5dae6;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+  font: var(--u-fs)/1.45 var(--u-font); -webkit-font-smoothing: antialiased;
+  color: var(--u-fg); background: var(--u-bg); caret-color: var(--u-fg);
+  /* Browser-level UI on any page, light or dark: a firm edge and a shadow towards the page. */
+  border-bottom: 1px solid var(--u-border-strong);
+  box-shadow: 0 2px 12px var(--u-shadow);
 }
-.bar.bottom { border-bottom: 0; border-top: 1px solid #d5dae6; box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.18); }
-.inner { box-sizing: border-box; max-width: 1120px; margin: 0 auto; padding: 8px 12px 8px 16px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; }
-.who { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; flex: none; min-height: 32px; }
+.bar.bottom { border-bottom: 0; border-top: 1px solid var(--u-border-strong); box-shadow: 0 -2px 12px var(--u-shadow); }
+.inner { box-sizing: border-box; padding: 8px 12px 8px 16px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; }
+.who { display: inline-flex; align-items: center; gap: 6px; font-size: var(--u-fs-1); font-weight: 600; white-space: nowrap; flex: none; min-height: 30px; }
 .who svg { width: 18px; height: 18px; flex: none; }
-.who .label { font-weight: 500; color: #5b6275; }
-/* Rows line up with the 32px controls; a long message grows downwards from the first line. */
-.text { flex: 1 1 240px; min-width: 0; padding: 6px 0; display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
+.who .label { font-weight: 400; color: var(--u-fg-secondary); }
+/* The hairline between who is asking and what is asked. */
+.who::after { content: ""; width: 1px; height: 18px; margin-left: 6px; background: var(--u-border); }
+/* Rows line up with the 30px controls; a long message grows downwards from the first line. */
+.text { flex: 1 1 240px; min-width: 0; padding: 5px 0; display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
 .msg {
-  flex: 1 1 200px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  flex: 1 1 200px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
-.msg.open { display: block; -webkit-line-clamp: unset; max-height: 40vh; overflow-y: auto; }
-.hint { color: #5b6275; }
-.hint strong { color: #1b1f29; font-weight: 600; }
-.actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex: 0 1 auto; min-width: 0; }
+.msg.open { display: block; -webkit-line-clamp: unset; max-height: 40vh; overflow-y: auto; scrollbar-color: var(--u-border-strong) transparent; }
+.hint { color: var(--u-fg-secondary); }
+.hint strong { color: var(--u-fg); font-weight: 600; }
+/* While picking, the hint is the whole message. */
+.hint.prompt { color: var(--u-fg); }
+.actions { display: flex; gap: 6px; align-items: center; margin-left: auto; flex: 0 1 auto; min-width: 0; }
 .actions.wide { flex: 1 1 360px; }
 button {
-  font: inherit; font-weight: 500; line-height: 1.2; border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; flex: none;
-  border: 1px solid ${ACCENT}; background: ${ACCENT}; color: #ffffff;
+  box-sizing: border-box; height: 30px; margin: 0;
+  font: inherit; font-size: var(--u-fs-1); font-weight: 500; line-height: 1.3;
+  border-radius: var(--u-radius); padding: 0 12px; cursor: pointer; white-space: nowrap; flex: none;
+  border: 1px solid var(--u-border); background: transparent; color: var(--u-fg);
   transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
-button:hover:not(:disabled) { background: #2248d6; border-color: #2248d6; }
-button:active:not(:disabled) { background: #1c3cb8; border-color: #1c3cb8; }
-button.secondary { background: #ffffff; color: #1b1f29; border-color: #c9cfdc; }
-button.secondary:hover:not(:disabled) { background: #eef0f5; border-color: #8a91a5; }
-button.secondary:active:not(:disabled) { background: #e3e7f0; }
-button.link { background: transparent; border-color: transparent; color: ${ACCENT}; padding: 0; font-size: 13px; }
-button.link:hover:not(:disabled), button.link:active:not(:disabled) { background: transparent; border-color: transparent; text-decoration: underline; }
-button.icon { background: transparent; border-color: transparent; color: #5b6275; padding: 6px; display: inline-grid; place-items: center; }
-button.icon:hover:not(:disabled) { background: #eef0f5; border-color: transparent; }
-button.icon svg { width: 16px; height: 16px; }
-button:disabled { opacity: 0.5; cursor: default; }
-button:focus-visible, input:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 2px; }
-input {
-  font: inherit; box-sizing: border-box; flex: 1 1 180px; min-width: 180px; padding: 6px 9px;
-  color: inherit; background: #ffffff; border: 1px solid #8a91a5; border-radius: 6px; caret-color: ${ACCENT};
+button:hover:not(:disabled) { background: var(--u-hover); border-color: var(--u-border-strong); }
+button:active:not(:disabled) { border-color: var(--u-control-border); }
+button.primary { background: var(--u-primary-bg); border-color: transparent; color: var(--u-primary-fg); }
+button.primary:hover:not(:disabled) { background: var(--u-primary-hover); border-color: transparent; }
+button.link {
+  height: auto; padding: 0; border: 0; background: transparent; color: var(--u-fg);
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--u-border-strong);
 }
-input::placeholder { color: #6b7285; }
-::selection { background: rgba(44, 85, 238, 0.25); }
-.outline { position: fixed; pointer-events: none; border: 2px solid ${ACCENT}; background: rgba(44, 85, 238, 0.12); border-radius: 2px; display: none; }
-@media (prefers-color-scheme: dark) {
-  .bar { color: #e7eaf2; background: #161a24; border-color: #2c3346; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5); }
-  .bar.bottom { box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.5); }
-  .who .label, .hint, button.icon { color: #a2a9bb; }
-  .hint strong { color: #e7eaf2; }
-  button { background: #3d63f0; border-color: #3d63f0; }
-  button:hover:not(:disabled) { background: #5275f3; border-color: #5275f3; }
-  button:active:not(:disabled) { background: #6684f5; border-color: #6684f5; }
-  button.secondary { background: #161a24; color: #e7eaf2; border-color: #3a4560; }
-  button.secondary:hover:not(:disabled) { background: #232a3a; border-color: #5a6480; }
-  button.secondary:active:not(:disabled) { background: #2b3346; }
-  button.link { background: transparent; border-color: transparent; color: #8ea6ff; }
-  button.icon:hover:not(:disabled) { background: #232a3a; }
-  input { background: #0f121a; border-color: #5a6480; }
-  input::placeholder { color: #8b92a5; }
+button.link:hover:not(:disabled), button.link:active:not(:disabled) { background: transparent; text-decoration-color: currentColor; }
+button.icon { width: 30px; padding: 0; border-color: transparent; color: var(--u-fg-secondary); display: inline-grid; place-items: center; }
+button.icon:hover:not(:disabled) { color: var(--u-fg); border-color: transparent; }
+button.icon svg { width: 14px; height: 14px; }
+button:disabled { opacity: 0.4; cursor: default; }
+button:focus-visible { outline: 2px solid var(--u-fg); outline-offset: 2px; }
+input {
+  font: inherit; font-size: var(--u-fs-1); box-sizing: border-box; height: 30px; margin: 0;
+  flex: 1 1 180px; min-width: 180px; padding: 0 9px;
+  color: var(--u-fg); background: var(--u-bg); border: 1px solid var(--u-control-border); border-radius: var(--u-radius);
+}
+input:focus { outline: none; border-color: var(--u-fg); box-shadow: 0 0 0 1px var(--u-fg); }
+input::placeholder { color: var(--u-fg-secondary); opacity: 1; }
+::selection { background: color-mix(in srgb, var(--u-fg) 18%, transparent); }
+/* The page's own picker: a two-tone frame that shows on light and dark pages alike. */
+.outline {
+  position: fixed; pointer-events: none; display: none; box-sizing: border-box; border-radius: 2px;
+  border: 2px solid #171717; box-shadow: 0 0 0 1px #ffffff, inset 0 0 0 1px #ffffff;
+  background: rgba(23, 23, 23, 0.08);
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
 }
 `;
 
@@ -274,7 +328,7 @@ function buildBar(state) {
   const text = el("div", { class: "text", "aria-live": "polite" });
   inner.append(text);
   if (state.phase === "picking") {
-    text.append(el("span", { class: "hint", text: labels.pickHint }));
+    text.append(el("span", { class: "hint prompt", text: labels.pickHint }));
   } else if (state.picked) {
     text.append(el("span", { class: "hint" }, [`${labels.pointedAt} `, el("strong", { text: spokenElement(state.picked.description, labels.nouns) })]));
   } else if (state.message) {
@@ -294,7 +348,7 @@ function buildBar(state) {
   }
 
   const button = (key, label, secondary, handler) => {
-    const node = el("button", { type: "button", class: secondary ? "secondary" : null, "data-action": key, text: label });
+    const node = el("button", { type: "button", class: secondary ? null : "primary", "data-action": key, text: label });
     onTrusted(node, "click", handler);
     state.els[key] = node;
     return node;

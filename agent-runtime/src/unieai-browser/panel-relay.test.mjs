@@ -1,0 +1,303 @@
+// Copyright (c) 2026 UnieAI. All rights reserved.
+// The side-panel relay, through the real host: a fake extension on its stdio, the fake app server (real wire) behind it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { connectAppServer } from "./app-server-client.mjs";
+import { startFakeAppServer } from "./fake-app-server.mjs";
+import { startHost } from "./host.mjs";
+import { frameBodyLength } from "./native-messaging.mjs";
+import { checkFolder, fitMessage, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL_SANDBOX } from "./panel-relay.mjs";
+import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES, PROTOCOL } from "./protocol.mjs";
+import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
+
+const posixOnly = { skip: process.platform === "win32" ? "unix sockets" : false };
+let nextPid = 4_200_000;
+const INSTANCE = "inst-0123456789abcdef";
+
+async function setup(t, { home = null, server = null, instance = INSTANCE } = {}) {
+  const temp = tempDir("ub-panel-");
+  const root = home ?? temp.dir;
+  mkdirSync(path.join(root, "work"), { recursive: true });
+  const work = realpathSync(path.join(root, "work"));
+  const socketPath = path.join(root, "app.sock");
+  const app = server ?? (await startFakeAppServer({ socketPath }));
+  const ext = fakeExtension();
+  const ensureCalls = [];
+  const host = await startHost({
+    home: root,
+    input: ext.input,
+    output: ext.output,
+    pid: nextPid++,
+    panel: {
+      userHome: path.join(root, "userhome"),
+      ensureServer: async (options) => {
+        ensureCalls.push(options);
+        return { socketPath: app.socketPath, target: { path: app.socketPath }, via: "running" };
+      },
+      idleCloseMs: 200,
+      reconnectDelaysMs: [50],
+    },
+  });
+  let seq = 0;
+  const call = async (method, params = {}) => {
+    const id = ++seq;
+    ext.send({ type: "panel_request", id, method, params });
+    const reply = await ext.next((m) => m.type === "panel_response" && m.id === id, 5000);
+    if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    return reply.result;
+  };
+  const event = (predicate, timeoutMs = 5000) => ext.next((m) => m.type === "panel_event" && predicate(m), timeoutMs);
+  t.after(async () => {
+    await host.close("test over");
+    if (!server) await app.close();
+    if (!home) temp.cleanup();
+  });
+  ext.send({ type: "hello", protocol: PROTOCOL, extension: { id: "pihcajjedfmkcahgjkkfjhjblhifehjj", version: BROWSER_VERSION, browser: { name: "Chrome", version: "158" }, ...(instance ? { instance } : {}) } });
+  const ack = await ext.next((m) => m.type === "hello_ack");
+  return { root, work, app, ext, host, call, event, ack, ensureCalls };
+}
+
+test("hello_ack names the panel feature", posixOnly, async (t) => {
+  const { ack } = await setup(t);
+  assert.deepEqual(ack.features, ["panel"]);
+});
+
+test("only the allow-list reaches the server; raw app-server methods are refused", posixOnly, async (t) => {
+  const { call, app } = await setup(t);
+  for (const method of ["config/read", "config/value/write", "fs/readFile", "fs/writeFile", "command/exec", "thread/shellCommand", "thread/start", "turn/start", "account/read", "__proto__", "constructor", ""]) {
+    await assert.rejects(call(method, { cwd: "/", command: ["rm", "-rf", "/"] }), (error) => error.code === "method_not_allowed", method);
+  }
+  await call("connect");
+  const sent = app.received.map((entry) => entry.method);
+  assert.deepEqual(sent.filter((method) => !["initialize", "initialized"].includes(method)), []);
+});
+
+test("panel frames from the host's socket are ignored: the relay is reachable only from stdin", posixOnly, async (t) => {
+  const { host, app, ext } = await setup(t);
+  const client = socketClient(host.endpoint);
+  t.after(() => client.close());
+  await client.connected;
+  client.send({ type: "hello", protocol: PROTOCOL, client: { name: "mcp", version: "1", pid: 1, label: "x" } });
+  await client.next((m) => m.type === "hello_ack");
+  client.send({ type: "panel_request", id: 1, method: "connect", params: {} });
+  client.send({ type: "request", id: 2, method: "panel_request", params: {} });
+  assert.ok(await client.none((m) => m.type === "panel_response", 300));
+  assert.ok(await ext.none((m) => m.type === "panel_response", 100));
+  assert.deepEqual(app.received, []);
+});
+
+test("thread.start fixes sandbox and approval policy, checks the folder, and ignores what the page adds", posixOnly, async (t) => {
+  const { call, app, work, root } = await setup(t);
+  const result = await call("thread.start", { cwd: work, sandbox: "danger-full-access", approvalPolicy: "never", model: "fake-default", effort: "high", dynamicTools: [{ name: "x" }] });
+  assert.equal(result.sandbox, PANEL_SANDBOX);
+  assert.equal(result.approvalPolicy, PANEL_APPROVAL_POLICY);
+  const sent = app.received.find((entry) => entry.method === "thread/start").params;
+  assert.deepEqual(sent, { cwd: work, sandbox: "workspace-write", approvalPolicy: "on-request", model: "fake-default", effort: "high" });
+  assert.equal(app.driverOf(result.thread.id), "unieai-browser-panel");
+  // Recorded as this browser's, with the file private to the user.
+  const stored = JSON.parse(readFileSync(panelThreadsPath(root), "utf8"));
+  assert.equal(stored.threads[0].id, result.thread.id);
+  assert.equal(stored.threads[0].instance, INSTANCE);
+
+  const file = path.join(work, "file.txt");
+  writeFileSync(file, "x");
+  mkdirSync(path.join(root, "userhome"), { recursive: true });
+  for (const [cwd, code] of [["/", "folder_refused"], [path.join(root, "userhome"), "folder_refused"], ["relative/dir", "invalid_params"], [file, "not_a_folder"], [path.join(work, "missing"), "folder_not_found"], ["", "invalid_params"], [42, "invalid_params"]]) {
+    await assert.rejects(call("thread.start", { cwd }), (error) => error.code === code, String(cwd));
+  }
+  await assert.rejects(call("thread.start", { cwd: work, effort: "ludicrous" }), (error) => error.code === "invalid_params");
+  await assert.rejects(call("thread.start", { cwd: work, model: "bad model;rm" }), (error) => error.code === "invalid_params");
+  // Once the account's models are known, only those.
+  const models = await call("models.list");
+  assert.deepEqual(models.data.map((model) => model.id), ["fake-default"]);
+  assert.deepEqual(models.data[0].supportedReasoningEfforts, ["low", "high"]);
+  await assert.rejects(call("thread.start", { cwd: work, model: "fake-hidden" }), (error) => error.code === "invalid_params");
+  assert.equal(app.received.filter((entry) => entry.method === "thread/start").length, 1);
+  assert.deepEqual(await call("folder.check", { path: work }), { path: work });
+});
+
+test("checkFolder refuses the filesystem root and the home folder on every platform's rules", () => {
+  const temp = tempDir();
+  try {
+    assert.throws(() => checkFolder("/"), (error) => error.code === "folder_refused");
+    assert.throws(() => checkFolder(temp.dir, { userHome: temp.dir }), (error) => error.code === "folder_refused");
+    assert.equal(checkFolder(`${temp.dir}/`, { userHome: "/nonexistent-home" }), checkFolder(temp.dir, { userHome: "/nonexistent-home" }));
+  } finally {
+    temp.cleanup();
+  }
+});
+
+test("a panel turn streams, asks for approval, is answered, and can be stopped", posixOnly, async (t) => {
+  const { call, event, work, app } = await setup(t);
+  const { thread } = await call("thread.start", { cwd: work });
+  await call("presence", { open: true });
+  const { turnId } = await call("turn.start", { threadId: thread.id, text: "APPROVE touch made.txt" });
+  assert.ok(turnId);
+  assert.deepEqual(app.received.find((entry) => entry.method === "turn/start").params, { threadId: thread.id, input: [{ type: "text", text: "APPROVE touch made.txt", text_elements: [] }] });
+  const asked = await event((m) => m.event === "serverRequest");
+  assert.equal(asked.data.method, "item/commandExecution/requestApproval");
+  assert.equal(asked.data.command, "touch made.txt");
+  assert.equal(asked.data.owned, true);
+  assert.deepEqual((await call("state")).requests.map((r) => r.requestId), [asked.data.requestId]);
+  // A decision outside the allowed set is a refusal, not a pass-through.
+  assert.deepEqual(await call("answer", { requestId: asked.data.requestId, decision: "accept" }), { answered: true });
+  await event((m) => m.event === "serverRequestResolved" && m.data.requestId === asked.data.requestId);
+  const completed = await event((m) => m.event === "notification" && m.data.method === "turn/completed");
+  assert.equal(completed.data.stoppedByUser, false);
+  assert.equal(app.threads.get(thread.id).turns[0].decisions[0], "accept");
+  assert.deepEqual(await call("answer", { requestId: asked.data.requestId, decision: "accept" }), { answered: false });
+
+  const slow = await call("turn.start", { threadId: thread.id, text: "SLOW 5000" });
+  await event((m) => m.event === "notification" && m.data.method === "item/agentMessage/delta" && m.data.params.turnId === slow.turnId);
+  assert.deepEqual(await call("turn.interrupt", { threadId: thread.id }), { interrupted: true, turnId: slow.turnId });
+  const stopped = await event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.turn.id === slow.turnId);
+  // The server says "completed"; the relay remembers the panel asked to stop.
+  assert.equal(stopped.data.params.turn.status, "completed");
+  assert.equal(stopped.data.stoppedByUser, true);
+});
+
+test("odd answers are reduced to a decline; questions keep only string answers", posixOnly, async (t) => {
+  const { call, event, work, app } = await setup(t);
+  const { thread } = await call("thread.start", { cwd: work });
+  await call("turn.start", { threadId: thread.id, text: "APPROVE rm -rf build THEN ASK" });
+  const approval = await event((m) => m.event === "serverRequest");
+  await call("answer", { requestId: approval.data.requestId, decision: "yolo", command: "other" });
+  const question = await event((m) => m.event === "serverRequest" && m.data.method === "item/tool/requestUserInput");
+  assert.equal(question.data.questions[0].question, "Which colour?");
+  await call("answer", { requestId: question.data.requestId, answers: { q1: { answers: ["blue", 7, { x: 1 }] } } });
+  const said = await event((m) => m.event === "notification" && m.data.method === "item/completed" && /you said/.test(m.data.params.item.text ?? ""));
+  assert.match(said.data.params.item.text, /\{"q1":\{"answers":\["blue"\]\}\}/);
+  assert.equal(app.threads.get(thread.id).turns[0].decisions[0], "decline");
+});
+
+test("every frame to the extension stays under the native messaging limit", posixOnly, async (t) => {
+  const { call, event, work, ext } = await setup(t);
+  const { thread } = await call("thread.start", { cwd: work });
+  await call("turn.start", { threadId: thread.id, text: "BIG" });
+  const big = await event((m) => m.event === "notification" && m.data.method === "item/completed" && m.data.params.item.type === "commandExecution");
+  assert.ok(frameBodyLength(big) <= MAX_HOST_TO_EXTENSION_BYTES);
+  assert.equal(big.truncated, true);
+  assert.match(big.data.params.item.aggregatedOutput, /more characters\]$/);
+  await event((m) => m.event === "notification" && m.data.method === "turn/completed");
+  for (let i = 0; i < 4; i++) await call("turn.start", { threadId: thread.id, text: "BIG" }).then(() => event((m) => m.event === "notification" && m.data.method === "turn/completed"));
+  const page = await call("turns.list", { threadId: thread.id, limit: 20 });
+  assert.equal(page.data.length, 5);
+  assert.ok(page.data[0].items.some((item) => item.type === "commandExecution"));
+  assert.ok(await ext.none((m) => m.type === "panel_response" && frameBodyLength(m) > MAX_HOST_TO_EXTENSION_BYTES, 50));
+});
+
+test("fitMessage shrinks strings and arrays until the frame fits, or gives up", () => {
+  const message = { a: "x".repeat(2_000_000), list: Array.from({ length: 5000 }, (_, i) => ({ i, text: "y".repeat(500) })) };
+  const fitted = fitMessage(message, 100_000);
+  assert.ok(frameBodyLength(fitted) <= 100_000);
+  assert.equal(fitted.truncated, true);
+  assert.equal(fitted.list.at(-1).i, 4999, "the newest entries are kept");
+  assert.deepEqual(fitMessage({ small: true }, 100), { small: true });
+  assert.equal(fitMessage({ keys: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, i])) }, 1000), null);
+});
+
+test("a terminal's thread is view-only: watched without taking its driver, typed into never", posixOnly, async (t) => {
+  const { call, event, app, work } = await setup(t);
+  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  t.after(() => tui.close());
+  const { thread } = await tui.request("thread/start", { cwd: work });
+  assert.equal(app.driverOf(thread.id), "codex-tui");
+
+  await assert.rejects(call("thread.watch", { threadId: thread.id }), (error) => error.code === "panel_closed");
+  await call("presence", { open: true });
+  const watched = await call("thread.watch", { threadId: thread.id });
+  assert.equal(watched.owned, false);
+  assert.equal(app.driverOf(thread.id), "codex-tui");
+  assert.ok(app.subscribersOf(thread.id).includes("unieai-browser-panel"));
+  const resume = app.received.find((entry) => entry.method === "thread/resume");
+  assert.equal(resume.watchOnly, true);
+  assert.deepEqual(resume.params, { threadId: thread.id, excludeTurns: true });
+
+  for (const [method, params] of [["turn.start", { threadId: thread.id, text: "hi" }], ["turn.steer", { threadId: thread.id, text: "hi" }], ["turn.interrupt", { threadId: thread.id }]]) {
+    await assert.rejects(call(method, params), (error) => error.code === "not_panel_thread", method);
+  }
+
+  // Its approvals reach the panel, and the panel's answer counts; the driver stays the terminal's.
+  await tui.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "APPROVE make", text_elements: [] }] });
+  const asked = await event((m) => m.event === "serverRequest");
+  assert.equal(asked.data.owned, false);
+  await call("answer", { requestId: asked.data.requestId, decision: "accept" });
+  await event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.threadId === thread.id);
+  assert.equal(app.threads.get(thread.id).turns[0].decisions[0], "accept");
+  assert.equal(app.driverOf(thread.id), "codex-tui");
+  assert.ok(!app.received.some((entry) => entry.client === "unieai-browser-panel" && ["turn/start", "turn/steer", "turn/interrupt"].includes(entry.method)));
+
+  // Even with the terminal gone, watching does not make the panel the driver.
+  tui.close();
+  for (let i = 0; i < 50 && app.driverOf(thread.id); i++) await new Promise((r) => setTimeout(r, 10));
+  await call("thread.unwatch", { threadId: thread.id });
+  await call("thread.watch", { threadId: thread.id });
+  assert.equal(app.driverOf(thread.id), null);
+
+  // Closing the panel drops the watch connection.
+  await call("presence", { open: false });
+  for (let i = 0; i < 50 && app.subscribersOf(thread.id).length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(app.subscribersOf(thread.id), []);
+});
+
+test("another browser's panel thread is not this one's", posixOnly, async (t) => {
+  const first = await setup(t);
+  const { thread } = await first.call("thread.start", { cwd: first.work });
+  const other = await setup(t, { home: first.root, server: first.app, instance: "inst-other-0000000000" });
+  await assert.rejects(other.call("turn.start", { threadId: thread.id, text: "x" }), (error) => error.code === "not_panel_thread");
+  assert.deepEqual(JSON.parse(readFileSync(first.host.registryPath, "utf8")).threads, [thread.id]);
+  assert.deepEqual(JSON.parse(readFileSync(other.host.registryPath, "utf8")).threads, []);
+});
+
+test("a host restarted mid-turn resumes the running panel thread and gets its approval", posixOnly, async (t) => {
+  const temp = tempDir("ub-panel-restart-");
+  t.after(() => temp.cleanup());
+  const app = await startFakeAppServer({ socketPath: path.join(temp.dir, "app.sock") });
+  t.after(() => app.close());
+  mkdirSync(path.join(temp.dir, "work"), { recursive: true });
+  const work = realpathSync(path.join(temp.dir, "work"));
+
+  const before = await setup(t, { home: temp.dir, server: app });
+  const { thread } = await before.call("thread.start", { cwd: work });
+  const { turnId } = await before.call("turn.start", { threadId: thread.id, text: "SLOW 600 THEN APPROVE touch late.txt" });
+  await before.host.close("chrome went away");
+  assert.equal(JSON.parse(readFileSync(panelThreadsPath(temp.dir), "utf8")).threads[0].activeTurnId, turnId);
+
+  const after = await setup(t, { home: temp.dir, server: app });
+  const asked = await after.event((m) => m.event === "serverRequest", 5000);
+  assert.equal(asked.data.threadId, thread.id);
+  await after.call("answer", { requestId: asked.data.requestId, decision: "accept" });
+  await after.event((m) => m.event === "notification" && m.data.method === "turn/completed");
+  assert.equal(app.threads.get(thread.id).turns[0].decisions[0], "accept");
+  assert.equal(JSON.parse(readFileSync(panelThreadsPath(temp.dir), "utf8")).threads[0].activeTurnId, null);
+});
+
+test("the driver reconnects after the server drops it while a panel turn runs", posixOnly, async (t) => {
+  const { call, event, app, work } = await setup(t);
+  const { thread } = await call("thread.start", { cwd: work });
+  await call("turn.start", { threadId: thread.id, text: "SLOW 800 THEN APPROVE ok" });
+  app.dropConnections();
+  await event((m) => m.event === "server" && m.data.state === "disconnected");
+  await event((m) => m.event === "server" && m.data.state === "connected");
+  const asked = await event((m) => m.event === "serverRequest");
+  await call("answer", { requestId: asked.data.requestId, decision: "accept" });
+  await event((m) => m.event === "notification" && m.data.method === "turn/completed");
+});
+
+test("the driver closes once nothing needs it", posixOnly, async (t) => {
+  const { call, event, app, host, work } = await setup(t);
+  const { thread } = await call("thread.start", { cwd: work });
+  await call("turn.start", { threadId: thread.id, text: "hello" });
+  await event((m) => m.event === "notification" && m.data.method === "turn/completed");
+  await event((m) => m.event === "server" && m.data.state === "disconnected", 2000);
+  for (let i = 0; i < 100 && app.clients().length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(app.clients(), []);
+  void host;
+});
+
+test("without an instance id from the extension, nothing can be started", posixOnly, async (t) => {
+  const { call, work } = await setup(t, { instance: null });
+  await assert.rejects(call("thread.start", { cwd: work }), (error) => error.code === "extension_too_old");
+});

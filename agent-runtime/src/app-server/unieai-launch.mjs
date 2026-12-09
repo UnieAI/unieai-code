@@ -93,6 +93,9 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     createEngineFor: ({ cwd, model, effort, modelProvider, emit, request, sandboxMode: mode, ids, newItemId, resumeState, onState, clientTools, oneShot, mode: variant, permissions, onSteerDelivered, onGoalChanged, onEngineTurn, onScheduledPrompt, onSubagent, onChildActivity, onExecSession, askUser, onCompaction }) => {
       const items = createItemBridge(emit);
       return buildEngine({
+        // The thread this engine serves, for MCP servers that act per thread
+        // (the browser bridge binds its session to it).
+        threadId: ids?.()?.threadId ?? null,
         // The effective config as codex resolves it for this directory
         // (profiles, project layers): where `[mcp_servers]` comes from.
         readConfig: () => forwarder.forward("config/read", { cwd }),

@@ -1,0 +1,355 @@
+// Copyright (c) 2026 UnieAI. All rights reserved.
+/**
+ * fake-app-server.mjs — a stand-in for the uac app server, for the side
+ * panel's unit and end-to-end tests. Not shipped behaviour: tests only.
+ *
+ * It speaks the real wire: the server half of ../app-server/ws.mjs (the
+ * upgrade, unmasked server frames, masked client frames decoded), one
+ * JSON-RPC message per text frame, `initialize` then `initialized`, negative
+ * ids for its own requests, `serverRequest/resolved` after an answer. Who
+ * drives a thread is decided by the real ../app-server/unieai-thread-clients.mjs,
+ * with `capabilities.unieaiWatchOnly` honoured as server.mjs does.
+ *
+ * The engine is scripted by the turn's text:
+ *   "APPROVE <command>"  asks item/commandExecution/requestApproval, then runs it or not
+ *   "ASK"                asks item/tool/requestUserInput
+ *   "SLOW <ms>"          streams a delta every 100 ms for <ms>, until interrupted
+ *   "BIG"                a command whose output is 2 MB
+ *   "BROWSE <url>"       calls the browser MCP server's navigate and get_text
+ *                        through `browse(threadId, url)` (the test supplies it)
+ *   anything else        answers "echo: <text>" in three deltas
+ * A step may be chained with " THEN ": "SLOW 3000 THEN APPROVE touch x".
+ */
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createThreadClients } from "../app-server/unieai-thread-clients.mjs";
+import { serveJsonOverUnixSocket } from "../app-server/ws.mjs";
+
+const sleep = (ms, signal) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
+
+/**
+ * Start the fake on `socketPath` (on Windows a loopback port with a token,
+ * stamped beside the path like the real server).
+ * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, loopback?: boolean }} options
+ */
+export async function startFakeAppServer({ socketPath, models = null, browse = null, loopback = process.platform === "win32" } = {}) {
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  rmSync(socketPath, { force: true });
+  const threads = new Map();
+  const received = [];
+  const contexts = new Set();
+  const token = loopback ? randomUUID() : null;
+
+  const notify = (thread, method, params) => thread.clients.emit(method, { threadId: thread.id, ...params });
+
+  const runStep = async (thread, turn, step) => {
+    const signal = turn.abort.signal;
+    const item = (type, extra) => ({ type, id: randomUUID(), ...extra });
+    const command = (text, output, status = "completed") => {
+      const started = item("commandExecution", { command: text, cwd: thread.cwd, status: "inProgress", aggregatedOutput: null, exitCode: null });
+      notify(thread, "item/started", { turnId: turn.id, item: started });
+      return (final = status) => {
+        const done = { ...started, status: final, aggregatedOutput: output, exitCode: final === "completed" ? 0 : 1 };
+        turn.items.push(done);
+        notify(thread, "item/completed", { turnId: turn.id, item: done });
+      };
+    };
+    const say = async (text) => {
+      const message = item("agentMessage", { text: "" });
+      notify(thread, "item/started", { turnId: turn.id, item: message });
+      const parts = [text.slice(0, Math.ceil(text.length / 3)), text.slice(Math.ceil(text.length / 3), Math.ceil((2 * text.length) / 3)), text.slice(Math.ceil((2 * text.length) / 3))];
+      for (const delta of parts) {
+        if (signal.aborted) break;
+        notify(thread, "item/agentMessage/delta", { turnId: turn.id, itemId: message.id, delta });
+        await sleep(20, signal);
+      }
+      const done = { ...message, text };
+      turn.items.push(done);
+      notify(thread, "item/completed", { turnId: turn.id, item: done });
+    };
+
+    let match;
+    if ((match = /^APPROVE (.+)$/s.exec(step))) {
+      const finish = command(match[1], "");
+      let answer;
+      try {
+        answer = await thread.clients.request("item/commandExecution/requestApproval", {
+          threadId: thread.id,
+          turnId: turn.id,
+          itemId: randomUUID(),
+          startedAtMs: Date.now(),
+          approvalId: `call-${++thread.calls}`,
+          reason: "needs your approval",
+          command: match[1],
+          cwd: thread.cwd,
+          environmentId: null,
+          parsedCmd: [],
+        });
+      } catch {
+        answer = { decision: "decline" };
+      }
+      turn.decisions.push(answer?.decision ?? "decline");
+      const ran = answer?.decision === "accept" || answer?.decision === "acceptForSession";
+      finish(ran ? "completed" : "declined");
+      await say(ran ? `ran ${match[1]}` : `did not run ${match[1]}`);
+      return;
+    }
+    if (step === "ASK") {
+      let answer;
+      try {
+        answer = await thread.clients.request("item/tool/requestUserInput", {
+          threadId: thread.id,
+          turnId: turn.id,
+          itemId: randomUUID(),
+          questions: [{ id: "q1", header: "Pick", question: "Which colour?", isOther: true, options: [{ label: "red", description: null }, { label: "blue", description: null }] }],
+          isBlocking: true,
+          autoResolutionMs: null,
+        });
+      } catch {
+        answer = null;
+      }
+      await say(`you said ${JSON.stringify(answer?.answers ?? null)}`);
+      return;
+    }
+    if ((match = /^SLOW (\d+)$/.exec(step))) {
+      const message = item("agentMessage", { text: "" });
+      notify(thread, "item/started", { turnId: turn.id, item: message });
+      const until = Date.now() + Number(match[1]);
+      let text = "";
+      while (Date.now() < until && !signal.aborted) {
+        text += ".";
+        notify(thread, "item/agentMessage/delta", { turnId: turn.id, itemId: message.id, delta: "." });
+        await sleep(100, signal);
+      }
+      notify(thread, "item/completed", { turnId: turn.id, item: { ...message, text } });
+      return;
+    }
+    if (step === "BIG") {
+      command("cat big.txt", "x".repeat(2 * 1024 * 1024))();
+      await say("printed a big file");
+      return;
+    }
+    if ((match = /^BROWSE (\S+)$/.exec(step))) {
+      const finish = command("unieai_browser.navigate", null);
+      let summary;
+      try {
+        summary = browse ? await browse(thread.id, match[1]) : "no browser";
+      } catch (error) {
+        summary = `browser failed: ${error.message}`;
+      }
+      finish();
+      await say(summary);
+      return;
+    }
+    await say(`echo: ${step}`);
+  };
+
+  const runTurn = async (thread, turn, text) => {
+    notify(thread, "thread/status/changed", { status: { type: "active", activeFlags: [] } });
+    notify(thread, "turn/started", { turnId: turn.id, turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "inProgress" } });
+    const user = { type: "userMessage", id: randomUUID(), content: [{ type: "text", text, text_elements: [] }] };
+    turn.items.push(user);
+    notify(thread, "item/started", { turnId: turn.id, item: user });
+    notify(thread, "item/completed", { turnId: turn.id, item: user });
+    for (const step of text.split(" THEN ")) {
+      if (turn.abort.signal.aborted) break;
+      await runStep(thread, turn, step.trim());
+    }
+    turn.status = "completed";
+    thread.active = null;
+    // As uac does: an interrupted turn still completes with "completed".
+    notify(thread, "turn/completed", { turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "completed", error: null } });
+    notify(thread, "thread/status/changed", { status: { type: "idle" } });
+    turn.done();
+  };
+
+  const shape = (thread) => ({
+    id: thread.id,
+    preview: thread.preview,
+    cwd: thread.cwd,
+    model: thread.model,
+    status: thread.active ? { type: "active", activeFlags: [] } : { type: "idle" },
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+    source: "vscode",
+    name: null,
+    turns: [],
+  });
+
+  const getThread = (threadId) => {
+    const thread = threads.get(threadId);
+    if (!thread) throw Object.assign(new Error(`unknown thread: ${threadId}`), { rpcCode: -32602 });
+    return thread;
+  };
+
+  const handlers = {
+    initialize(params, ctx) {
+      ctx.name = params?.clientInfo?.name ?? null;
+      if (params?.capabilities?.unieaiWatchOnly === true) ctx.watchOnly = true;
+      return { userAgent: "fake-app-server/0.0.0", codexHome: "/fake", platformFamily: "unix", platformOs: "macos" };
+    },
+    initialized() {
+      return null;
+    },
+    "thread/list"(params) {
+      const all = [...threads.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      const limit = Math.min(Number(params?.limit) || 25, 200);
+      const offset = Number(params?.cursor ?? 0) || 0;
+      return { data: all.slice(offset, offset + limit).map(shape), nextCursor: offset + limit < all.length ? String(offset + limit) : null, backwardsCursor: null };
+    },
+    "thread/start"(params, ctx) {
+      const now = Math.floor(Date.now() / 1000);
+      const thread = { id: randomUUID(), cwd: params?.cwd, model: params?.model ?? "fake-default", effort: params?.effort ?? null, sandbox: params?.sandbox ?? null, approvalPolicy: params?.approvalPolicy ?? null, preview: "", createdAt: now, updatedAt: now, turns: [], active: null, calls: 0 };
+      thread.clients = createThreadClients({ threadId: thread.id });
+      thread.clients.attach(ctx, { drive: "claim" });
+      threads.set(thread.id, thread);
+      ctx.emit("thread/started", { thread: shape(thread) });
+      return { thread: shape(thread), model: thread.model, cwd: thread.cwd, approvalPolicy: thread.approvalPolicy, sandbox: { type: thread.sandbox }, reasoningEffort: thread.effort };
+    },
+    "thread/resume"(params, ctx) {
+      const thread = getThread(params?.threadId);
+      thread.clients.attach(ctx, { drive: true });
+      return { thread: shape(thread), model: thread.model, cwd: thread.cwd, approvalPolicy: thread.approvalPolicy, sandbox: { type: thread.sandbox }, reasoningEffort: thread.effort };
+    },
+    "thread/unsubscribe"(params, ctx) {
+      threads.get(params?.threadId)?.clients.detach(ctx);
+      return { status: "unsubscribed" };
+    },
+    "turn/start"(params, ctx) {
+      const thread = getThread(params?.threadId);
+      if (thread.active) throw Object.assign(new Error("cannot start a turn while a turn is running"), { rpcCode: -32600 });
+      thread.clients.attach(ctx, { drive: "claim" });
+      const text = (params?.input ?? []).filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+      if (!thread.preview) thread.preview = text.slice(0, 120);
+      thread.updatedAt = Math.floor(Date.now() / 1000);
+      let done;
+      const turn = { id: randomUUID(), items: [], status: "inProgress", abort: new AbortController(), decisions: [], finished: new Promise((resolve) => (done = resolve)) };
+      turn.done = done;
+      thread.turns.push(turn);
+      thread.active = turn;
+      setImmediate(() => runTurn(thread, turn, text));
+      return { turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "inProgress", error: null } };
+    },
+    "turn/steer"(params, ctx) {
+      const thread = getThread(params?.threadId);
+      thread.clients.attach(ctx, { drive: "claim" });
+      const text = (params?.input ?? []).filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+      thread.steers = [...(thread.steers ?? []), text];
+      return { turnId: thread.active?.id ?? null };
+    },
+    "turn/interrupt"(params) {
+      const thread = getThread(params?.threadId);
+      thread.active?.abort.abort();
+      return {};
+    },
+    "thread/turns/list"(params) {
+      const thread = getThread(params?.threadId);
+      const turns = [...thread.turns].reverse();
+      const limit = Math.min(Number(params?.limit) || 10, 50);
+      const offset = Number(params?.cursor ?? 0) || 0;
+      return { data: turns.slice(offset, offset + limit).map((turn) => ({ id: turn.id, status: turn.status, items: turn.items })), nextCursor: offset + limit < turns.length ? String(offset + limit) : null };
+    },
+    "model/list"() {
+      return { data: models ?? [{ id: "fake-default", model: "fake-default", displayName: "Fake default", isDefault: true, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }], defaultReasoningEffort: "low" }, { id: "fake-hidden", model: "fake-hidden", displayName: "Hidden", hidden: true }], nextCursor: null };
+    },
+  };
+
+  const transport = serveJsonOverUnixSocket({
+    socketPath,
+    loopback,
+    authToken: token,
+    onConnection: (conn) => {
+      const pending = new Map();
+      let nextId = -1;
+      const ctx = {
+        name: null,
+        closed: false,
+        emit: (method, params) => conn.send({ method, params }),
+        request: (method, params, { signal = null, onId = null } = {}) =>
+          new Promise((resolve, reject) => {
+            const id = nextId--;
+            pending.set(id, { resolve, reject });
+            signal?.addEventListener("abort", () => {
+              if (pending.delete(id)) reject(new Error("answered by another client"));
+            }, { once: true });
+            onId?.(id);
+            if (!conn.send({ id, method, params })) {
+              pending.delete(id);
+              resolve({ decision: "decline" });
+            }
+          }),
+      };
+      contexts.add(ctx);
+      conn.onMessage(async (message) => {
+        if (message?.id !== undefined && !message.method && pending.has(message.id)) {
+          const waiter = pending.get(message.id);
+          pending.delete(message.id);
+          if (message.error) waiter.reject(new Error(message.error.message));
+          else waiter.resolve(message.result ?? {});
+          return;
+        }
+        if (typeof message?.method !== "string") return;
+        received.push({ client: ctx.name, watchOnly: Boolean(ctx.watchOnly), method: message.method, params: message.params ?? {} });
+        if (message.id === undefined) {
+          handlers[message.method]?.(message.params ?? {}, ctx);
+          return;
+        }
+        const handler = Object.hasOwn(handlers, message.method) ? handlers[message.method] : null;
+        if (!handler) {
+          conn.send({ id: message.id, error: { code: -32601, message: `unknown method: ${message.method}` } });
+          return;
+        }
+        try {
+          conn.send({ id: message.id, result: (await handler(message.params ?? {}, ctx)) ?? null });
+        } catch (error) {
+          conn.send({ id: message.id, error: { code: error.rpcCode ?? -32603, message: error.message } });
+        }
+      });
+      conn.onClose(() => {
+        ctx.closed = true;
+        contexts.delete(ctx);
+        for (const thread of threads.values()) thread.clients.detach(ctx);
+        for (const { reject } of pending.values()) reject(new Error("the client disconnected"));
+        pending.clear();
+      });
+    },
+  });
+  const sockets = new Set();
+  transport.server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await transport.listen();
+  if (loopback) writeFileSync(`${socketPath}.json`, JSON.stringify({ pid: process.pid, port: transport.port(), token }), { mode: 0o600 });
+
+  return {
+    socketPath,
+    received,
+    threads,
+    /** Name (clientInfo.name) of the client driving `threadId`, or null. */
+    driverOf: (threadId) => threads.get(threadId)?.clients.driver?.name ?? null,
+    /** Names of the clients subscribed to `threadId`. */
+    subscribersOf: (threadId) => (threads.get(threadId)?.clients.subscribers() ?? []).map((ctx) => ctx.name),
+    /** Names of the connected clients. */
+    clients: () => [...contexts].map((ctx) => ctx.name),
+    /** Drop every connection, as a server that crashed or was replaced would. */
+    dropConnections: () => {
+      for (const socket of sockets) socket.destroy();
+    },
+    close: async () => {
+      for (const thread of threads.values()) thread.active?.abort.abort();
+      for (const socket of sockets) socket.destroy();
+      await transport.close();
+      rmSync(socketPath, { force: true });
+      if (loopback) rmSync(`${socketPath}.json`, { force: true });
+    },
+  };
+}

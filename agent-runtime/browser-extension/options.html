@@ -5,38 +5,39 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width" />
     <title>UnieAI Code</title>
-    <link rel="stylesheet" href="popup.css" />
+    <link rel="stylesheet" href="ui.css" />
+    <link rel="stylesheet" href="options.css" />
   </head>
   <body class="options">
     <main>
       <div class="brand">
-        <img src="icons/icon32.png" alt="" />
+        <img src="icons/icon48.png" alt="" />
         <h1 data-i18n="optionsTitle"></h1>
       </div>
 
       <section>
         <h2 data-i18n="optionsAllowedHeading"></h2>
-        <p id="allowed-empty" class="muted small hidden" data-i18n="optionsAllowedEmpty"></p>
-        <div id="allowed-box" class="sites hidden"><ul id="allowed" class="list"></ul></div>
-        <p class="note muted small" data-i18n="optionsLocalNote"></p>
+        <p id="allowed-empty" class="hint hidden" data-i18n="optionsAllowedEmpty"></p>
+        <div id="allowed-box" class="hidden"><ul id="allowed" class="list"></ul></div>
+        <p class="hint after" data-i18n="optionsLocalNote"></p>
       </section>
 
       <section>
         <div class="section-head">
           <h2 id="blocked-heading" data-i18n="optionsBlockHeading"></h2>
-          <span class="small muted" aria-live="polite"><span id="saved" class="hidden" data-i18n="optionsSaved"></span></span>
+          <span class="saved muted" aria-live="polite"><span id="saved" class="hidden" data-i18n="optionsSaved"></span></span>
         </div>
-        <p id="blocked-hint" class="muted small" data-i18n="optionsBlockHint"></p>
+        <p id="blocked-hint" class="hint" data-i18n="optionsBlockHint"></p>
         <textarea id="blocked" spellcheck="false" autocomplete="off" placeholder="bank.example" aria-labelledby="blocked-heading" aria-describedby="blocked-hint"></textarea>
       </section>
 
       <section>
         <h2 data-i18n="optionsSitesHeading"></h2>
-        <label class="switch">
+        <label class="check">
           <input type="checkbox" id="allow-all" aria-describedby="allow-all-hint" />
           <span>
             <span data-i18n="optionsAllowAll"></span>
-            <span id="allow-all-hint" class="hint small muted" data-i18n="optionsAllowAllHint"></span>
+            <span id="allow-all-hint" class="hint" data-i18n="optionsAllowAllHint"></span>
           </span>
         </label>
       </section>
@@ -44,7 +45,7 @@
       <section>
         <h2 data-i18n="optionsShortcutHeading"></h2>
         <div class="shortcut">
-          <p id="shortcut" class="muted small"></p>
+          <p id="shortcut" class="hint"></p>
           <button type="button" id="change-shortcut" data-i18n="optionsChangeShortcut"></button>
         </div>
       </section>

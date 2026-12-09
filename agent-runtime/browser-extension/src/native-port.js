@@ -2,7 +2,12 @@
 /**
  * native-port.js — the extension's end of native messaging: connect to the
  * native host (Chrome starts it), say hello, and dispatch what the host sends:
- * `session_open`, `session_close`, `request` and `cancel`.
+ * `session_open`, `session_close`, `request` and `cancel`; `panel_response`
+ * and `panel_event` (the side panel's channel, src/panel.js) go to `onPanel`.
+ *
+ * The hello carries this browser profile's `instance` id (random, kept in
+ * chrome.storage.local): the host files the sessions the side panel starts
+ * under it, so another profile's panel cannot act on them.
  *
  * While disconnected it tries again on an alarm every 30 s, and on browser
  * startup and install. The last connection error is kept for the popup.
@@ -28,10 +33,32 @@ const state = {
   lastError: null,
   lastErrorAt: null,
   protocolMismatch: null,
+  /** What the host offers beyond the relay (`["panel"]`), from its hello_ack. */
+  features: [],
 };
 
 /** For the popup: whether the host is connected, and the last error. */
-export const connectionState = () => ({ ...state });
+export const connectionState = () => ({ ...state, features: [...state.features] });
+
+let instancePromise = null;
+
+/** This profile's instance id: random, made once, kept in chrome.storage.local. */
+export function instanceId() {
+  if (!instancePromise) {
+    instancePromise = (async () => {
+      try {
+        const { instanceId: stored } = await chrome.storage.local.get("instanceId");
+        if (typeof stored === "string" && /^[\w-]{8,64}$/.test(stored)) return stored;
+        const made = crypto.randomUUID();
+        await chrome.storage.local.set({ instanceId: made });
+        return made;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return instancePromise;
+}
 
 let browserPromise = null;
 
@@ -119,9 +146,15 @@ async function onMessage(message) {
       state.helloAcked = true;
       state.host = message.host ?? null;
       state.protocolMismatch = message.protocol === PROTOCOL ? null : message.protocol;
+      state.features = Array.isArray(message.features) ? message.features.filter((feature) => typeof feature === "string") : [];
       if (state.protocolMismatch !== null) noteError(`The native host speaks protocol ${message.protocol}, this extension ${PROTOCOL}. Run \`unieai browser install\` again and reload the extension.`);
       else state.lastError = null;
       chrome.alarms.clear(RECONNECT_ALARM);
+      options.onReady?.();
+      return;
+    case "panel_response":
+    case "panel_event":
+      options.onPanel?.(message);
       return;
     case "session_open":
       await options.onSessionOpen(message.session, message.client ?? {});
@@ -168,6 +201,7 @@ function doConnect() {
     if (port === opened) port = null;
     state.connected = false;
     state.helloAcked = false;
+    state.features = [];
     for (const controller of running.values()) controller.abort();
     running.clear();
     Promise.resolve(options.onDisconnect()).catch(() => {});
@@ -176,8 +210,8 @@ function doConnect() {
   // Until the hello is acknowledged the reconnect alarm stays: a host that
   // fails to start only shows up as a disconnect.
   scheduleReconnect();
-  browserInfo().then((browser) =>
-    post({ type: "hello", protocol: PROTOCOL, extension: { id: chrome.runtime.id, version: chrome.runtime.getManifest().version, browser } }),
+  Promise.all([browserInfo(), instanceId()]).then(([browser, instance]) =>
+    post({ type: "hello", protocol: PROTOCOL, extension: { id: chrome.runtime.id, version: chrome.runtime.getManifest().version, browser, ...(instance ? { instance } : {}) } }),
   );
 }
 
@@ -190,10 +224,12 @@ export function connect() {
 /**
  * Start: `dispatch(session, method, params, ctx)` answers requests,
  * `onSessionOpen` / `onSessionClose` follow the host, `onDisconnect` runs
- * when the host goes away. `whenReady` delays the first connection.
+ * when the host goes away, `onReady` when it acknowledged the hello, and
+ * `onPanel` gets the side panel's frames. `whenReady` delays the first
+ * connection.
  */
-export function startNativePort({ dispatch, onSessionOpen, onSessionClose, onDisconnect, toWireError, whenReady = Promise.resolve() }) {
-  options = { dispatch, onSessionOpen, onSessionClose, onDisconnect, toWireError };
+export function startNativePort({ dispatch, onSessionOpen, onSessionClose, onDisconnect, onReady, onPanel, toWireError, whenReady = Promise.resolve() }) {
+  options = { dispatch, onSessionOpen, onSessionClose, onDisconnect, onReady, onPanel, toWireError };
   ready = whenReady.catch(() => {});
   connect();
 }

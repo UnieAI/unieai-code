@@ -1,0 +1,315 @@
+// Copyright (c) 2026 UnieAI. All rights reserved.
+/**
+ * panel.js — the service worker's side of the side panel: the page's port,
+ * the calls it makes (passed to the native host's relay, src/unieai-browser/
+ * panel-relay.mjs, which is the one that talks to the app server), the
+ * events it receives, the approval queue and its fallback.
+ *
+ * The page connects with `chrome.runtime.connect({ name: "unieai-panel" })`.
+ * Only this extension's own side panel document is accepted: same extension
+ * id, the URL `chrome-extension://<id>/sidepanel.html`, and no tab (a side
+ * panel is not a tab; the same page opened in a tab is refused).
+ *
+ * Page → worker  { id, op, params }
+ * Worker → page  { id, ok: true, value } | { id, ok: false, code, message }
+ * Worker → page  { event, data }   events: host, server, notification,
+ *                                   approval, activity, sessions
+ * The operations are OPS below; docs/unieai/browser-sidepanel.md lists them.
+ *
+ * Approvals: every approval or question the host forwards is queued here and
+ * counted on the toolbar badge. An open panel shows them. With no panel open
+ * an approval of a session the panel started opens the extension's small
+ * prompt window (src/permissions.js `openPromptWindow`, permit.html with
+ * `?approval=<id>`), and one that is waiting when the last panel closes does
+ * too. Answered anywhere, it leaves the queue and its window closes.
+ */
+import * as activity from "./activity.js";
+import { fail } from "./errors.js";
+import { connectionState, post } from "./native-port.js";
+import { openPromptWindow } from "./permissions.js";
+import * as sessions from "./sessions.js";
+
+export const PANEL_PORT = "unieai-panel";
+export const PANEL_PAGE = "sidepanel.html";
+const CALL_TIMEOUT_MS = 30_000;
+const LONG_CALL_TIMEOUT_MS = 90_000;
+const BADGE_COLOR = "#c5221f";
+
+/** Connected panel pages. */
+const ports = new Set();
+/** id -> { resolve, reject, timer } of calls waiting for the host. */
+const calls = new Map();
+let callSeq = 0;
+/** requestId -> approval (what the host sent) + { windowId, opening, receivedAt } */
+const approvals = new Map();
+/** The relay's last `server` event. */
+let serverState = null;
+/** threadId -> { activeTurnId, updatedAt } as the notifications tell it. */
+const threadState = new Map();
+
+const hostReady = () => {
+  const state = connectionState();
+  return state.connected && state.helloAcked && state.features.includes("panel");
+};
+
+/** Whether `sender` is this extension's side panel document. */
+export function isPanelSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) return false;
+  try {
+    const url = new URL(sender.url);
+    return url.origin === new URL(chrome.runtime.getURL("")).origin && url.pathname === `/${PANEL_PAGE}`;
+  } catch {
+    return false;
+  }
+}
+
+function broadcast(event, data) {
+  for (const port of [...ports]) {
+    try {
+      port.postMessage({ event, data });
+    } catch {
+      ports.delete(port);
+    }
+  }
+}
+
+/** Call the host's relay. */
+function hostCall(method, params = {}, timeoutMs = CALL_TIMEOUT_MS) {
+  if (!hostReady()) {
+    const state = connectionState();
+    if (state.connected && state.helloAcked) return Promise.reject(fail("host_too_old", "The UnieAI Code native host is older than the extension. Run `unieai browser install` again, then reload the extension."));
+    return Promise.reject(fail("host_unavailable", "The extension is not connected to UnieAI Code on this computer. Check that UnieAI Code is installed (`unieai browser install`)."));
+  }
+  const id = ++callSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      calls.delete(id);
+      reject(fail("timeout", `UnieAI Code did not answer ${method} in time.`));
+    }, timeoutMs);
+    calls.set(id, { resolve, reject, timer });
+    if (!post({ type: "panel_request", id, method, params })) {
+      clearTimeout(timer);
+      calls.delete(id);
+      reject(fail("host_unavailable", "The connection to UnieAI Code closed."));
+    }
+  });
+}
+
+const pick = (source, keys) => Object.fromEntries(keys.filter((key) => source?.[key] !== undefined).map((key) => [key, source[key]]));
+
+// ---------------------------------------------------------------------------
+// Approvals
+
+const publicApproval = ({ windowId, opening, ...rest }) => rest;
+
+function updateBadge() {
+  const count = approvals.size;
+  chrome.action.setBadgeText({ text: count ? String(count) : "" }).catch(() => {});
+  if (count) chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR }).catch(() => {});
+}
+
+function showFallback(entry) {
+  if (!entry.owned) return;
+  const url = chrome.runtime.getURL(`permit.html?approval=${encodeURIComponent(entry.requestId)}`);
+  openPromptWindow(entry, url, () => approvals.has(entry.requestId)).catch((error) => console.warn("approval window did not open:", error?.message ?? error));
+}
+
+function addApproval(data) {
+  const entry = { ...data, receivedAt: Date.now(), windowId: null, opening: null };
+  approvals.set(data.requestId, entry);
+  updateBadge();
+  broadcast("approval", { action: "added", approval: publicApproval(entry) });
+  if (!ports.size) showFallback(entry);
+}
+
+function removeApproval(requestId, reason = "answered") {
+  const entry = approvals.get(requestId);
+  if (!entry) return;
+  approvals.delete(requestId);
+  if (entry.windowId != null) chrome.windows.remove(entry.windowId).catch(() => {});
+  entry.windowId = null;
+  updateBadge();
+  broadcast("approval", { action: "resolved", requestId, reason });
+}
+
+if (globalThis.chrome?.windows?.onRemoved) {
+  chrome.windows.onRemoved.addListener((windowId) => {
+    for (const entry of approvals.values()) if (entry.windowId === windowId) entry.windowId = null;
+  });
+}
+
+/** For the prompt window: one approval, or null once it is answered. */
+export const getApproval = (requestId) => {
+  const entry = approvals.get(String(requestId));
+  return entry ? publicApproval(entry) : null;
+};
+
+/** Answer an approval or question (from the panel or the prompt window). */
+export async function answerApproval(requestId, answer = {}) {
+  const id = String(requestId ?? "");
+  if (!approvals.has(id)) return false;
+  const params = { requestId: id, ...pick(answer, ["decision", "answers"]) };
+  const result = await hostCall("answer", params);
+  removeApproval(id);
+  return Boolean(result?.answered);
+}
+
+/** Pending approvals, oldest first. */
+export const listApprovals = () => [...approvals.values()].sort((a, b) => a.receivedAt - b.receivedAt).map(publicApproval);
+
+// ---------------------------------------------------------------------------
+// From the host
+
+/** A `panel_response` or `panel_event` frame (native-port.js `onPanel`). */
+export function onHostMessage(message) {
+  if (message.type === "panel_response") {
+    const call = calls.get(message.id);
+    if (!call) return;
+    calls.delete(message.id);
+    clearTimeout(call.timer);
+    if (message.error) call.reject(fail(message.error.code ?? "internal", message.error.message ?? "UnieAI Code refused the request."));
+    else call.resolve(message.result ?? {});
+    return;
+  }
+  const { event, data } = message;
+  switch (event) {
+    case "server":
+      serverState = data ?? null;
+      broadcast("server", serverState);
+      return;
+    case "serverRequest":
+      if (data?.requestId) addApproval(data);
+      return;
+    case "serverRequestResolved":
+      if (data?.requestId) removeApproval(data.requestId, data.reason ?? "answered");
+      return;
+    case "notification": {
+      const threadId = data?.params?.threadId;
+      if (threadId && data.method === "turn/started") threadState.set(threadId, { activeTurnId: data.params.turn?.id ?? data.params.turnId ?? null, updatedAt: Date.now() });
+      if (threadId && data.method === "turn/completed") threadState.set(threadId, { activeTurnId: null, updatedAt: Date.now(), lastTurn: { id: data.params.turn?.id ?? null, status: data.params.turn?.status ?? null, stoppedByUser: Boolean(data.stoppedByUser) } });
+      broadcast("notification", data);
+      return;
+    }
+    default:
+      broadcast(event, data);
+  }
+}
+
+/** The host acknowledged the hello: tell it whether a panel is open. */
+export function onHostReady() {
+  broadcast("host", hostSummary());
+  if (hostReady() && ports.size) hostCall("presence", { open: true }).catch(() => {});
+}
+
+/** The host went away: its calls fail, and its approvals will be asked again by the next host. */
+export function onHostDisconnect() {
+  for (const [id, call] of calls) {
+    clearTimeout(call.timer);
+    call.reject(fail("host_unavailable", "The connection to UnieAI Code closed."));
+    calls.delete(id);
+  }
+  for (const requestId of [...approvals.keys()]) removeApproval(requestId, "disconnected");
+  serverState = null;
+  broadcast("host", hostSummary());
+}
+
+function hostSummary() {
+  const state = connectionState();
+  return {
+    connected: Boolean(state.connected && state.helloAcked),
+    panel: state.features.includes("panel"),
+    version: state.host?.version ?? null,
+    error: state.lastError ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The page's operations
+
+async function snapshot() {
+  let relay = null;
+  if (hostReady()) relay = await hostCall("state").catch((error) => ({ error: { code: error.code ?? "internal", message: error.message } }));
+  return {
+    extension: { version: chrome.runtime.getManifest().version },
+    host: hostSummary(),
+    server: relay?.server ?? serverState,
+    relay,
+    threads: Object.fromEntries(threadState),
+    approvals: listApprovals(),
+    browserSessions: sessions.listSessions(),
+    activitySessions: activity.sessions(),
+  };
+}
+
+const OPS = {
+  hello: () => snapshot(),
+  snapshot: () => snapshot(),
+  connect: () => hostCall("connect", {}, LONG_CALL_TIMEOUT_MS),
+  "threads.list": (params) => hostCall("threads.list", pick(params, ["cursor", "limit", "searchTerm"])),
+  "models.list": () => hostCall("models.list", {}, LONG_CALL_TIMEOUT_MS),
+  "folder.check": (params) => hostCall("folder.check", pick(params, ["path"])),
+  "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort"]), LONG_CALL_TIMEOUT_MS),
+  "turn.send": (params) => hostCall("turn.start", pick(params, ["threadId", "text"])),
+  "turn.steer": (params) => hostCall("turn.steer", pick(params, ["threadId", "text", "expectedTurnId"])),
+  "turn.stop": (params) => hostCall("turn.interrupt", pick(params, ["threadId", "turnId"])),
+  "thread.watch": (params) => hostCall("thread.watch", pick(params, ["threadId"])),
+  "thread.unwatch": (params) => hostCall("thread.unwatch", pick(params, ["threadId"])),
+  "history.page": (params) => hostCall("turns.list", pick(params, ["threadId", "cursor", "limit"])),
+  "approval.answer": (params) => answerApproval(params?.requestId, params),
+  activity: (params) => activity.list(pick(params, ["sessionId", "threadId", "sinceSeq", "limit"])),
+};
+
+function setPresence(open) {
+  if (hostReady()) hostCall("presence", { open }).catch(() => {});
+  if (!open) for (const entry of approvals.values()) showFallback(entry);
+}
+
+function onPortMessage(port, message) {
+  const id = message?.id;
+  const op = typeof message?.op === "string" && Object.hasOwn(OPS, message.op) ? OPS[message.op] : null;
+  const reply = (payload) => {
+    try {
+      port.postMessage({ id, ...payload });
+    } catch {}
+  };
+  if (!op) {
+    reply({ ok: false, code: "invalid_params", message: `Unknown operation ${message?.op}.` });
+    return;
+  }
+  const params = message.params && typeof message.params === "object" && !Array.isArray(message.params) ? message.params : {};
+  Promise.resolve()
+    .then(() => op(params))
+    .then(
+      (value) => reply({ ok: true, value: value ?? null }),
+      (error) => reply({ ok: false, code: error?.code ?? "internal", message: String(error?.message ?? error) }),
+    );
+}
+
+/** Accept a panel page's port (background.js `chrome.runtime.onConnect`). Returns false when it is not one. */
+export function acceptPort(port) {
+  if (port.name !== PANEL_PORT) return false;
+  if (!isPanelSender(port.sender)) {
+    port.disconnect();
+    return true;
+  }
+  ports.add(port);
+  if (ports.size === 1) setPresence(true);
+  port.onMessage.addListener((message) => onPortMessage(port, message));
+  port.onDisconnect.addListener(() => {
+    if (!ports.delete(port)) return;
+    if (!ports.size) setPresence(false);
+  });
+  return true;
+}
+
+/** Browser sessions changed (opened, closed, stopped). */
+export function sessionsChanged() {
+  if (ports.size) broadcast("sessions", sessions.listSessions());
+}
+
+activity.onActivity((entry) => {
+  if (ports.size) broadcast("activity", entry);
+});
+
+/** For the end-to-end tests and the worker's console. */
+export const debugState = () => ({ ports: ports.size, approvals: [...approvals.values()].map((entry) => ({ requestId: entry.requestId, owned: entry.owned, method: entry.method, windowOpen: entry.windowId != null })), calls: calls.size });

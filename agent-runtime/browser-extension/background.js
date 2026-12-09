@@ -11,17 +11,29 @@
  * `{ ok: false, code, message }`, and tells them `{ type: "ui.changed" }`
  * when sessions, site requests or notes change. Messages from anything but
  * this extension's pages are ignored.
+ *
+ * The toolbar button opens the side panel (sidepanel.html); its long-lived
+ * port is handled in src/panel.js, which accepts only that page. Every
+ * request a session runs is recorded for the panel (src/activity.js).
  */
+import * as activity from "./src/activity.js";
 import { cleanupLeftovers } from "./src/cdp.js";
 import { fail, toWireError } from "./src/errors.js";
 import { dispatch } from "./src/handlers/index.js";
 import * as user from "./src/handlers/user.js";
 import { connect, connectionState, PROTOCOL, RECONNECT_ALARM, startNativePort } from "./src/native-port.js";
 import * as permissions from "./src/permissions.js";
+import * as panel from "./src/panel.js";
 import { loadBlockedHosts, refusal, siteOf } from "./src/policy.js";
 import * as sessions from "./src/sessions.js";
 
 const POINT_COMMAND = "point-at-element";
+
+// The toolbar button opens the side panel. Set on every start: it is stored, but an update may reset it.
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => console.warn("side panel behaviour not set:", error?.message ?? error));
+chrome.runtime.onConnect.addListener((port) => {
+  if (!panel.acceptPort(port)) port.disconnect();
+});
 
 chrome.runtime.onStartup.addListener(() => connect());
 chrome.runtime.onInstalled.addListener(() => connect());
@@ -50,6 +62,7 @@ sessions.onChange(() => {
   permissions.pruneSessions(isOpen);
   user.pruneNotes(isOpen);
   broadcast();
+  panel.sessionsChanged();
 });
 permissions.onChange(broadcast);
 user.onNotes(broadcast);
@@ -123,6 +136,9 @@ const HANDLERS = {
   "ui.answer": ({ id, choice }) => permissions.answer(id, choice),
   "permit.get": ({ id }) => permissions.getRequest(id),
   "permit.answer": ({ id, choice }) => permissions.answer(id, choice),
+  // The prompt window standing in for a closed side panel (src/panel.js).
+  "approval.get": ({ requestId }) => panel.getApproval(requestId),
+  "approval.answer": ({ requestId, decision, answers }) => panel.answerApproval(requestId, { decision, answers }),
 };
 
 const fromOwnPage = (sender) => sender?.id === chrome.runtime.id && typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL(""));
@@ -140,13 +156,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // For the service worker's DevTools console and the end-to-end tests: the live modules.
-globalThis.unieai = { sessions, permissions, user };
+globalThis.unieai = { sessions, permissions, user, panel, activity };
 
 startNativePort({
-  dispatch,
+  dispatch: activity.observe(dispatch, sessions.getSession),
   toWireError,
-  onSessionOpen: sessions.openSession,
-  onSessionClose: sessions.closeSession,
-  onDisconnect: sessions.closeAllSessions,
-  whenReady: cleanupLeftovers(),
+  onSessionOpen: (id, client) => {
+    activity.sessionOpened(id, client);
+    return sessions.openSession(id, client);
+  },
+  onSessionClose: (id) => {
+    activity.sessionClosed(id);
+    return sessions.closeSession(id);
+  },
+  onDisconnect: () => {
+    panel.onHostDisconnect();
+    for (const session of sessions.listSessions()) activity.sessionClosed(session.id);
+    return sessions.closeAllSessions();
+  },
+  onReady: panel.onHostReady,
+  onPanel: panel.onHostMessage,
+  whenReady: Promise.all([cleanupLeftovers(), activity.restore()]),
 });

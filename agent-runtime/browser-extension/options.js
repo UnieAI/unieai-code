@@ -18,10 +18,10 @@ const SAVED_SHOWN_MS = 1500;
 function renderAllowed(sites) {
   const items = sites.map((origin) =>
     el("li", { class: "row" }, [
-      el("span", { class: "grow ellipsis", text: origin, title: origin }),
+      el("span", { class: "grow ellipsis site", text: origin, title: origin }),
       el("button", {
         type: "button",
-        class: "quiet",
+        class: "ghost",
         text: t("optionsRemove"),
         "aria-label": t("optionsRemoveLabel", origin),
         "data-origin": origin,

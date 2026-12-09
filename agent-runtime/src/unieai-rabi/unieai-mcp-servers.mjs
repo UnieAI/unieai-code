@@ -81,6 +81,33 @@ export function studioMcpServer({ gatewayBaseUrl, gatewayApiKey, env = process.e
   };
 }
 
+/** Name of the browser bridge's MCP server (src/unieai-browser/protocol.mjs MCP_SERVER_NAME). */
+export const BROWSER_SERVER_NAME = "unieai_browser";
+
+/** Whether an ACP stdio server is the browser bridge's MCP server: by name, or by its command line. */
+export function isBrowserServer(server) {
+  if (!server || server.url || server.type === "http") return false;
+  if (server.name === BROWSER_SERVER_NAME) return true;
+  const args = (server.args ?? []).map(String);
+  const browserMcp = args.some((arg, index) => arg === "browser" && args[index + 1] === "mcp");
+  return browserMcp || (args.some((arg) => /unieai-browser\.mjs$/.test(arg)) && args.includes("mcp"));
+}
+
+/**
+ * The servers, with the browser bridge's told which thread it serves
+ * (`UNIEAI_BROWSER_THREAD`): rabi starts MCP servers per session with the
+ * env given here, so the browser can tie its session (tab group, activity)
+ * to the thread, and pick the browser whose side panel started it.
+ */
+export function withBrowserThread(servers, threadId) {
+  if (!threadId) return servers;
+  return servers.map((server) => {
+    if (!isBrowserServer(server)) return server;
+    const env = (server.env ?? []).filter((entry) => entry?.name !== "UNIEAI_BROWSER_THREAD");
+    return { ...server, env: [...env, { name: "UNIEAI_BROWSER_THREAD", value: String(threadId) }] };
+  });
+}
+
 /** The configured servers, with Studio's unless one of that name is configured. */
 export function sessionMcpServers({ configured = [], studio = null }) {
   if (!studio || configured.some((server) => server.name === STUDIO_SERVER_NAME)) return configured;

@@ -13,12 +13,18 @@
  *
  * A page sets its own title, so for a tab the host is the headline and the
  * title only a line under it.
+ *
+ * With `?approval=<id>` it asks instead for a side panel session's command
+ * or file change while no side panel is open (src/panel.js), under the same
+ * pointer-only rules. A question from the agent is answered in the panel:
+ * this window only offers to open it.
  */
 import { $, applyI18n, el, hostOf, send as ask, siteExtras, t } from "./ui-common.js";
 
 const ARM_DELAY_MS = 800;
 const armedAt = performance.now() + ARM_DELAY_MS;
 const id = new URLSearchParams(location.search).get("id");
+const approvalId = new URLSearchParams(location.search).get("approval");
 
 // The buttons look inactive until they take clicks.
 setTimeout(() => document.body.classList.add("armed"), ARM_DELAY_MS);
@@ -54,7 +60,7 @@ function setText(selector, text, { title = false } = {}) {
 }
 
 function showAnswered() {
-  for (const view of ["#site-view", "#tab-view", "#hint", "#error"]) $(view).classList.add("hidden");
+  for (const view of ["#site-view", "#tab-view", "#approval-view", "#hint", "#error"]) $(view).classList.add("hidden");
   $("#answered").classList.remove("hidden");
   fitWindow();
   setTimeout(() => window.close(), 1200);
@@ -103,6 +109,30 @@ function render(request) {
   fitWindow();
 }
 
+/** The browser window the side panel opens in: the last normal one (this prompt is a popup window). */
+let panelWindowId = null;
+
+function renderApproval(approval) {
+  chrome.windows
+    .getLastFocused({ windowTypes: ["normal"] })
+    .then((window) => (panelWindowId = window.id))
+    .catch(() => {});
+  document.title = t("approvalTitle");
+  const heading = t("approvalHeading", approval.cwd || approval.threadCwd || approval.label || t("sessionUnnamed"));
+  $("#heading").textContent = heading;
+  $("#heading").title = heading;
+  const question = approval.method === "item/tool/requestUserInput";
+  const file = approval.method === "item/fileChange/requestApproval";
+  $("#approval-body").textContent = t(question ? "approvalQuestionBody" : file ? "approvalFileBody" : "approvalCommandBody");
+  setText("#approval-command", question ? approval.questions?.[0]?.question ?? "" : file ? approval.grantRoot ?? "" : approval.command ?? "", { title: true });
+  setText("#approval-reason", approval.reason ?? "", { title: true });
+  $("#approval-actions").classList.toggle("hidden", question);
+  $("#approval-open").classList.toggle("hidden", !question);
+  $("#approval-view").classList.remove("hidden");
+  $("#hint").classList.toggle("hidden", question);
+  fitWindow();
+}
+
 /** A click from a pointing device the person moved: not a script's, not the keyboard's. */
 const pointerClick = (event) => event.isTrusted && (event.pointerType === "mouse" || event.pointerType === "pen" || event.pointerType === "touch" || event.detail > 0);
 
@@ -110,13 +140,20 @@ let answering = false;
 document.addEventListener(
   "click",
   async (event) => {
-    const button = event.target.closest?.("button[data-choice]");
+    const button = event.target.closest?.("button[data-choice], button[data-decision], button[data-open-panel]");
     if (!button || answering) return;
     if (!pointerClick(event) || performance.now() < armedAt) return;
+    if (button.dataset.openPanel !== undefined) {
+      // chrome.sidePanel.open needs the click's user gesture, so it is called before any await.
+      if (panelWindowId == null) return showFailed();
+      chrome.sidePanel.open({ windowId: panelWindowId }).then(() => window.close(), showFailed);
+      return;
+    }
     answering = true;
     $("#error").classList.add("hidden");
     try {
-      await ask("permit.answer", { id, choice: button.dataset.choice });
+      if (button.dataset.decision) await ask("approval.answer", { requestId: approvalId, decision: button.dataset.decision });
+      else await ask("permit.answer", { id, choice: button.dataset.choice });
       showAnswered();
     } catch {
       answering = false;
@@ -151,7 +188,7 @@ for (const type of ["keydown", "keypress", "keyup"]) {
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type !== "ui.changed") return;
-  ask("permit.get", { id })
+  ask(approvalId ? "approval.get" : "permit.get", approvalId ? { requestId: approvalId } : { id })
     .then((request) => {
       if (!request) showAnswered();
     })
@@ -159,6 +196,12 @@ chrome.runtime.onMessage.addListener((message) => {
 });
 
 applyI18n();
-ask("permit.get", { id })
-  .then((request) => (request ? render(request) : showAnswered()))
-  .catch(() => showFailed());
+if (approvalId) {
+  ask("approval.get", { requestId: approvalId })
+    .then((approval) => (approval ? renderApproval(approval) : showAnswered()))
+    .catch(() => showFailed());
+} else {
+  ask("permit.get", { id })
+    .then((request) => (request ? render(request) : showAnswered()))
+    .catch(() => showFailed());
+}

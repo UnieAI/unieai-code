@@ -413,7 +413,7 @@ async function reap(needle, timeoutMs = 5000) {
  *   `targets()`, `pageTarget(urlPart)`, `pageEval(urlPart, expression)`, `clickInPage(urlPart, selector)`, `extensionEval(expression)`,
  *   `home`, `profile`, `close()` (resolves to the processes that outlived it, none expected).
  */
-export async function startHarness({ routes = {}, chrome = findChrome(), headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1", readyTimeoutMs = 30_000, browserArgs = [] } = {}) {
+export async function startHarness({ routes = {}, chrome = findChrome(), headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1", readyTimeoutMs = 30_000, browserArgs = [], browserEnv = {} } = {}) {
   if (!chrome) throw new Error("No Chrome for Testing found; set UNIEAI_BROWSER_E2E_CHROME or install one with Playwright.");
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const home = path.join(root, "home");
@@ -470,7 +470,8 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
       ...browserArgs,
       "about:blank",
     ];
-    resources.browser = spawn(chrome, args, { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home) });
+    // `browserEnv` reaches the native host too: Chrome starts it with its own environment.
+    resources.browser = spawn(chrome, args, { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: childEnv(home, browserEnv) });
     let browserLog = "";
     resources.browser.stderr.setEncoding("utf8");
     resources.browser.stderr.on("data", (chunk) => {
@@ -581,6 +582,16 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
             stop();
             await send("Runtime.disable").catch(() => {});
           }
+        });
+      },
+      /** Evaluate `expression` in an extension page (the side panel, the prompt window) whose URL contains `urlPart`. */
+      async extensionPageEval(urlPart, expression, { userGesture = false } = {}) {
+        const target = (await targets()).find((entry) => entry.type === "page" && entry.url.startsWith(`chrome-extension://${EXTENSION_ID}/`) && entry.url.includes(urlPart));
+        if (!target) throw new Error(`no extension page with ${urlPart}`);
+        return withTarget(target.targetId, async (send) => {
+          const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture });
+          if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+          return result.value;
         });
       },
       /** Evaluate in the extension's service worker (for test setup such as the block list). */

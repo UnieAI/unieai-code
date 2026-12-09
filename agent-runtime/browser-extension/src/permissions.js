@@ -185,34 +185,44 @@ async function windowPlacement() {
   return {};
 }
 
-/** Open the request's window unless it is open. */
-async function showWindow(request) {
-  if (request.windowId != null) {
+/**
+ * Open `entry`'s window (an extension page at `url`) unless it is open, and
+ * keep its id in `entry.windowId`. `isLive()` says whether the entry still
+ * wants it once the window exists. Also used by the side panel's approval
+ * fallback (src/panel.js), which asks in this same kind of window.
+ */
+export async function openPromptWindow(entry, url, isLive) {
+  if (entry.windowId != null) {
     try {
-      await chrome.windows.update(request.windowId, { focused: true, drawAttention: true });
+      await chrome.windows.update(entry.windowId, { focused: true, drawAttention: true });
       return;
     } catch {
-      request.windowId = null;
+      entry.windowId = null;
     }
   }
-  if (request.opening) return request.opening;
-  request.opening = (async () => {
+  if (entry.opening) return entry.opening;
+  entry.opening = (async () => {
     try {
       const created = await chrome.windows.create({
-        url: chrome.runtime.getURL(`permit.html?id=${request.id}`),
+        url,
         type: "popup",
         width: WINDOW_WIDTH,
         height: WINDOW_HEIGHT,
         focused: true,
         ...(await windowPlacement()),
       });
-      if (requests.has(request.id)) request.windowId = created.id;
+      if (isLive()) entry.windowId = created.id;
       else chrome.windows.remove(created.id).catch(() => {});
     } finally {
-      request.opening = null;
+      entry.opening = null;
     }
   })();
-  return request.opening;
+  return entry.opening;
+}
+
+/** Open the request's window unless it is open. */
+function showWindow(request) {
+  return openPromptWindow(request, chrome.runtime.getURL(`permit.html?id=${request.id}`), () => requests.has(request.id));
 }
 
 if (globalThis.chrome?.windows?.onRemoved) {

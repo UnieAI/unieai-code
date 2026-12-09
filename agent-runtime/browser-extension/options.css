@@ -1,0 +1,117 @@
+/* Copyright (c) 2026 UnieAI. All rights reserved. */
+/* options.css — the settings page; tokens and components come from ui.css. */
+
+body.options {
+  min-height: 100vh;
+}
+
+.options main {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 40px 24px 32px;
+}
+
+.options .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 28px;
+}
+
+.options .brand img {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.options h1 {
+  font-size: 19px;
+  line-height: 1.3;
+}
+
+.options section + section {
+  margin-top: 32px;
+}
+
+.options h2 {
+  font-size: var(--fs);
+  margin-bottom: 4px;
+}
+
+/* Heading with the "Saved" note on its right. */
+.options .section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.options .saved {
+  margin-left: auto;
+  font-size: var(--fs-2);
+}
+
+.options .list {
+  margin-top: 8px;
+}
+
+.options .row .site {
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+.options .after {
+  margin-top: 8px;
+}
+
+.options textarea {
+  display: block;
+  width: 100%;
+  min-height: 132px;
+  margin-top: 10px;
+  resize: vertical;
+  font-family: var(--mono);
+  line-height: 1.6;
+  padding: 8px 10px;
+}
+
+/* Checkbox with its label and a hint under the label. */
+.options .check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 8px;
+  cursor: pointer;
+}
+
+.options .check input {
+  margin-top: 3px;
+}
+
+.options .check .hint {
+  display: block;
+  margin-top: 2px;
+}
+
+.options .shortcut {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
+/* The company mark is one colour, so it is a mask filled with the secondary text colour. */
+.options .maker {
+  margin-top: 48px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.maker-logo {
+  display: block;
+  width: 35px;
+  height: 18px;
+  background: var(--fg-secondary);
+  -webkit-mask: url("icons/unieai.png") left center / contain no-repeat;
+  mask: url("icons/unieai.png") left center / contain no-repeat;
+}
