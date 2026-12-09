@@ -236,7 +236,13 @@ pub async fn run_browser_command(command: BrowserCommand) -> anyhow::Result<()> 
             if install.no_mcp {
                 return Ok(());
             }
-            let line = register_mcp_server(&codex_home).await.context(
+            // Not canonicalized: nvm-windows reaches the npm prefix through a
+            // symlink, and resolving it would pin the path to one Node version.
+            let (command, warning) = mcp_command(cfg!(windows).then(std::env::current_exe));
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            let line = register_mcp_server(&codex_home, &command).await.context(
                 "the browser host is installed, but adding the MCP server to config.toml failed",
             )?;
             say(install.json, &line);
@@ -403,15 +409,66 @@ fn mcp_server_args(codex_home: &Path, default_home: Option<&Path>) -> anyhow::Re
     Ok(args)
 }
 
+/// The command `install` registers. Elsewhere the bare `unieai`, which
+/// resolves through PATH when a session starts the server, so the entry
+/// survives updates and moves of the install. On Windows (`exe` given: this
+/// executable's path) the absolute path, since npm installs only
+/// `unieai.cmd` there and the uac engine resolves commands without PATHEXT,
+/// so it would not find a bare `unieai`. Without a usable path it falls back
+/// to the bare name, with a warning to show.
+fn mcp_command(exe: Option<std::io::Result<PathBuf>>) -> (String, Option<String>) {
+    let why = match exe {
+        None => return (MCP_COMMAND.to_string(), None),
+        Some(Ok(exe)) => match exe.to_str() {
+            Some(exe) => return (without_verbatim_prefix(exe), None),
+            None => format!("{} is not valid UTF-8", exe.display()),
+        },
+        Some(Err(err)) => err.to_string(),
+    };
+    (
+        MCP_COMMAND.to_string(),
+        Some(format!(
+            "warning: cannot name this executable in config.toml ({why}); the MCP server runs \
+             `{MCP_COMMAND}` from PATH, which the uac engine on Windows does not find."
+        )),
+    )
+}
+
+/// `path` without a `\\?\` verbatim prefix (present when the executable was
+/// started by such a path), which not every program that starts the command
+/// accepts.
+fn without_verbatim_prefix(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
+}
+
+/// Whether `command` runs this CLI: the bare `unieai`, or an absolute path to
+/// a `unieai` or `codex` executable (`.exe` allowed, any case). Both forms
+/// count on every platform, since config.toml may be shared between machines.
+fn is_cli_command(command: &str) -> bool {
+    if command == MCP_COMMAND {
+        return true;
+    }
+    let absolute = command.starts_with(['/', '\\'])
+        || matches!(command.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    let file = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    absolute && (stem == MCP_COMMAND || stem == "codex")
+}
+
 /// The entry `install` writes, built as `unieai mcp add unieai_browser --
-/// unieai browser mcp [--home DIR]` builds it. The bare `unieai` resolves
-/// through PATH when a session starts the server, so the entry survives
-/// updates and moves of the install.
-fn mcp_server_entry(args: Vec<String>) -> McpServerConfig {
+/// <command> browser mcp [--home DIR]` builds it.
+fn mcp_server_entry(command: String, args: Vec<String>) -> McpServerConfig {
     McpServerConfig {
         auth: Default::default(),
         transport: McpServerTransportConfig::Stdio {
-            command: MCP_COMMAND.to_string(),
+            command,
             args,
             env: None,
             env_vars: Vec::new(),
@@ -437,8 +494,9 @@ fn mcp_server_entry(args: Vec<String>) -> McpServerConfig {
     }
 }
 
-/// Whether `server` runs what `install` registers: `unieai browser mcp`, or
-/// `unieai browser mcp --home DIR` for any DIR, with no environment or working
+/// Whether `server` runs what `install` registers: `<cli> browser mcp`, or
+/// `<cli> browser mcp --home DIR` for any DIR (see [`is_cli_command`]), with
+/// no environment or working
 /// directory of its own. Settings about how the tools are used (enabled,
 /// timeouts, approvals) do not make it the user's.
 fn is_installed_entry(server: &McpServerConfig) -> bool {
@@ -451,7 +509,7 @@ fn is_installed_entry(server: &McpServerConfig) -> bool {
             cwd,
         } => {
             let (head, rest) = args.split_at(args.len().min(MCP_ARGS.len()));
-            command == MCP_COMMAND
+            is_cli_command(command)
                 && head.iter().map(String::as_str).eq(MCP_ARGS)
                 && match rest {
                     [] => true,
@@ -476,26 +534,55 @@ fn describe_server(server: &McpServerConfig) -> String {
     }
 }
 
-/// Add the MCP server unless one of that name is configured already (any
-/// form of it is left exactly as it is). Returns the line to show.
-async fn register_mcp_server(codex_home: &Path) -> anyhow::Result<String> {
+/// `existing` running `command` instead, when it is the entry `install`
+/// writes but names the CLI otherwise (an install that has since moved, or
+/// another machine's path). Its arguments and settings stay.
+fn with_command(existing: &McpServerConfig, command: &str) -> Option<McpServerConfig> {
+    if !is_installed_entry(existing) {
+        return None;
+    }
+    let mut entry = existing.clone();
+    match &mut entry.transport {
+        McpServerTransportConfig::Stdio { command: old, .. } if old != command => {
+            *old = command.to_string();
+            Some(entry)
+        }
+        _ => None,
+    }
+}
+
+/// Add the MCP server running `command`, or point the entry `install` wrote
+/// at `command`; any other entry of that name is left exactly as it is.
+/// Returns the line to show.
+async fn register_mcp_server(codex_home: &Path, command: &str) -> anyhow::Result<String> {
     let servers = load_global_mcp_servers(codex_home)
         .await
         .with_context(|| format!("failed to read {}", config_toml(codex_home).display()))?;
-    if let Some(existing) = servers.get(MCP_SERVER_NAME) {
-        return Ok(format!(
-            "MCP server `{MCP_SERVER_NAME}` is already configured (`{}`); left it as it is.",
-            describe_server(existing)
-        ));
-    }
-    let entry = mcp_server_entry(mcp_server_args(codex_home, default_home().as_deref())?);
+    let (entry, done) = match servers.get(MCP_SERVER_NAME) {
+        None => (
+            mcp_server_entry(
+                command.to_string(),
+                mcp_server_args(codex_home, default_home().as_deref())?,
+            ),
+            "Added MCP server",
+        ),
+        Some(existing) => match with_command(existing, command) {
+            Some(entry) => (entry, "Updated MCP server"),
+            None => {
+                return Ok(format!(
+                    "MCP server `{MCP_SERVER_NAME}` is already configured (`{}`); left it as it is.",
+                    describe_server(existing)
+                ));
+            }
+        },
+    };
     ConfigEditsBuilder::new(codex_home)
         .set_mcp_server(MCP_SERVER_NAME, &entry)?
         .apply()
         .await
         .with_context(|| format!("failed to write {}", config_toml(codex_home).display()))?;
     Ok(format!(
-        "Added MCP server `{MCP_SERVER_NAME}` (`{}`) to {}.",
+        "{done} `{MCP_SERVER_NAME}` (`{}`) in {}.",
         describe_server(&entry),
         config_toml(codex_home).display()
     ))

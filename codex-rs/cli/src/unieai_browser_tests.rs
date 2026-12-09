@@ -29,7 +29,10 @@ fn forwarded(args: &[&str]) -> Vec<String> {
 }
 
 fn ours(args: &[&str]) -> McpServerConfig {
-    mcp_server_entry(args.iter().map(ToString::to_string).collect())
+    mcp_server_entry(
+        MCP_COMMAND.to_string(),
+        args.iter().map(ToString::to_string).collect(),
+    )
 }
 
 #[test]
@@ -249,12 +252,32 @@ fn only_the_entries_install_writes_count_as_ours() {
     disabled.tool_timeout_sec = Some(std::time::Duration::from_secs(5));
     assert!(is_installed_entry(&disabled));
 
+    // The absolute path install writes on Windows, as read on any machine.
+    for command in [
+        r"C:\Users\u\AppData\Roaming\npm\node_modules\@unieai\code\vendor\bin\codex.exe",
+        "D:/tools/UNIEAI.EXE",
+        r"\\server\share\unieai.exe",
+        "/opt/homebrew/bin/unieai",
+        "/usr/local/bin/codex",
+    ] {
+        assert!(
+            is_installed_entry(&stdio_server(command, &["browser", "mcp"])),
+            "{command}"
+        );
+    }
+
     for (command, args) in [
         (
             "node",
             &["/dev/agent-runtime/bin/unieai-browser.mjs", "mcp"][..],
         ),
-        ("/opt/homebrew/bin/unieai", &["browser", "mcp"][..]),
+        ("codex", &["browser", "mcp"][..]),
+        ("unieai.exe", &["browser", "mcp"][..]),
+        ("bin/unieai", &["browser", "mcp"][..]),
+        (r"C:\npm\unieai.cmd", &["browser", "mcp"][..]),
+        ("/usr/bin/unieai-dev", &["browser", "mcp"][..]),
+        ("/usr/bin/node", &["browser", "mcp"][..]),
+        (r"C:\bin\codex.exe", &["browser", "mcp", "--verbose"][..]),
         ("unieai", &["browser", "mcp", "--verbose"][..]),
         ("unieai", &["browser", "mcp", "--home"][..]),
         ("unieai", &["browser", "mcp", "--allow-origin", "x"][..]),
@@ -323,6 +346,44 @@ fn the_registered_server_names_the_home_unless_it_is_the_default() {
     );
 }
 
+#[test]
+fn windows_registers_the_executable_path_and_others_the_bare_name() {
+    assert_eq!(mcp_command(/*exe*/ None), ("unieai".to_string(), None));
+    for (exe, written) in [
+        (r"C:\npm\codex.exe", r"C:\npm\codex.exe"),
+        (r"\\?\C:\npm\codex.exe", r"C:\npm\codex.exe"),
+        (r"\\?\UNC\srv\share\codex.exe", r"\\srv\share\codex.exe"),
+    ] {
+        assert_eq!(
+            mcp_command(Some(Ok(PathBuf::from(exe)))),
+            (written.to_string(), None),
+            "{exe}"
+        );
+    }
+
+    let (command, warning) = mcp_command(Some(Err(std::io::Error::other("gone"))));
+    assert_eq!(command, "unieai");
+    assert!(
+        warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("(gone)")),
+        "{warning:?}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let exe = PathBuf::from(OsStr::from_bytes(b"/opt/\xff/unieai"));
+        let (command, warning) = mcp_command(Some(Ok(exe)));
+        assert_eq!(command, "unieai");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("not valid UTF-8")),
+            "{warning:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn install_writes_the_entry_once_and_uninstall_removes_it() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
@@ -330,11 +391,11 @@ async fn install_writes_the_entry_once_and_uninstall_removes_it() -> anyhow::Res
     std::fs::write(&config, "model = \"keep-me\"\n")?;
 
     // A temporary home is never the default one, so the entry names it.
-    let added = register_mcp_server(home.path()).await?;
+    let added = register_mcp_server(home.path(), MCP_COMMAND).await?;
     assert_eq!(
         added,
         format!(
-            "Added MCP server `unieai_browser` (`unieai browser mcp --home {}`) to {}.",
+            "Added MCP server `unieai_browser` (`unieai browser mcp --home {}`) in {}.",
             home.path().display(),
             config.display()
         )
@@ -349,7 +410,7 @@ async fn install_writes_the_entry_once_and_uninstall_removes_it() -> anyhow::Res
     let entry = servers.get(MCP_SERVER_NAME).expect("written");
     assert!(is_installed_entry(entry), "{entry:?}");
 
-    let again = register_mcp_server(home.path()).await?;
+    let again = register_mcp_server(home.path(), MCP_COMMAND).await?;
     assert!(again.contains("already configured"), "{again}");
     assert_eq!(std::fs::read_to_string(&config)?, written);
 
@@ -370,6 +431,53 @@ async fn install_writes_the_entry_once_and_uninstall_removes_it() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn install_points_its_own_entry_at_the_current_executable() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = home.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[mcp_servers.unieai_browser]\n\
+         command = \"unieai\"\n\
+         args = [\"browser\", \"mcp\", \"--home\", \"/srv/h\"]\n\
+         tool_timeout_sec = 5.0\n",
+    )?;
+    let exe = r"C:\Users\u\npm\codex.exe";
+
+    let updated = register_mcp_server(home.path(), exe).await?;
+    assert_eq!(
+        updated,
+        format!(
+            "Updated MCP server `unieai_browser` (`{exe} browser mcp --home /srv/h`) in {}.",
+            config.display()
+        )
+    );
+    let servers = load_global_mcp_servers(home.path()).await?;
+    let entry = servers.get(MCP_SERVER_NAME).expect("written");
+    assert_eq!(
+        entry.transport,
+        stdio_server(exe, &["browser", "mcp", "--home", "/srv/h"]).transport
+    );
+    assert_eq!(
+        entry.tool_timeout_sec,
+        Some(std::time::Duration::from_secs(5))
+    );
+
+    let written = std::fs::read_to_string(&config)?;
+    let again = register_mcp_server(home.path(), exe).await?;
+    assert!(again.contains("already configured"), "{again}");
+    assert_eq!(std::fs::read_to_string(&config)?, written);
+
+    let removed = unregister_mcp_server(home.path()).await?;
+    assert!(
+        removed
+            .as_deref()
+            .is_some_and(|line| line.starts_with("Removed MCP server")),
+        "{removed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_customised_entry_is_neither_replaced_nor_removed() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let config = home.path().join("config.toml");
@@ -378,7 +486,7 @@ async fn a_customised_entry_is_neither_replaced_nor_removed() -> anyhow::Result<
                   args = [\"/src/agent-runtime/bin/unieai-browser.mjs\", \"mcp\"]\n";
     std::fs::write(&config, custom)?;
 
-    let install = register_mcp_server(home.path()).await?;
+    let install = register_mcp_server(home.path(), r"C:\npm\codex.exe").await?;
     assert_eq!(
         install,
         "MCP server `unieai_browser` is already configured \
@@ -410,6 +518,13 @@ fn status_line_names_what_is_configured() {
     assert_eq!(
         mcp_status_line(Some(&ours(&["browser", "mcp", "--home", "/srv/h"]))),
         "MCP server `unieai_browser`: configured (`unieai browser mcp --home /srv/h`)."
+    );
+    assert_eq!(
+        mcp_status_line(Some(&stdio_server(
+            r"C:\npm\codex.exe",
+            &["browser", "mcp"]
+        ))),
+        r"MCP server `unieai_browser`: configured (`C:\npm\codex.exe browser mcp`)."
     );
     assert_eq!(
         mcp_status_line(Some(&stdio_server("node", &["x.mjs", "mcp"]))),
