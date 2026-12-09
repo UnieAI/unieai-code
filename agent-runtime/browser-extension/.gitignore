@@ -1,0 +1,2 @@
+# The repository-wide "Icon?" rule matches "icons" on case-insensitive file systems.
+!icons/

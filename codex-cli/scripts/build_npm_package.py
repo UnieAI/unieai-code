@@ -15,16 +15,22 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 CODEX_CLI_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = CODEX_CLI_ROOT.parent
 AGENT_RUNTIME_ROOT = REPO_ROOT / "agent-runtime"
-# What the uac engine (`/engine uac`) needs at runtime, relative to
-# agent-runtime/. Its npm dependencies (rabi-harness) become the root
-# package's dependencies; see stage_agent_runtime.
+# What the uac engine (`/engine uac`) and `unieai browser` need at runtime,
+# relative to agent-runtime/. Its npm dependencies (rabi-harness) become the
+# root package's dependencies; see stage_agent_runtime.
 AGENT_RUNTIME_FILES = [
     "package.json",
     "bin/unieai-uac-server.mjs",
+    "bin/unieai-browser.mjs",
     "src/config.mjs",
     "src/unieai-billing.mjs",
     "src/app-server",
     "src/unieai-rabi",
+    "src/unieai-browser",
+    # The unpacked extension `unieai browser install` copies out for the
+    # browser to load: every file in it ships (scripts, manifest, pages,
+    # icons).
+    "browser-extension",
 ]
 RESPONSES_API_PROXY_NPM_ROOT = REPO_ROOT / "codex-rs" / "responses-api-proxy" / "npm"
 CODEX_SDK_ROOT = REPO_ROOT / "sdk" / "typescript"
@@ -393,7 +399,7 @@ def pinned_lock_dependencies() -> dict[str, str]:
 
 
 def stage_agent_runtime(staging_dir: Path) -> None:
-    """Copy the uac engine's runtime files, without tests or node_modules."""
+    """Copy AGENT_RUNTIME_FILES (uac engine, `unieai browser`), without tests or node_modules."""
     dest_root = staging_dir / "agent-runtime"
     for relative in AGENT_RUNTIME_FILES:
         src = AGENT_RUNTIME_ROOT / relative

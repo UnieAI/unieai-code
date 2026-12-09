@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extensionName__",
+  "description": "__MSG_extensionDescription__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxXsfakhK3vQLkmfwTMqmwgZ0WAMtI9Lyc0J5kjbQXoyeEvSyYTMT/426J/heVPIaRyfJPi7i+Ha052s4JXZS8IedDAYJ/oLwjSocnSlCdwSm9u71SdBIfvWuwDFjfcBAl5TzmCoSyEPC1SgmTx7tOvuJTooN6we1PeOxGMdMztdGn6NDY4+X8Ev/XrRMBsAifiJHEslcv/6AXcFLRj6CkhPJwTtqSQcL+YtB7PrbBETD7a9w2gNjlfXz9lZG3lMtPTtcaUkMKgDF3ZIJYN1AJZCf0TMjqxsML5t0nxuC/I+0Qs+TuXSno35Vp/GlOeIANtI8eCJKR5ks1kkhCKE1XQIDAQAB",
+  "minimum_chrome_version": "116",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["nativeMessaging", "debugger", "tabs", "tabGroups", "alarms", "storage"],
+  "action": {
+    "default_title": "__MSG_actionTitle__",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "point-at-element": {
+      "suggested_key": {
+        "default": "Alt+Shift+U",
+        "mac": "Alt+Shift+U"
+      },
+      "description": "__MSG_commandPoint__"
+    }
+  }
+}

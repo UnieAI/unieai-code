@@ -1,0 +1,488 @@
+{
+  "extensionName": {
+    "message": "UnieAI Code",
+    "description": "Extension name shown in Chrome."
+  },
+  "extensionDescription": {
+    "message": "讓 UnieAI Code 在你的瀏覽器裡工作：在你交給它的分頁中開網頁、讀取內容並操作。",
+    "description": "Extension description shown in the Chrome extensions page."
+  },
+  "actionTitle": {
+    "message": "UnieAI Code 瀏覽器操作",
+    "description": "Tooltip of the toolbar button."
+  },
+  "commandPoint": {
+    "message": "在頁面上指給 UnieAI Code 看",
+    "description": "Description of the keyboard shortcut that starts pointing at an element."
+  },
+  "bannerContinue": {
+    "message": "好了，繼續",
+    "description": "Banner button: the user did what was asked and hands control back."
+  },
+  "bannerSend": {
+    "message": "送出",
+    "description": "Banner button that sends the typed text."
+  },
+  "bannerCancel": {
+    "message": "取消",
+    "description": "Banner button that cancels pointing."
+  },
+  "bannerPickHint": {
+    "message": "點一下你要指的地方。按 Esc 取消。",
+    "description": "Banner text while the user picks an element."
+  },
+  "bannerPointedAt": {
+    "message": "你選了",
+    "description": "Banner text before the description of the picked element."
+  },
+  "bannerTextPlaceholder": {
+    "message": "輸入你的回答",
+    "description": "Placeholder of the answer field in the banner."
+  },
+  "bannerNotePlaceholder": {
+    "message": "補充說明（選填）",
+    "description": "Placeholder of the note field after pointing at an element."
+  },
+  "permitTitle": {
+    "message": "UnieAI Code：允許網站",
+    "description": "Title of the site permission window."
+  },
+  "permitTabTitle": {
+    "message": "UnieAI Code：交出分頁",
+    "description": "Title of the tab hand-over window."
+  },
+  "permitSiteHeading": {
+    "message": "要讓 $session$ 在這個網站上操作嗎？",
+    "description": "Heading of the site permission window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitSiteBody": {
+    "message": "它會以你登入的身分，在這個網站開頁面並操作。之後可在設定中更改。",
+    "description": "Explains what allowing a site means."
+  },
+  "permitAllowSession": {
+    "message": "這次允許",
+    "description": "Button: allow the site for this session only."
+  },
+  "permitAllowAlways": {
+    "message": "一律允許",
+    "description": "Button: allow the site now and later."
+  },
+  "permitDeny": {
+    "message": "不允許",
+    "description": "Button: refuse the site for this session."
+  },
+  "permitTabHeading": {
+    "message": "要把這個分頁交給 $session$ 嗎？",
+    "description": "Heading of the tab hand-over window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitTabBody": {
+    "message": "它會讀取並操作這個分頁。隨時可從工具列圖示停止。",
+    "description": "Explains what handing over a tab means."
+  },
+  "permitTabYes": {
+    "message": "交出這個分頁",
+    "description": "Button: hand over the tab."
+  },
+  "permitTabNo": {
+    "message": "不交出",
+    "description": "Button: keep the tab."
+  },
+  "permitMouseOnly": {
+    "message": "請用滑鼠點選。要用鍵盤，請從工具列圖示回答。",
+    "description": "Hint in the permission window."
+  },
+  "permitAnswered": {
+    "message": "已回答。",
+    "description": "Shown when the request no longer waits."
+  },
+  "sessionUnnamed": {
+    "message": "UnieAI Code",
+    "description": "Stands for a session without a name in sentences."
+  },
+  "popupConnected": {
+    "message": "已連線",
+    "description": "Connection state."
+  },
+  "popupConnecting": {
+    "message": "正在連線到 UnieAI Code…",
+    "description": "Connection state while the native host starts."
+  },
+  "popupHostMissing": {
+    "message": "這個瀏覽器還沒設定。在終端機執行 `unieai browser install`，再按「重試」。",
+    "description": "The native host manifest is missing."
+  },
+  "popupForbidden": {
+    "message": "這份擴充功能不被接受。執行 `unieai browser install`，從它顯示的資料夾重新載入。",
+    "description": "The native host refuses this extension id."
+  },
+  "popupMismatch": {
+    "message": "版本不一致。執行 `unieai browser install`，再重新載入擴充功能。",
+    "description": "Protocol or version mismatch."
+  },
+  "popupDisconnected": {
+    "message": "原因：$error$",
+    "description": "Connection failed for another reason.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "Native host has exited."
+      }
+    }
+  },
+  "popupNotConnected": {
+    "message": "未連線",
+    "description": "Connection state when the native host is not reachable."
+  },
+  "popupRetry": {
+    "message": "重試",
+    "description": "Button: connect again."
+  },
+  "popupSessions": {
+    "message": "工作階段",
+    "description": "Heading of the session list."
+  },
+  "popupNoSessions": {
+    "message": "還沒有工作階段。UnieAI Code 用到瀏覽器時會出現在這裡。",
+    "description": "Empty session list."
+  },
+  "popupTabOne": {
+    "message": "1 個分頁",
+    "description": "Tab count, one."
+  },
+  "popupTabMany": {
+    "message": "$count$ 個分頁",
+    "description": "Tab count, several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "popupStopped": {
+    "message": "已停止",
+    "description": "A stopped session."
+  },
+  "popupStop": {
+    "message": "停止",
+    "description": "Button: stop a session."
+  },
+  "popupResume": {
+    "message": "恢復",
+    "description": "Button: resume a stopped session."
+  },
+  "popupUnnamed": {
+    "message": "工作階段 $id$",
+    "description": "A session without a label.",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "3f9a"
+      }
+    }
+  },
+  "popupThisTab": {
+    "message": "這個分頁",
+    "description": "Heading of the active tab section."
+  },
+  "popupTabUsedBy": {
+    "message": "$session$ 使用中",
+    "description": "The active tab belongs to a session.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "popupShareWith": {
+    "message": "交給",
+    "description": "Label of the session picker for sharing."
+  },
+  "popupShare": {
+    "message": "交出這個分頁",
+    "description": "Button: hand the active tab to a session."
+  },
+  "popupPoint": {
+    "message": "指給它看",
+    "description": "Button: start pointing at an element for the session."
+  },
+  "popupTabBlocked": {
+    "message": "UnieAI Code 無法在這個頁面上操作。",
+    "description": "The active tab is on the never-list."
+  },
+  "popupNoTab": {
+    "message": "沒有執行中的工作階段可以接手這個分頁。",
+    "description": "No session to share with."
+  },
+  "popupWaiting": {
+    "message": "等你回覆",
+    "description": "Heading of the pending requests."
+  },
+  "popupSiteRequest": {
+    "message": "要讓 $session$ 操作 $site$ 嗎？",
+    "description": "A pending site request.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      },
+      "site": {
+        "content": "$2",
+        "example": "example.com"
+      }
+    }
+  },
+  "popupTabRequest": {
+    "message": "要把「$title$」交給 $session$ 嗎？",
+    "description": "A pending tab request.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      },
+      "title": {
+        "content": "$2",
+        "example": "Inbox"
+      }
+    }
+  },
+  "popupSettings": {
+    "message": "設定",
+    "description": "Link to the options page."
+  },
+  "popupFailed": {
+    "message": "操作失敗：$error$",
+    "description": "An action failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "The tab was closed."
+      }
+    }
+  },
+  "optionsTitle": {
+    "message": "UnieAI Code 設定",
+    "description": "Title of the options page."
+  },
+  "optionsSitesHeading": {
+    "message": "詢問",
+    "description": "Heading."
+  },
+  "optionsAllowAll": {
+    "message": "允許所有網站，不再詢問",
+    "description": "Switch label."
+  },
+  "optionsAllowAllHint": {
+    "message": "操作前不再詢問。封鎖清單仍然有效。",
+    "description": "Switch explanation."
+  },
+  "optionsAllowedHeading": {
+    "message": "一律允許的網站",
+    "description": "Heading of the stored sites."
+  },
+  "optionsAllowedEmpty": {
+    "message": "目前沒有。",
+    "description": "Empty list."
+  },
+  "optionsRemove": {
+    "message": "移除",
+    "description": "Button: remove a stored site."
+  },
+  "optionsLocalNote": {
+    "message": "localhost 等本機位址一律允許。",
+    "description": "Note under the site list."
+  },
+  "optionsBlockHeading": {
+    "message": "封鎖清單",
+    "description": "Heading."
+  },
+  "optionsBlockHint": {
+    "message": "一律不開啟、不操作。一行一個；example.com 含子網域，* 代表任意字元。",
+    "description": "Block list explanation."
+  },
+  "optionsSaved": {
+    "message": "已儲存",
+    "description": "Confirmation."
+  },
+  "optionsShortcutHeading": {
+    "message": "鍵盤快速鍵",
+    "description": "Heading."
+  },
+  "optionsShortcutHint": {
+    "message": "按 $key$ 可在頁面上指給它看。",
+    "description": "Shortcut explanation.",
+    "placeholders": {
+      "key": {
+        "content": "$1",
+        "example": "Alt+Shift+U"
+      }
+    }
+  },
+  "optionsNoShortcut": {
+    "message": "尚未設定快速鍵。",
+    "description": "No shortcut assigned."
+  },
+  "bannerCannot": {
+    "message": "沒辦法",
+    "description": "Banner button: the user cannot do what was asked; cancels the question."
+  },
+  "bannerShowAll": {
+    "message": "顯示全部",
+    "description": "Banner toggle: show the whole message."
+  },
+  "bannerShowLess": {
+    "message": "收合",
+    "description": "Banner toggle: clamp the message again."
+  },
+  "bannerMoveDown": {
+    "message": "移到下方",
+    "description": "Banner control: move the banner to the bottom of the window."
+  },
+  "bannerMoveUp": {
+    "message": "移到上方",
+    "description": "Banner control: move the banner to the top of the window."
+  },
+  "bannerNounButton": {
+    "message": "「$name$」按鈕",
+    "description": "The element the user picked, when it is a button.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "bannerNounLink": {
+    "message": "「$name$」連結",
+    "description": "The element the user picked, when it is a link.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Docs"
+      }
+    }
+  },
+  "bannerNounField": {
+    "message": "輸入欄位",
+    "description": "The element the user picked, when it is a text field."
+  },
+  "bannerNounImage": {
+    "message": "圖片",
+    "description": "The element the user picked, when it is an image."
+  },
+  "bannerNounText": {
+    "message": "「$text$」",
+    "description": "The element the user picked, by its text.",
+    "placeholders": {
+      "text": {
+        "content": "$1",
+        "example": "Price"
+      }
+    }
+  },
+  "bannerNounOther": {
+    "message": "這個元素",
+    "description": "The element the user picked, when it has no text."
+  },
+  "permitFailed": {
+    "message": "沒送出去。請再點一次，或從工具列圖示回答。",
+    "description": "The answer could not be delivered."
+  },
+  "sitePort": {
+    "message": "連接埠 $port$",
+    "description": "A non-default port of a site.",
+    "placeholders": {
+      "port": {
+        "content": "$1",
+        "example": "8080"
+      }
+    }
+  },
+  "popupCopy": {
+    "message": "複製指令",
+    "description": "Button: copy the setup command."
+  },
+  "popupCopied": {
+    "message": "已複製",
+    "description": "The setup command was copied."
+  },
+  "popupWaitingCount": {
+    "message": "等你回覆（$count$）",
+    "description": "Heading of the pending requests when there are several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "popupAnswer": {
+    "message": "回覆",
+    "description": "Button: show a pending request in full to answer it."
+  },
+  "popupAnswerLabel": {
+    "message": "回覆：$request$",
+    "description": "Accessible name of the Answer button.",
+    "placeholders": {
+      "request": {
+        "content": "$1",
+        "example": "Let my-project work on example.com?"
+      }
+    }
+  },
+  "popupAllStopped": {
+    "message": "先恢復一個工作階段，才能交出這個分頁。",
+    "description": "Every session is stopped."
+  },
+  "popupPointing": {
+    "message": "指定中，請在頁面上點一下。",
+    "description": "The user is pointing at something in the tab."
+  },
+  "popupStopLabel": {
+    "message": "停止 $session$",
+    "description": "Accessible name of a Stop button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "popupResumeLabel": {
+    "message": "恢復 $session$",
+    "description": "Accessible name of a Resume button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "optionsRemoveLabel": {
+    "message": "移除 $site$",
+    "description": "Accessible name of a Remove button.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "optionsChangeShortcut": {
+    "message": "變更快速鍵",
+    "description": "Button: open Chrome's shortcut settings."
+  }
+}

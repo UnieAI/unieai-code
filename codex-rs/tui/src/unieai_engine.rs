@@ -249,9 +249,9 @@ pub(crate) fn uac_unavailable_warning(codex_home: &Path, error: &std::io::Error)
     if error.to_string().starts_with(NODE_TOO_OLD) {
         return format!(
             "{}, the default engine, {error}, so this session runs on {}. \
-             Install Node.js {UAC_MIN_NODE_MAJOR} (for example `nvm install {UAC_MIN_NODE_MAJOR}` \
-             or `brew install node@{UAC_MIN_NODE_MAJOR}`) and restart UnieAI Code; if Node \
-             {UAC_MIN_NODE_MAJOR} is installed somewhere unusual, set UNIEAI_NODE to its path.",
+             Install Node.js {AGENT_RUNTIME_MIN_NODE_MAJOR} (for example `nvm install {AGENT_RUNTIME_MIN_NODE_MAJOR}` \
+             or `brew install node@{AGENT_RUNTIME_MIN_NODE_MAJOR}`) and restart UnieAI Code; if Node \
+             {AGENT_RUNTIME_MIN_NODE_MAJOR} is installed somewhere unusual, set UNIEAI_NODE to its path.",
             EngineKind::Uac.display_name(),
             EngineKind::Codex.display_name()
         );
@@ -458,17 +458,43 @@ pub(crate) fn is_uac_socket(codex_home: &Path, socket: &Path) -> bool {
     socket == uac_socket_path(codex_home)
 }
 
-/// Find the uac server script: the env override, then next to the executable
-/// (walking up, which covers both packaged and `target/<profile>` layouts).
-fn locate_uac_script() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(UAC_SERVER_ENV_VAR) {
+/// Find a file the package ships under `agent-runtime/` (`relative` to the
+/// package root, e.g. `agent-runtime/bin/unieai-uac-server.mjs`): `env_var`
+/// when set, else see [`find_agent_runtime_file`].
+pub fn locate_agent_runtime_file(relative: &str, env_var: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let uac_server = std::env::var_os(UAC_SERVER_ENV_VAR).map(PathBuf::from);
+    find_agent_runtime_file(
+        relative,
+        std::env::var_os(env_var),
+        exe.as_deref(),
+        uac_server.as_deref(),
+    )
+}
+
+/// [`locate_agent_runtime_file`] with the environment passed in: the
+/// override when non-empty (returned as given), else the first directory
+/// above the executable that holds `relative` (covers both packaged and
+/// `target/<profile>` layouts), else the same walk from the uac server
+/// script. The npm launcher names that script in [`UAC_SERVER_ENV_VAR`]
+/// because pnpm and hoisted installs put the native binary outside the
+/// package that holds `agent-runtime/`.
+pub fn find_agent_runtime_file(
+    relative: &str,
+    override_path: Option<std::ffi::OsString>,
+    exe: Option<&Path>,
+    uac_server: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = override_path.filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .skip(1)
-        .map(|dir| dir.join(UAC_SCRIPT))
-        .find(|candidate| candidate.is_file())
+    [exe, uac_server].into_iter().flatten().find_map(|start| {
+        start
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join(relative))
+            .find(|candidate| candidate.is_file())
+    })
 }
 
 /// What the running server left beside its socket: which release started it,
@@ -669,7 +695,7 @@ pub(crate) async fn ensure_uac_server(codex_home: &Path) -> std::io::Result<Abso
             }
         }
     }
-    let script = locate_uac_script().ok_or_else(|| {
+    let script = locate_agent_runtime_file(UAC_SCRIPT, UAC_SERVER_ENV_VAR).ok_or_else(|| {
         std::io::Error::other(format!(
             "cannot find {UAC_SCRIPT}; set {UAC_SERVER_ENV_VAR} to its path"
         ))
@@ -683,7 +709,7 @@ pub(crate) async fn ensure_uac_server(codex_home: &Path) -> std::io::Result<Abso
         .create(true)
         .append(true)
         .open(&log_path)?;
-    let mut command = tokio::process::Command::new(uac_node()?);
+    let mut command = tokio::process::Command::new(agent_runtime_node()?);
     command
         .arg(&script)
         .env("CODEX_HOME", codex_home)
@@ -733,24 +759,26 @@ pub(crate) async fn ensure_uac_server(codex_home: &Path) -> std::io::Result<Abso
     }
 }
 
-/// The oldest Node.js major uac (rabi-harness) runs on.
-const UAC_MIN_NODE_MAJOR: u64 = 22;
+/// The oldest Node.js major the agent runtime runs on: uac (rabi-harness)
+/// and the other scripts under `agent-runtime/bin/`.
+pub const AGENT_RUNTIME_MIN_NODE_MAJOR: u64 = 22;
 
-/// The node to run the uac server with: `UNIEAI_NODE`, else `node` on PATH
-/// when it is new enough, else the newest 22+ install in the usual version
-/// managers' directories. Many machines default to an older node (nvm with
-/// 20 as the default) while a 22 sits beside it; without this the session
-/// silently fell back to codex. Without a usable node the error says which
-/// one was found, so the TUI can tell the user what to install.
-fn uac_node() -> std::io::Result<std::ffi::OsString> {
+/// The node to run agent-runtime scripts (the uac server, `unieai browser`)
+/// with: `UNIEAI_NODE`, else `node` on PATH when it is new enough, else the
+/// newest 22+ install in the usual version managers' directories. Many
+/// machines default to an older node (nvm with 20 as the default) while a 22
+/// sits beside it; without this the session silently fell back to codex.
+/// Without a usable node the error says which one was found, so the caller
+/// can tell the user what to install.
+pub fn agent_runtime_node() -> std::io::Result<std::ffi::OsString> {
     if let Some(node) = std::env::var_os("UNIEAI_NODE") {
         return match node_major(Path::new(&node)) {
-            Some(major) if major >= UAC_MIN_NODE_MAJOR => Ok(node),
+            Some(major) if major >= AGENT_RUNTIME_MIN_NODE_MAJOR => Ok(node),
             found => Err(node_too_old(found, Some(&node))),
         };
     }
     let on_path = node_major(Path::new("node"));
-    if on_path.is_some_and(|major| major >= UAC_MIN_NODE_MAJOR) {
+    if on_path.is_some_and(|major| major >= AGENT_RUNTIME_MIN_NODE_MAJOR) {
         return Ok("node".into());
     }
     let home = dirs::home_dir();
@@ -773,7 +801,7 @@ fn node_too_old(found: Option<u64>, unieai_node: Option<&std::ffi::OsStr>) -> st
         (None, None) => "no node was found".to_string(),
     };
     std::io::Error::other(format!(
-        "{NODE_TOO_OLD} {UAC_MIN_NODE_MAJOR} or newer; {found}"
+        "{NODE_TOO_OLD} {AGENT_RUNTIME_MIN_NODE_MAJOR} or newer; {found}"
     ))
 }
 
@@ -823,7 +851,7 @@ fn newest_node(candidates: &[PathBuf]) -> Option<PathBuf> {
         .iter()
         .filter(|path| path.is_file())
         .filter_map(|path| node_major(path).map(|major| (major, path)))
-        .filter(|(major, _)| *major >= UAC_MIN_NODE_MAJOR)
+        .filter(|(major, _)| *major >= AGENT_RUNTIME_MIN_NODE_MAJOR)
         .max_by_key(|(major, _)| *major)
         .map(|(_, path)| path.clone())
 }

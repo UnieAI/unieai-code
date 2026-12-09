@@ -5,6 +5,7 @@ mod exit_status;
 mod git_credential;
 pub(crate) mod login;
 pub mod unieai_artifact;
+pub mod unieai_browser;
 pub mod unieai_kube;
 pub mod unieai_peers;
 pub mod unieai_remote_control;

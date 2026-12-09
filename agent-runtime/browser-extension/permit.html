@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Copyright (c) 2026 UnieAI. All rights reserved. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>UnieAI Code</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body class="permit">
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" />
+      <h1 id="heading" class="clamp-2"></h1>
+    </div>
+    <div id="site-view" class="hidden">
+      <p class="site clamp-2" id="site-host"></p>
+      <p class="extra small hidden" id="site-extra"></p>
+      <p class="body" data-i18n="permitSiteBody"></p>
+      <div class="buttons split">
+        <button type="button" class="primary" data-choice="session" aria-describedby="hint" data-i18n="permitAllowSession"></button>
+        <button type="button" data-choice="always" aria-describedby="hint" data-i18n="permitAllowAlways"></button>
+        <button type="button" class="push" data-choice="deny" aria-describedby="hint" data-i18n="permitDeny"></button>
+      </div>
+    </div>
+    <div id="tab-view" class="hidden">
+      <p class="site clamp-2" id="tab-host"></p>
+      <p class="page-title ellipsis" id="tab-title"></p>
+      <p class="extra small muted clamp-2 hidden" id="tab-extra"></p>
+      <p class="body" data-i18n="permitTabBody"></p>
+      <div class="buttons split">
+        <button type="button" class="primary" data-choice="yes" aria-describedby="hint" data-i18n="permitTabYes"></button>
+        <button type="button" class="push" data-choice="no" aria-describedby="hint" data-i18n="permitTabNo"></button>
+      </div>
+    </div>
+    <p id="answered" class="body muted hidden" data-i18n="permitAnswered"></p>
+    <p id="error" class="error small hidden" role="alert" data-i18n="permitFailed"></p>
+    <p id="hint" class="hint muted small hidden" role="status" data-i18n="permitMouseOnly"></p>
+    <script type="module" src="permit.js"></script>
+  </body>
+</html>

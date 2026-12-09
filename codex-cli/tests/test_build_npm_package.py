@@ -140,6 +140,33 @@ class NpmPackageTest(unittest.TestCase):
             },
         )
 
+    def test_stage_agent_runtime_ships_the_browser_runtime(self) -> None:
+        # `unieai browser` runs bin/unieai-browser.mjs, and its install copies
+        # the extension out of the package for the browser to load: the
+        # extension ships whole, every file type, minus tests.
+        def tree(root: Path) -> dict[str, bytes]:
+            return {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file()
+                and not path.name.endswith(".test.mjs")
+                and "node_modules" not in path.parts
+            }
+
+        with tempfile.TemporaryDirectory() as temp:
+            # Raises on a staged module whose relative import was left out.
+            build_npm_package.stage_agent_runtime(Path(temp))
+            staged = Path(temp) / "agent-runtime"
+            self.assertTrue((staged / "bin" / "unieai-browser.mjs").is_file())
+            self.assertTrue((staged / "src" / "unieai-browser").is_dir())
+            extension = tree(staged / "browser-extension")
+            self.assertIn("manifest.json", extension)
+            self.assertEqual(
+                extension,
+                tree(build_npm_package.AGENT_RUNTIME_ROOT / "browser-extension"),
+            )
+            self.assertEqual(sorted(staged.rglob("*.test.mjs")), [])
+
     def test_pinned_lock_dependencies_pins_the_real_lockfile(self) -> None:
         pins = build_npm_package.pinned_lock_dependencies()
         self.assertIn("@unieai/rabi", pins)

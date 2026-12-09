@@ -1,0 +1,488 @@
+{
+  "extensionName": {
+    "message": "UnieAI Code",
+    "description": "Extension name shown in Chrome."
+  },
+  "extensionDescription": {
+    "message": "Lets UnieAI Code work in your browser: open pages, read them and act on them in the tabs you give it.",
+    "description": "Extension description shown in the Chrome extensions page."
+  },
+  "actionTitle": {
+    "message": "UnieAI Code in the browser",
+    "description": "Tooltip of the toolbar button."
+  },
+  "commandPoint": {
+    "message": "Point at something on the page for UnieAI Code",
+    "description": "Description of the keyboard shortcut that starts pointing at an element."
+  },
+  "bannerContinue": {
+    "message": "Done, continue",
+    "description": "Banner button: the user did what was asked and hands control back."
+  },
+  "bannerSend": {
+    "message": "Send",
+    "description": "Banner button that sends the typed text."
+  },
+  "bannerCancel": {
+    "message": "Cancel",
+    "description": "Banner button that cancels pointing."
+  },
+  "bannerPickHint": {
+    "message": "Click what you mean. Esc to cancel.",
+    "description": "Banner text while the user picks an element."
+  },
+  "bannerPointedAt": {
+    "message": "You picked",
+    "description": "Banner text before the description of the picked element."
+  },
+  "bannerTextPlaceholder": {
+    "message": "Type your answer",
+    "description": "Placeholder of the answer field in the banner."
+  },
+  "bannerNotePlaceholder": {
+    "message": "Add a note (optional)",
+    "description": "Placeholder of the note field after pointing at an element."
+  },
+  "permitTitle": {
+    "message": "UnieAI Code: allow a site",
+    "description": "Title of the site permission window."
+  },
+  "permitTabTitle": {
+    "message": "UnieAI Code: hand over a tab",
+    "description": "Title of the tab hand-over window."
+  },
+  "permitSiteHeading": {
+    "message": "Let $session$ work on this site?",
+    "description": "Heading of the site permission window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitSiteBody": {
+    "message": "It will open pages on this site and act as you, signed in. Change this later in Settings.",
+    "description": "Explains what allowing a site means."
+  },
+  "permitAllowSession": {
+    "message": "This session",
+    "description": "Button: allow the site for this session only."
+  },
+  "permitAllowAlways": {
+    "message": "Always",
+    "description": "Button: allow the site now and later."
+  },
+  "permitDeny": {
+    "message": "Don't allow",
+    "description": "Button: refuse the site for this session."
+  },
+  "permitTabHeading": {
+    "message": "Hand over this tab to $session$?",
+    "description": "Heading of the tab hand-over window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitTabBody": {
+    "message": "It will read and act on this tab. Stop it anytime from the toolbar icon.",
+    "description": "Explains what handing over a tab means."
+  },
+  "permitTabYes": {
+    "message": "Hand over this tab",
+    "description": "Button: hand over the tab."
+  },
+  "permitTabNo": {
+    "message": "Keep it",
+    "description": "Button: keep the tab."
+  },
+  "permitMouseOnly": {
+    "message": "Click to answer. Keyboard: use the toolbar icon.",
+    "description": "Hint in the permission window."
+  },
+  "permitAnswered": {
+    "message": "Answered.",
+    "description": "Shown when the request no longer waits."
+  },
+  "sessionUnnamed": {
+    "message": "UnieAI Code",
+    "description": "Stands for a session without a name in sentences."
+  },
+  "popupConnected": {
+    "message": "Connected",
+    "description": "Connection state."
+  },
+  "popupConnecting": {
+    "message": "Connecting to UnieAI Code…",
+    "description": "Connection state while the native host starts."
+  },
+  "popupHostMissing": {
+    "message": "Not set up in this browser. Run `unieai browser install`, then Try again.",
+    "description": "The native host manifest is missing."
+  },
+  "popupForbidden": {
+    "message": "This copy of the extension isn't accepted. Run `unieai browser install` and load the extension from the folder it prints.",
+    "description": "The native host refuses this extension id."
+  },
+  "popupMismatch": {
+    "message": "Version mismatch. Run `unieai browser install`, then reload the extension.",
+    "description": "Protocol or version mismatch."
+  },
+  "popupDisconnected": {
+    "message": "Reason: $error$",
+    "description": "Connection failed for another reason.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "Native host has exited."
+      }
+    }
+  },
+  "popupNotConnected": {
+    "message": "Not connected",
+    "description": "Connection state when the native host is not reachable."
+  },
+  "popupRetry": {
+    "message": "Try again",
+    "description": "Button: connect again."
+  },
+  "popupSessions": {
+    "message": "Sessions",
+    "description": "Heading of the session list."
+  },
+  "popupNoSessions": {
+    "message": "No sessions yet. One appears when UnieAI Code first uses the browser.",
+    "description": "Empty session list."
+  },
+  "popupTabOne": {
+    "message": "1 tab",
+    "description": "Tab count, one."
+  },
+  "popupTabMany": {
+    "message": "$count$ tabs",
+    "description": "Tab count, several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "popupStopped": {
+    "message": "Stopped",
+    "description": "A stopped session."
+  },
+  "popupStop": {
+    "message": "Stop",
+    "description": "Button: stop a session."
+  },
+  "popupResume": {
+    "message": "Resume",
+    "description": "Button: resume a stopped session."
+  },
+  "popupUnnamed": {
+    "message": "Session $id$",
+    "description": "A session without a label.",
+    "placeholders": {
+      "id": {
+        "content": "$1",
+        "example": "3f9a"
+      }
+    }
+  },
+  "popupThisTab": {
+    "message": "This tab",
+    "description": "Heading of the active tab section."
+  },
+  "popupTabUsedBy": {
+    "message": "Used by $session$",
+    "description": "The active tab belongs to a session.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "popupShareWith": {
+    "message": "To",
+    "description": "Label of the session picker for sharing."
+  },
+  "popupShare": {
+    "message": "Hand over this tab",
+    "description": "Button: hand the active tab to a session."
+  },
+  "popupPoint": {
+    "message": "Point at something",
+    "description": "Button: start pointing at an element for the session."
+  },
+  "popupTabBlocked": {
+    "message": "UnieAI Code cannot work on this page.",
+    "description": "The active tab is on the never-list."
+  },
+  "popupNoTab": {
+    "message": "No running session to hand this tab to.",
+    "description": "No session to share with."
+  },
+  "popupWaiting": {
+    "message": "Waiting for you",
+    "description": "Heading of the pending requests."
+  },
+  "popupSiteRequest": {
+    "message": "Let $session$ work on $site$?",
+    "description": "A pending site request.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      },
+      "site": {
+        "content": "$2",
+        "example": "example.com"
+      }
+    }
+  },
+  "popupTabRequest": {
+    "message": "Hand over “$title$” to $session$?",
+    "description": "A pending tab request.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      },
+      "title": {
+        "content": "$2",
+        "example": "Inbox"
+      }
+    }
+  },
+  "popupSettings": {
+    "message": "Settings",
+    "description": "Link to the options page."
+  },
+  "popupFailed": {
+    "message": "Couldn't do that: $error$",
+    "description": "An action failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "The tab was closed."
+      }
+    }
+  },
+  "optionsTitle": {
+    "message": "UnieAI Code settings",
+    "description": "Title of the options page."
+  },
+  "optionsSitesHeading": {
+    "message": "Asking",
+    "description": "Heading."
+  },
+  "optionsAllowAll": {
+    "message": "Allow every site without asking",
+    "description": "Switch label."
+  },
+  "optionsAllowAllHint": {
+    "message": "Sessions won't ask first. The block list still applies.",
+    "description": "Switch explanation."
+  },
+  "optionsAllowedHeading": {
+    "message": "Always allowed",
+    "description": "Heading of the stored sites."
+  },
+  "optionsAllowedEmpty": {
+    "message": "None yet.",
+    "description": "Empty list."
+  },
+  "optionsRemove": {
+    "message": "Remove",
+    "description": "Button: remove a stored site."
+  },
+  "optionsLocalNote": {
+    "message": "localhost is always allowed.",
+    "description": "Note under the site list."
+  },
+  "optionsBlockHeading": {
+    "message": "Block list",
+    "description": "Heading."
+  },
+  "optionsBlockHint": {
+    "message": "Never opened or acted on. One per line; example.com includes subdomains, * matches anything.",
+    "description": "Block list explanation."
+  },
+  "optionsSaved": {
+    "message": "Saved",
+    "description": "Confirmation."
+  },
+  "optionsShortcutHeading": {
+    "message": "Keyboard shortcut",
+    "description": "Heading."
+  },
+  "optionsShortcutHint": {
+    "message": "$key$ lets you point at something on the page.",
+    "description": "Shortcut explanation.",
+    "placeholders": {
+      "key": {
+        "content": "$1",
+        "example": "Alt+Shift+U"
+      }
+    }
+  },
+  "optionsNoShortcut": {
+    "message": "No shortcut set.",
+    "description": "No shortcut assigned."
+  },
+  "bannerCannot": {
+    "message": "Can't do this",
+    "description": "Banner button: the user cannot do what was asked; cancels the question."
+  },
+  "bannerShowAll": {
+    "message": "Show all",
+    "description": "Banner toggle: show the whole message."
+  },
+  "bannerShowLess": {
+    "message": "Show less",
+    "description": "Banner toggle: clamp the message again."
+  },
+  "bannerMoveDown": {
+    "message": "Move to bottom",
+    "description": "Banner control: move the banner to the bottom of the window."
+  },
+  "bannerMoveUp": {
+    "message": "Move to top",
+    "description": "Banner control: move the banner to the top of the window."
+  },
+  "bannerNounButton": {
+    "message": "the “$name$” button",
+    "description": "The element the user picked, when it is a button.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "bannerNounLink": {
+    "message": "the “$name$” link",
+    "description": "The element the user picked, when it is a link.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Docs"
+      }
+    }
+  },
+  "bannerNounField": {
+    "message": "a text field",
+    "description": "The element the user picked, when it is a text field."
+  },
+  "bannerNounImage": {
+    "message": "an image",
+    "description": "The element the user picked, when it is an image."
+  },
+  "bannerNounText": {
+    "message": "“$text$”",
+    "description": "The element the user picked, by its text.",
+    "placeholders": {
+      "text": {
+        "content": "$1",
+        "example": "Price"
+      }
+    }
+  },
+  "bannerNounOther": {
+    "message": "this element",
+    "description": "The element the user picked, when it has no text."
+  },
+  "permitFailed": {
+    "message": "Couldn't send your answer. Try again, or answer from the toolbar icon.",
+    "description": "The answer could not be delivered."
+  },
+  "sitePort": {
+    "message": "port $port$",
+    "description": "A non-default port of a site.",
+    "placeholders": {
+      "port": {
+        "content": "$1",
+        "example": "8080"
+      }
+    }
+  },
+  "popupCopy": {
+    "message": "Copy command",
+    "description": "Button: copy the setup command."
+  },
+  "popupCopied": {
+    "message": "Copied",
+    "description": "The setup command was copied."
+  },
+  "popupWaitingCount": {
+    "message": "Waiting for you ($count$)",
+    "description": "Heading of the pending requests when there are several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "popupAnswer": {
+    "message": "Answer",
+    "description": "Button: show a pending request in full to answer it."
+  },
+  "popupAnswerLabel": {
+    "message": "Answer: $request$",
+    "description": "Accessible name of the Answer button.",
+    "placeholders": {
+      "request": {
+        "content": "$1",
+        "example": "Let my-project work on example.com?"
+      }
+    }
+  },
+  "popupAllStopped": {
+    "message": "Resume a session to hand this tab over.",
+    "description": "Every session is stopped."
+  },
+  "popupPointing": {
+    "message": "Pointing… click the page.",
+    "description": "The user is pointing at something in the tab."
+  },
+  "popupStopLabel": {
+    "message": "Stop $session$",
+    "description": "Accessible name of a Stop button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "popupResumeLabel": {
+    "message": "Resume $session$",
+    "description": "Accessible name of a Resume button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "optionsRemoveLabel": {
+    "message": "Remove $site$",
+    "description": "Accessible name of a Remove button.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "optionsChangeShortcut": {
+    "message": "Change shortcut",
+    "description": "Button: open Chrome's shortcut settings."
+  }
+}
