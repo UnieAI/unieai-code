@@ -769,6 +769,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         codex_app_server_client::unieai_uac::resolve_engine(&codex_home),
         &config.model_provider_id,
         unieai_engine::uac_unsupported_option(
+            matches!(command, Some(ExecCommand::Review(_))),
             output_schema_path.is_some(),
             !overrides.additional_writable_roots.is_empty(),
             cyber_access_program.is_some(),

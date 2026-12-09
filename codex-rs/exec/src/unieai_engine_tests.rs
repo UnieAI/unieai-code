@@ -96,17 +96,21 @@ fn an_option_uac_lacks_moves_studio_to_codex_and_fails_for_rabi() {
 
 #[test]
 fn unsupported_options_are_named() {
-    assert_eq!(uac_unsupported_option(false, false, false), None);
+    assert_eq!(uac_unsupported_option(false, false, false, false), None);
     assert_eq!(
-        uac_unsupported_option(true, true, false),
+        uac_unsupported_option(true, true, false, false),
+        Some("exec review")
+    );
+    assert_eq!(
+        uac_unsupported_option(false, true, true, false),
         Some("--output-schema")
     );
     assert_eq!(
-        uac_unsupported_option(false, true, false),
+        uac_unsupported_option(false, false, true, false),
         Some("--add-dir")
     );
     assert_eq!(
-        uac_unsupported_option(false, false, true),
+        uac_unsupported_option(false, false, false, true),
         Some("--cyber-access-program")
     );
 }

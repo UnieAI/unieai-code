@@ -78,12 +78,16 @@ pub(crate) fn choose_exec_engine(
 }
 
 /// The first exec option the uac engine does not serve, if any is given.
+/// `exec review` counts: the uac server answers `review/start` with an error.
 pub(crate) fn uac_unsupported_option(
+    review: bool,
     output_schema: bool,
     add_dir: bool,
     cyber_access_program: bool,
 ) -> Option<&'static str> {
-    if output_schema {
+    if review {
+        Some("exec review")
+    } else if output_schema {
         Some("--output-schema")
     } else if add_dir {
         Some("--add-dir")
