@@ -4,22 +4,88 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { dialogCommand, encodePowerShell, MAC_SCRIPT, readDialogResult, remoteFolder, remoteMounts, runDialog, WINDOWS_SCRIPT } from "./folder-dialog.mjs";
+import { BUTTON_MAX, MAC_ACTIVATION, dialogCommand, dialogTitle, encodePowerShell, MAC_SCRIPT, TITLE_MAX, readDialogResult, remoteFolder, remoteMounts, runDialog, WINDOWS_SCRIPT } from "./folder-dialog.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
 test("macOS: an NSOpenPanel for folders from osascript's JavaScript, brought forward in-process, opening at the starting folder given as an argument", () => {
   const command = dialogCommand({ platform: "darwin", env: {}, start: "/Users/me/proj's" });
   assert.equal(command.command, "/usr/bin/osascript");
   assert.equal(command.kind, "osascript");
-  assert.deepEqual(command.args, ["-l", "JavaScript", "-e", MAC_SCRIPT, "/Users/me/proj's"]);
-  assert.match(MAC_SCRIPT, /setActivationPolicy\(\$\.NSApplicationActivationPolicyAccessory\)/);
-  assert.match(MAC_SCRIPT, /activateIgnoringOtherApps\(true\)/);
+  assert.deepEqual(command.args, ["-l", "JavaScript", "-e", MAC_SCRIPT, "/Users/me/proj's", "", ""]);
+  // Activation is taken only after the launch finished and the panel exists; asked earlier, the panel shows but takes no clicks.
+  let at = -1;
+  for (const line of MAC_ACTIVATION) {
+    const next = MAC_SCRIPT.indexOf(line, at + 1);
+    assert.ok(next > at, `${line} in order`);
+    at = next;
+  }
+  assert.equal(MAC_SCRIPT.split("activateIgnoringOtherApps").length, 2, "activated once, after the panel exists");
   assert.match(MAC_SCRIPT, /canChooseDirectories = true/);
   // AppleScript's `activate` costs about two seconds before the dialog shows; another app's activation needs permission.
   assert.doesNotMatch(MAC_SCRIPT, /System Events|\bactivate\b(?!IgnoringOtherApps)/);
   // The folder is never spliced into the script.
   assert.ok(!MAC_SCRIPT.includes("proj"));
   assert.deepEqual(dialogCommand({ platform: "darwin", env: {} }).args, ["-l", "JavaScript", "-e", MAC_SCRIPT]);
+});
+
+test("the line saying why the dialog opened: one short plain line, whatever the page sent", () => {
+  assert.equal(dialogTitle("選擇讓 UnieAI Code 使用的專案資料夾"), "選擇讓 UnieAI Code 使用的專案資料夾");
+  assert.equal(dialogTitle("  Choose a\tproject\r\nfolder  "), "Choose a project folder");
+  // Control characters, direction overrides, line separators and a BOM are gone.
+  assert.equal(dialogTitle("a\u0000b\u0007c\u001bd\u007fe\u0085f\u202eg\u2066h\u2028i\u200fj\ufeffk"), "a b c d e f g h i j k");
+  // A leading dash would read as an option to kdialog.
+  assert.equal(dialogTitle("--getexistingdirectory /"), "getexistingdirectory /");
+  assert.equal(dialogTitle(" - x"), "x");
+  // At most TITLE_MAX characters, counted as characters (not UTF-16 units), with an ellipsis.
+  const long = dialogTitle("資".repeat(200));
+  assert.equal([...long].length, TITLE_MAX);
+  assert.ok(long.endsWith("…"));
+  assert.equal([...dialogTitle("😀".repeat(100))].length, TITLE_MAX);
+  // A lone surrogate does not survive.
+  assert.equal(dialogTitle("a\ud800b"), "a\ufffdb");
+  for (const value of [null, undefined, 3, {}, ["x"], "", "   ", "\n\t", "---"]) assert.equal(dialogTitle(value), null, JSON.stringify(value));
+});
+
+test("the line reaches each dialog as an argument or an environment variable, never inside a script", () => {
+  const hostile = `x"); $.NSApp.terminate(null); ("' ; rm -rf ~ $(id) \`id\``;
+  const line = dialogTitle(hostile);
+  const mac = dialogCommand({ platform: "darwin", env: {}, start: "/Users/me/app", title: hostile });
+  assert.deepEqual(mac.args, ["-l", "JavaScript", "-e", MAC_SCRIPT, "/Users/me/app", line, ""]);
+  assert.match(MAC_SCRIPT, /panel\.message = argv\[1\]/);
+  // Only a line, no folder: the folder's place stays, empty.
+  assert.deepEqual(dialogCommand({ platform: "darwin", env: {}, title: "Why" }).args, ["-l", "JavaScript", "-e", MAC_SCRIPT, "", "Why", ""]);
+  // The sanitising cannot be skipped by a caller that passes the raw text.
+  assert.deepEqual(dialogCommand({ platform: "darwin", env: {}, title: "a\nb" }).args.slice(4), ["", "a b", ""]);
+  // The default button says what it does; the same cut, shorter.
+  const labelled = dialogCommand({ platform: "darwin", env: {}, start: "/Users/me", title: "Why", button: "選這個資料夾\n; quit" });
+  assert.deepEqual(labelled.args.slice(4), ["/Users/me", "Why", "選這個資料夾 ; quit"]);
+  assert.match(MAC_SCRIPT, /panel\.prompt = argv\[2\]/);
+  assert.equal([...dialogCommand({ platform: "darwin", env: {}, button: "x".repeat(100) }).args[6]].length, BUTTON_MAX);
+  // Nothing selected: the default button chooses the folder shown; the panel sits above other apps' windows.
+  assert.match(MAC_SCRIPT, /panel\.URL\.isNil\(\) \? panel\.directoryURL : panel\.URL/);
+  assert.match(MAC_SCRIPT, /panel\.level = \$\.NSModalPanelWindowLevel/);
+  assert.equal(dialogCommand({ platform: "win32", env: {}, button: "Choose this folder" }).env.UNIEAI_FOLDER_BUTTON, "Choose this folder");
+  assert.match(WINDOWS_SCRIPT, /dialog\.SetOkButtonLabel\(button\)/);
+
+  const win = dialogCommand({ platform: "win32", env: { SystemRoot: "C:\\Windows" }, start: "C:\\work", title: hostile });
+  assert.equal(win.env.UNIEAI_FOLDER_TITLE, line);
+  assert.equal(win.env.UNIEAI_FOLDER_START, "C:\\work");
+  assert.ok(!win.args.join(" ").includes("rm -rf"));
+  assert.equal(Buffer.from(win.args.at(-1), "base64").toString("utf16le"), WINDOWS_SCRIPT, "the script itself does not change");
+  assert.match(WINDOWS_SCRIPT, /\$title = \$env:UNIEAI_FOLDER_TITLE/);
+  assert.match(WINDOWS_SCRIPT, /dialog\.SetTitle\(title\)/);
+  assert.match(WINDOWS_SCRIPT, /\$dialog\.Description = \$title/, "the older dialog shows it too");
+  assert.equal(dialogCommand({ platform: "win32", env: {} }).env.UNIEAI_FOLDER_TITLE, "");
+
+  const exists = (have) => (file) => have.includes(path.basename(file)) && file.startsWith("/usr/bin/");
+  const zenity = dialogCommand({ platform: "linux", env: { PATH: "/usr/bin" }, start: "/home/me/app", title: hostile, exists: exists(["zenity"]) });
+  assert.deepEqual(zenity.args, ["--file-selection", "--directory", `--title=${line}`, "--filename=/home/me/app/"]);
+  const kdialog = dialogCommand({ platform: "linux", env: { PATH: "/usr/bin", HOME: "/home/me" }, title: "-Why", exists: exists(["kdialog"]) });
+  assert.deepEqual(kdialog.args, ["--title", "Why", "--getexistingdirectory", "/home/me"]);
+
+  // A stand-in program gets it in the environment, as Windows does.
+  const custom = dialogCommand({ platform: "linux", env: { UNIEAI_BROWSER_FOLDER_DIALOG: "/bin/pick" }, start: "/home/me/app", title: "Why", exists: () => true });
+  assert.deepEqual(custom, { command: "/bin/pick", args: ["/home/me/app"], env: { UNIEAI_FOLDER_TITLE: "Why" }, kind: "custom" });
 });
 
 test("a starting folder on a network or automounted volume is recognised without touching it", async () => {

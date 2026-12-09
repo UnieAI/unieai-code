@@ -394,7 +394,7 @@ const OPS = {
   "models.list": () => hostCall("models.list", {}, LONG_CALL_TIMEOUT_MS),
   "folder.check": (params) => hostCall("folder.check", pick(params, ["path"])),
   // The system's folder dialog stays open while the person looks; the host times it out first.
-  "folder.browse": (params) => hostCall("folder.browse", pick(params, ["start"]), DIALOG_CALL_TIMEOUT_MS),
+  "folder.browse": (params) => hostCall("folder.browse", pick(params, ["start", "title", "button"]), DIALOG_CALL_TIMEOUT_MS),
   "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort"]), LONG_CALL_TIMEOUT_MS),
   "turn.send": (params) => hostCall("turn.start", pick(params, ["threadId", "text"])),
   "turn.steer": (params) => hostCall("turn.steer", pick(params, ["threadId", "text", "expectedTurnId"])),

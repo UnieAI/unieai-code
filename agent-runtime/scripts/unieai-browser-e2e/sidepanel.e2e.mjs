@@ -31,6 +31,28 @@ const chrome = findChrome();
 const skip = !chrome ? "no Chrome for Testing" : false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PANEL = "sidepanel.html";
+/** A home the uac server would start in: a sign-in that names a gateway (the host reads nothing else from it). */
+const SIGNED_IN = JSON.stringify({ account: "studio", gateway_base_url: "https://gateway.test/v1", gateway_api_key: "test-key" });
+
+/**
+ * A stand-in CLI the host runs as it runs `unieai remote-control devices`: it records the call and does what
+ * `<home>/fake-cli-mode` says (old: no such subcommand; fail: the engine exits, as it does signed out; start: waits
+ * for the test to start the fake server on the socket, as the real one starts the server).
+ */
+const FAKE_CLI = `import { appendFileSync, readFileSync } from "node:fs";
+import net from "node:net";
+const home = process.env.CODEX_HOME;
+appendFileSync(home + "/fake-cli-calls", process.argv.slice(2).join(" ") + "\\n");
+const [mode, socket] = readFileSync(home + "/fake-cli-mode", "utf8").trim().split(" ");
+if (mode === "old") { process.stderr.write("error: unrecognized subcommand 'remote-control'\\n"); process.exit(2); }
+if (mode === "fail") { process.stderr.write("Error: the Rabi Harness server exited with exit status: 1; see " + home + "/uac/server.log\\n"); process.exit(1); }
+// On Windows the server listens on a loopback port it stamps beside the socket path.
+const target = () => { if (process.platform !== "win32") return { path: socket }; try { return { port: JSON.parse(readFileSync(socket + ".json", "utf8")).port, host: "127.0.0.1" }; } catch { return null; } };
+const live = () => new Promise((resolve) => { const at = target(); if (!at) return resolve(false); const s = net.connect(at); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
+for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (await live()) process.exit(0);
+process.stderr.write("Error: the Rabi Harness server did not start within 15s\\n");
+process.exit(1);
+`;
 const started = Date.now();
 /** Progress on stdout, so a slow or stuck step is easy to find. */
 const progress = (what) => console.log(`[${((Date.now() - started) / 1000).toFixed(1)} s] ${what}`);
@@ -127,7 +149,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   const socketPath = uacSocketPath(h.home);
   mkdirSync(path.dirname(socketPath), { recursive: true });
   // Signed in, as far as the host can tell (it only looks for the file).
-  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
   const browsers = [];
   const app = await startFakeAppServer({
     socketPath,
@@ -257,6 +279,9 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   assert.equal(await worker(`chrome.action.getBadgeText({})`), "1");
   assert.equal(await p.text("#pending-count"), "1", "the header counts it");
   assert.equal(await p.pe(`document.querySelector(${JSON.stringify(`${card}`)}).textContent.includes("$ touch made.txt")`), true);
+  // While the card waits, its step waits too: the command inside the shell wrapper, as on the card, with no spinner and no clock.
+  const waitingStep = await p.waitUi(`(() => { const step = [...document.querySelectorAll(".turn:last-of-type .step")].find((n) => n.textContent.includes("touch made.txt")); return step ? { text: step.textContent, waiting: step.classList.contains("waiting"), running: step.classList.contains("running"), spinner: Boolean(step.querySelector(".spinner")), clock: Boolean(step.querySelector(".time")) } : null; })()`, "the waiting step");
+  assert.deepEqual(waitingStep, { text: `${await p.message("stepWaitingRun")} touch made.txt`, waiting: true, running: false, spinner: false, clock: false });
   await p.waitUi(`document.querySelector(${JSON.stringify(`${card}`)})?.classList.contains("armed")`, "the card to arm");
   await p.pe(`document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).click(), document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })), true`);
   await p.pe(`document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).focus(), true`);
@@ -270,6 +295,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   await p.waitUi(`document.querySelector('[data-card^="approval:"].settled .done')?.textContent.includes(chrome.i18n.getMessage("cardRun"))`, "the card to settle in place");
   await lastTurnDone(threadId);
   assert.equal(turnsOf(threadId).at(-1).decisions[0], "accept");
+  await p.waitUi(`[...document.querySelectorAll(".turn:last-of-type .step")].some((n) => n.textContent === chrome.i18n.getMessage("stepRan") + " touch made.txt" && !n.classList.contains("waiting"))`, "the step to read as run");
   assert.equal(await worker(`chrome.action.getBadgeText({})`), "");
   assert.equal(await p.visible("#pending-count"), false);
 
@@ -301,6 +327,18 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   await p.click(`[data-card^="ask:"]:not(.settled) button.primary`);
   assert.match((await asking).text, /pressed Continue/);
   await p.waitUi(`document.querySelector('[data-card^="ask:"].settled .done')?.textContent === chrome.i18n.getMessage("bannerContinue")`, "the ask card's outcome");
+
+  // --- The gateway refuses the sign-in: the turn says to sign in again, in place of a raw failure; Retry sends the message again.
+  progress("The gateway refuses the sign-in: the turn says to sign in again.");
+  const failedBefore = turnsOf(threadId).length;
+  await p.type("#input", "AUTHFAIL", { enter: true });
+  await until(async () => (turnsOf(threadId).length > failedBefore && turnsOf(threadId).at(-1).status === "failed" ? {} : null), { what: "the refused turn" });
+  const expired = await p.waitUi(`(() => { const box = document.querySelector(".turn:last-of-type .setup.signin .cardless"); return box ? { title: box.querySelector("h2").textContent, command: box.querySelector(".cmdline code").textContent, action: box.querySelector("#setup-action").textContent, raw: document.querySelector(".turn:last-of-type .turn-error") !== null } : null; })()`, "the sign-in card");
+  assert.deepEqual(expired, { title: await p.message("setupSignInExpiredTitle"), command: "unieai login", action: await p.message("setupRetry"), raw: false });
+  await p.click(".turn:last-of-type .setup.signin #setup-action");
+  await until(async () => (turnsOf(threadId).length === failedBefore + 2 && turnsOf(threadId).at(-1).status === "failed" ? {} : null), { what: "Retry to send the message again" });
+  await p.waitUi(`document.querySelectorAll(".setup.signin").length === 1 && document.querySelector(".turn:last-of-type .setup.signin") && [...document.querySelectorAll(".turn-error")].some((n) => n.textContent === chrome.i18n.getMessage("setupSignInExpiredTitle"))`, "one card, under the newest turn; the older turn says it in a line");
+  await idle();
 
   // --- Stop a running turn from the composer.
   progress("Stop a running turn from the composer.");
@@ -425,6 +463,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   await p.waitUi(`document.querySelector(${JSON.stringify(`${terminalCard}`)})?.classList.contains("armed") && document.querySelector(${JSON.stringify(`${terminalCard}`)}).textContent.includes("make test")`, "the terminal's approval card");
   await p.click(`${terminalCard} [data-choice="decline"]`);
   await lastTurnDone(terminalId);
+  await p.waitUi(`[...document.querySelectorAll(".turn:last-of-type .step")].some((n) => n.textContent.startsWith(chrome.i18n.getMessage("stepNotRun") + " make test") && !n.querySelector(".spinner"))`, "the refused step to read as not run");
   assert.equal(turnsOf(terminalId).at(-1).decisions[0], "decline");
   assert.equal(app.driverOf(terminalId), "codex-tui");
   await p.click("#readonly-stop");
@@ -452,7 +491,7 @@ test("the side panel without the native host: says what to run, and Retry connec
   });
   const socketPath = uacSocketPath(h.home);
   mkdirSync(path.dirname(socketPath), { recursive: true });
-  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
   const app = await startFakeAppServer({ socketPath });
   t.after(() => app.close());
   const p = panelDriver(h);
@@ -495,7 +534,7 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
   });
   const socketPath = uacSocketPath(h.home);
   mkdirSync(path.dirname(socketPath), { recursive: true });
-  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
   const app = await startFakeAppServer({ socketPath, watchOnly: false });
   t.after(() => app.close());
   const cwd = realpathSync(path.join(h.home, "..", "e2e-workspace"));
@@ -542,8 +581,10 @@ test("the side panel without a project folder, and Browse… through the host's 
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const dialog = path.join(root, process.platform === "win32" ? "fake-dialog.mjs" : "fake-dialog");
   const dialogRuns = path.join(root, "dialog-runs");
-  // It takes a moment to answer, as the system's dialog takes a moment to appear.
-  writeFileSync(dialog, `#!/usr/bin/env node\nimport("node:fs").then((fs) => fs.appendFileSync(${JSON.stringify(dialogRuns)}, "x"));\nsetTimeout(() => process.stdout.write(${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n"), 800);\n`);
+  const dialogSaw = path.join(root, "dialog-saw");
+  const dialogCancel = path.join(root, "dialog-cancel");
+  // It takes a moment to answer, as the system's dialog takes a moment to appear; it notes the line and button it was given.
+  writeFileSync(dialog, `#!/usr/bin/env node\nimport("node:fs").then((fs) => {\nfs.appendFileSync(${JSON.stringify(dialogRuns)}, "x");\nfs.writeFileSync(${JSON.stringify(dialogSaw)}, JSON.stringify({ title: process.env.UNIEAI_FOLDER_TITLE ?? null, button: process.env.UNIEAI_FOLDER_BUTTON ?? null }));\nconst cancel = fs.existsSync(${JSON.stringify(dialogCancel)});\nsetTimeout(() => process.stdout.write(cancel ? "" : ${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n"), 800);\n});\n`);
   chmodSync(dialog, 0o755);
   const h = await startHarness({ root, chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none", UNIEAI_BROWSER_FOLDER_DIALOG: dialog } });
   t.after(async () => {
@@ -552,7 +593,7 @@ test("the side panel without a project folder, and Browse… through the host's 
   });
   const socketPath = uacSocketPath(h.home);
   mkdirSync(path.dirname(socketPath), { recursive: true });
-  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
   const app = await startFakeAppServer({ socketPath });
   t.after(() => app.close());
   const cwd = realpathSync(path.join(root, "e2e-workspace"));
@@ -576,6 +617,16 @@ test("the side panel without a project folder, and Browse… through the host's 
   await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.querySelector("#folder-label").textContent === "e2e-workspace"`, "the folder from the dialog");
   assert.equal(await p.pe(`panelApi.state.folder`), cwd);
   assert.equal(readFileSync(dialogRuns, "utf8"), "x", "one dialog for two presses");
+  // The dialog says why it opened and what its button does, in the panel's language.
+  assert.deepEqual(JSON.parse(readFileSync(dialogSaw, "utf8")), { title: await p.message("folderDialogTitle"), button: await p.message("folderDialogButton") });
+
+  // Cancelled: the menu closes as it does on a choice, focus back on the folder button, the folder unchanged.
+  writeFileSync(dialogCancel, "");
+  await p.click("#folder");
+  await p.click("#folder-browse");
+  await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.activeElement?.id === "folder"`, "the menu to close on cancel, focus on the folder button");
+  assert.equal(await p.pe(`panelApi.state.folder`), cwd);
+  rmSync(dialogCancel);
 
   // Back to no folder: the task runs in the host's scratch folder.
   await p.click("#folder");
@@ -606,23 +657,7 @@ test("the side panel starts UnieAI Code itself: quiet when it opens, a starting 
   // as the real one starts the server, waits for the test to start the fake server on the socket.
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const cli = path.join(root, "fake-cli.mjs");
-  writeFileSync(
-    cli,
-    `import { appendFileSync, readFileSync } from "node:fs";
-import net from "node:net";
-const home = process.env.CODEX_HOME;
-appendFileSync(home + "/fake-cli-calls", process.argv.slice(2).join(" ") + "\\n");
-const [mode, socket] = readFileSync(home + "/fake-cli-mode", "utf8").trim().split(" ");
-if (mode === "old") { process.stderr.write("error: unrecognized subcommand 'remote-control'\\n"); process.exit(2); }
-if (mode === "fail") { process.stderr.write("Error: the Rabi Harness server exited with exit status: 1; see " + home + "/uac/server.log\\n"); process.exit(1); }
-// On Windows the server listens on a loopback port it stamps beside the socket path.
-const target = () => { if (process.platform !== "win32") return { path: socket }; try { return { port: JSON.parse(readFileSync(socket + ".json", "utf8")).port, host: "127.0.0.1" }; } catch { return null; } };
-const live = () => new Promise((resolve) => { const at = target(); if (!at) return resolve(false); const s = net.connect(at); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
-for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (await live()) process.exit(0);
-process.stderr.write("Error: the Rabi Harness server did not start within 15s\\n");
-process.exit(1);
-`,
-  );
+  writeFileSync(cli, FAKE_CLI);
   let socketPath = null;
   const h = await startHarness({
     root,
@@ -631,7 +666,7 @@ process.exit(1);
     browserEnv: { UNIEAI_BROWSER_CLI: cli },
     prepareHome: (home) => {
       socketPath = uacSocketPath(home);
-      writeFileSync(path.join(home, "unieai.json"), "{}");
+      writeFileSync(path.join(home, "unieai.json"), SIGNED_IN);
       writeFileSync(path.join(home, "fake-cli-mode"), `fail ${socketPath}`);
     },
   });
@@ -717,7 +752,7 @@ process.exit(1);
   await p.waitUi(`(${failure})?.title === chrome.i18n.getMessage("setupSignInTitle")`, "the signed-out reason", 30_000);
   assert.equal((await p.pe(failure)).command, "unieai login");
   // Signed in but the engine exits: a plain sentence for the cause, the CLI's own words collapsed under Details.
-  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
   await p.click("#setup-action");
   await p.waitUi(`(${failure})?.title === chrome.i18n.getMessage("setupStartFailedTitle")`, "the start-failed reason", 30_000);
   const startFailed = await p.pe(`(() => { const box = document.querySelector("#feed .turn.pending .cardless"); const raw = box.querySelector("details.raw"); return { subtitle: box.querySelector(".subtitle").textContent, open: raw.open, summary: raw.querySelector("summary").textContent, raw: raw.querySelector("pre").textContent, shown: raw.querySelector("pre").checkVisibility() }; })()`);
@@ -732,4 +767,66 @@ process.exit(1);
   mode("start");
   await p.click("#setup-action");
   await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: try when too old"))`, "the message sent on Retry", 30_000);
+});
+
+test("the side panel says on opening what stops a send: an old UnieAI Code, then signed out; it notices the sign-in by itself", { skip, timeout: 180_000 }, async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
+  const cli = path.join(root, "fake-cli.mjs");
+  writeFileSync(cli, FAKE_CLI);
+  let socketPath = null;
+  const h = await startHarness({
+    root,
+    chrome,
+    browserArgs: ["--enable-unsafe-extension-debugging"],
+    browserEnv: { UNIEAI_BROWSER_CLI: cli },
+    prepareHome: (home) => {
+      socketPath = uacSocketPath(home);
+      writeFileSync(path.join(home, "unieai.json"), SIGNED_IN);
+      writeFileSync(path.join(home, "fake-cli-mode"), `old ${socketPath}`);
+    },
+  });
+  let app = null;
+  const watcher = setInterval(async () => {
+    const [mode] = readFileSync(path.join(h.home, "fake-cli-mode"), "utf8").split(" ");
+    if (mode !== "start" || app) return;
+    app = "starting";
+    mkdirSync(path.dirname(socketPath), { recursive: true });
+    app = await startFakeAppServer({ socketPath });
+  }, 50);
+  t.after(async () => {
+    clearInterval(watcher);
+    if (app && app !== "starting") await app.close();
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const mode = (value) => writeFileSync(path.join(h.home, "fake-cli-mode"), `${value} ${socketPath}`);
+  const p = panelDriver(h);
+  const blocker = `(() => { const box = document.querySelector("#feed #blocker"); if (!box) return null; return { title: box.querySelector("h2")?.textContent ?? null, line: box.querySelector(".subtitle")?.textContent ?? null, command: box.querySelector(".cmdline code")?.textContent ?? null, retry: box.querySelector("#setup-action")?.textContent ?? null, send: document.querySelector("#send").disabled }; })()`;
+
+  // Too old to start the engine: said at once on the ready view, with its fix and Retry; Send is off.
+  await p.openPanel();
+  assert.deepEqual(await p.waitUi(blocker, "the too-old notice"), { title: await p.message("setupCliOldTitle"), line: await p.message("setupUpdateThenRetry"), command: "npm install -g @unieai/code", retry: await p.message("setupRetry"), send: true });
+  await p.type("#input", "hello", { enter: true });
+  await sleep(300);
+  assert.equal(await p.pe(`Boolean(document.querySelector("#feed .turn.pending"))`), false, "Enter sends nothing while it cannot work");
+  assert.equal(await p.pe(`document.querySelector("#input").value`), "hello", "the draft stays");
+
+  // Updated, but this home never signed in: Retry finds that out; one line and the command, no button.
+  rmSync(path.join(h.home, "unieai.json"));
+  mode("fail");
+  await p.click("#blocker #setup-action");
+  assert.deepEqual(await p.waitUi(`(() => { const shown = ${blocker}; return shown?.line === chrome.i18n.getMessage("readySignIn") ? shown : null; })()`, "the signed-out line"), { title: null, line: await p.message("readySignIn"), command: "unieai login", retry: null, send: true });
+  assert.equal((await p.ok("snapshot")).server.signedIn, false);
+
+  // Signed in from a terminal (a Rabi account): the panel notices by itself, without Retry, and Send works.
+  const calls = () => readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n").filter((line) => !line.startsWith("browser ")).length;
+  const before = calls();
+  await sleep(3500);
+  assert.equal(calls(), before, "while signed out, the panel checks the home without running the CLI");
+  mode("start");
+  writeFileSync(path.join(h.home, "unieai.json"), JSON.stringify({ account: "rabi", gateway_base_url: "https://gateway.test/api/desktop/v1", gateway_api_key: "k" }));
+  await p.waitUi(`!document.querySelector("#feed #blocker") && !document.querySelector("#send").disabled`, "the panel to notice the sign-in", 15_000);
+  assert.equal((await p.ok("snapshot")).server.account, "rabi");
+  await p.click("#send");
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello"))`, "the draft sent", 30_000);
 });

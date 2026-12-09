@@ -7,11 +7,12 @@
  * path on stdout:
  *
  *   macOS    osascript running JavaScript for Automation: an NSOpenPanel
- *            for folders, after making the osascript process an accessory
- *            app and activating it (in-process, no permission to control
- *            another app). AppleScript's `activate` took about 2 s before
- *            `choose folder` could appear; this shows the panel in about
- *            0.5 s. Cancel prints nothing
+ *            for folders; the osascript process becomes an accessory app,
+ *            finishes launching, builds the panel and then activates itself
+ *            (in-process, no permission to control another app), see
+ *            MAC_SCRIPT. AppleScript's `choose folder` after `activate` was
+ *            not even in front after 4.5 s; this panel is active and key in
+ *            about 0.9 s. Cancel prints nothing
  *   Windows  Windows PowerShell, hidden: the Vista folder picker
  *            (IFileOpenDialog with FOS_PICKFOLDERS) owned by a hidden
  *            topmost form so it is not lost behind the browser, falling back
@@ -21,10 +22,16 @@
  *   Linux    zenity, else kdialog, when on PATH; otherwise no dialog and the
  *            panel offers no Browse
  *
- * The dialog titles are the system's own (localised by the OS); the page
- * passes nothing but an optional starting folder, already checked, and never
- * one on a network or automounted volume (`remoteFolder`): the dialog would
- * list it at once, which on macOS asks for access to network volumes.
+ * The page passes two things: an optional starting folder, already checked,
+ * and never one on a network or automounted volume (`remoteFolder`: the
+ * dialog would list it at once, which on macOS asks for access to network
+ * volumes); and a short line saying why the dialog opened, in the panel's
+ * language. That line is the page's text, so `dialogTitle` cuts it to one
+ * short line without control or direction-override characters, and it
+ * reaches each dialog the way the folder does, as an argument or an
+ * environment variable, never inside a script: macOS shows it as the open
+ * panel's message, Windows as the dialog's title, zenity and kdialog as
+ * their window title.
  * UNIEAI_BROWSER_FOLDER_DIALOG=none turns the dialog off; set to the path of
  * a program, that program is run instead (tests) and prints the folder. A
  * .js/.mjs/.cjs program runs with this node: Windows cannot start a script by
@@ -52,22 +59,69 @@ const onPath = (name, env, exists) => {
   return null;
 };
 
-/** JXA, run with the starting folder as its only argument; prints the chosen folder, or an empty line on cancel. */
+export const TITLE_MAX = 80;
+/** The dialog's default button: a few words. */
+export const BUTTON_MAX = 24;
+
+/**
+ * The page's line for the dialog, made safe to show: a string, control,
+ * format-direction and line-separator characters gone, runs of space made
+ * one, no leading dashes (kdialog would read it as an option), at most
+ * TITLE_MAX characters. Null when nothing is left.
+ */
+export function dialogTitle(value, max = TITLE_MAX) {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .toWellFormed()
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^-+\s*/, "");
+  const chars = [...cleaned];
+  const cut = chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : cleaned;
+  return cut || null;
+}
+
+/**
+ * JXA, run with three arguments, each "" when not given: the starting folder,
+ * the line saying why, and the default button's label. Prints the chosen
+ * folder, or an empty line on cancel. With nothing selected, the default
+ * button chooses the folder the panel shows.
+ *
+ * The order matters. osascript is not a finished-launching app, and an
+ * activation asked for before `finishLaunching` and before the panel exists
+ * is never taken: the panel shows, but the app is not active and the panel is
+ * not key, so it ignores every click (measured from the native host: active
+ * false, key false for as long as it stayed open). Finishing the launch,
+ * building the panel, then activating makes it active and key within about
+ * 0.9 s. MAC_ACTIVATION is that sequence; scripts/unieai-browser-e2e/
+ * folder-dialog-check.mjs checks it on a real desktop.
+ */
 export const MAC_SCRIPT = `ObjC.import("AppKit");
 function run(argv) {
   $.NSApplication.sharedApplication;
   // An accessory app has no Dock icon but can come to the front, over the browser.
   $.NSApp.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-  $.NSApp.activateIgnoringOtherApps(true);
+  $.NSApp.finishLaunching;
   var panel = $.NSOpenPanel.openPanel;
   panel.canChooseFiles = false;
   panel.canChooseDirectories = true;
   panel.canCreateDirectories = true;
   panel.allowsMultipleSelection = false;
-  if (argv.length > 0) panel.directoryURL = $.NSURL.fileURLWithPathIsDirectory(argv[0], true);
+  if (argv.length > 0 && argv[0]) panel.directoryURL = $.NSURL.fileURLWithPathIsDirectory(argv[0], true);
+  if (argv.length > 1 && argv[1]) panel.message = argv[1];
+  if (argv.length > 2 && argv[2]) panel.prompt = argv[2];
+  // Above the browser, which is another app's window and would otherwise cover it.
+  panel.level = $.NSModalPanelWindowLevel;
+  $.NSApp.activateIgnoringOtherApps(true);
+  panel.makeKeyAndOrderFront(null);
   if (panel.runModal != $.NSModalResponseOK) return "";
-  return panel.URL.path.js;
+  var chosen = panel.URL.isNil() ? panel.directoryURL : panel.URL;
+  return chosen.isNil() ? "" : chosen.path.js;
 }`;
+
+/** The lines of MAC_SCRIPT that make the panel take clicks, in the order they must run. */
+export const MAC_ACTIVATION = Object.freeze(["$.NSApp.setActivationPolicy($.NSApplicationActivationPolicyAccessory);", "$.NSApp.finishLaunching;", "var panel = $.NSOpenPanel.openPanel;", "$.NSApp.activateIgnoringOtherApps(true);", "panel.makeKeyAndOrderFront(null);", "if (panel.runModal"]);
 
 /** Mount points not backed by a local disk (network shares, automounts), from `mount`; null when it cannot be read. */
 export function remoteMounts({ run = (done) => execFile("/sbin/mount", { timeout: 2000 }, done) } = {}) {
@@ -109,7 +163,7 @@ export function remoteFolder(target, { platform = process.platform, mounts = nul
   return mounts ? mounts.some(inside) : inside("/Volumes");
 }
 
-/** The PowerShell program for Windows. The starting folder comes in UNIEAI_FOLDER_START, never on the command line. */
+/** The PowerShell program for Windows. The starting folder, the line and the button's label come in UNIEAI_FOLDER_START, _TITLE and _BUTTON, never on the command line. */
 export const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 # With stderr redirected, progress and errors would go out as CLIXML; the host reads plain text.
@@ -119,6 +173,8 @@ trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 if (-not [Environment]::UserInteractive) { [Console]::Error.WriteLine('no desktop to show the folder dialog on'); exit 2 }
 Add-Type -AssemblyName System.Windows.Forms
 $start = $env:UNIEAI_FOLDER_START
+$title = $env:UNIEAI_FOLDER_TITLE
+$button = $env:UNIEAI_FOLDER_BUTTON
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $owner.ShowInTaskbar = $false
@@ -173,12 +229,14 @@ public static class UnieAIFolderPicker {
   }
   [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
   static extern void SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IShellItem item);
-  public static string Pick(IntPtr owner, string start) {
+  public static string Pick(IntPtr owner, string start, string title, string button) {
     IFileDialog dialog = (IFileDialog)new FileOpenDialogRcw();
     uint options;
     dialog.GetOptions(out options);
     // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST
     dialog.SetOptions(options | 0x20 | 0x40 | 0x800);
+    if (!String.IsNullOrEmpty(title)) dialog.SetTitle(title);
+    if (!String.IsNullOrEmpty(button)) dialog.SetOkButtonLabel(button);
     if (!String.IsNullOrEmpty(start)) {
       try {
         Guid shellItem = typeof(IShellItem).GUID;
@@ -204,10 +262,11 @@ public static class UnieAIFolderPicker {
   $modern = $false
 }
 if ($modern) {
-  $picked = [UnieAIFolderPicker]::Pick($owner.Handle, $start)
+  $picked = [UnieAIFolderPicker]::Pick($owner.Handle, $start, $title, $button)
 } else {
   $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
   $dialog.ShowNewFolderButton = $true
+  if ($title) { $dialog.Description = $title }
   if ($start) { $dialog.SelectedPath = $start }
   if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = $dialog.SelectedPath }
 }
@@ -220,32 +279,37 @@ export const encodePowerShell = (script) => Buffer.from(script, "utf16le").toStr
 
 /**
  * How to open the dialog here: `{ command, args, env?, kind }`, or null when
- * this system has none.
+ * this system has none. `title` is the page's line, already cut by
+ * `dialogTitle`; it is cut again here so no caller can skip that.
  */
-export function dialogCommand({ platform = process.platform, env = process.env, start = null, exists = isFile, nodePath = process.execPath } = {}) {
+export function dialogCommand({ platform = process.platform, env = process.env, start = null, title = null, button = null, exists = isFile, nodePath = process.execPath } = {}) {
+  const line = dialogTitle(title);
+  const label = dialogTitle(button, BUTTON_MAX);
   const override = env.UNIEAI_BROWSER_FOLDER_DIALOG;
   if (override === "none") return null;
   if (override) {
     if (!exists(override)) return null;
     const args = start ? [start] : [];
-    return /\.(c|m)?js$/i.test(override) ? { command: nodePath, args: [override, ...args], kind: "custom" } : { command: override, args, kind: "custom" };
+    const extra = line || label ? { env: { ...(line ? { UNIEAI_FOLDER_TITLE: line } : {}), ...(label ? { UNIEAI_FOLDER_BUTTON: label } : {}) } } : {};
+    return /\.(c|m)?js$/i.test(override) ? { command: nodePath, args: [override, ...args], ...extra, kind: "custom" } : { command: override, args, ...extra, kind: "custom" };
   }
   if (platform === "darwin") {
-    return { command: "/usr/bin/osascript", args: ["-l", "JavaScript", "-e", MAC_SCRIPT, ...(start ? [start] : [])], kind: "osascript" };
+    const args = start || line || label ? [start ?? "", line ?? "", label ?? ""] : [];
+    return { command: "/usr/bin/osascript", args: ["-l", "JavaScript", "-e", MAC_SCRIPT, ...args], kind: "osascript" };
   }
   if (platform === "win32") {
     const root = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
     return {
       command: path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShell(WINDOWS_SCRIPT)],
-      env: { UNIEAI_FOLDER_START: start ?? "" },
+      env: { UNIEAI_FOLDER_START: start ?? "", UNIEAI_FOLDER_TITLE: line ?? "", UNIEAI_FOLDER_BUTTON: label ?? "" },
       kind: "powershell",
     };
   }
   const zenity = onPath("zenity", env, exists);
-  if (zenity) return { command: zenity, args: ["--file-selection", "--directory", ...(start ? [`--filename=${start.replace(/\/?$/, "/")}`] : [])], kind: "zenity" };
+  if (zenity) return { command: zenity, args: ["--file-selection", "--directory", ...(line ? [`--title=${line}`] : []), ...(start ? [`--filename=${start.replace(/\/?$/, "/")}`] : [])], kind: "zenity" };
   const kdialog = onPath("kdialog", env, exists);
-  if (kdialog) return { command: kdialog, args: ["--getexistingdirectory", start || env.HOME || "/"], kind: "kdialog" };
+  if (kdialog) return { command: kdialog, args: [...(line ? ["--title", line] : []), "--getexistingdirectory", start || env.HOME || "/"], kind: "kdialog" };
   return null;
 }
 

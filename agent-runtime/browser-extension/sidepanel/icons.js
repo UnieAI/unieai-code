@@ -30,6 +30,7 @@ const SHAPES = {
   stop: [["rect", { x: 4, y: 4, width: 16, height: 16, rx: 3 }]],
   scroll: [["path", { d: "M12 4v16M7 15l5 5 5-5M7 9l5-5 5 5" }]],
   clock: [["circle", { cx: 12, cy: 12, r: 9 }], ["path", { d: "M12 7v5l3 2" }]],
+  pause: [["circle", { cx: 12, cy: 12, r: 9 }], ["path", { d: "M10 9v6M14 9v6" }]],
   window: [["rect", { x: 3, y: 4.5, width: 18, height: 15, rx: 2.5 }], ["path", { d: "M7 8.5h.01M10 8.5h.01" }]],
 };
 

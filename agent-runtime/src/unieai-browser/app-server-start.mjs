@@ -32,7 +32,7 @@
  * minimal PATH.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import net from "node:net";
 import path from "node:path";
@@ -274,8 +274,34 @@ const lastLine = (text) =>
     .filter(Boolean)
     .at(-1) ?? "";
 
-/** Whether this home has UnieAI credentials at all (the file only; its contents are not read). */
-export const hasCredentials = (home) => existsSync(path.join(home, "unieai.json"));
+const readJson = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * What this home is signed in with, by the uac server's own rule
+ * (`writeRabiAccount` in unieai-rabi/config.mjs): a UnieAI sign-in
+ * (`unieai.json` naming a gateway; `account` is "rabi" for `unieai login
+ * --rabi`, else "studio") or only a connected model API
+ * (`unieai-self-hosted.json` with a provider that has an id and a URL,
+ * `account` "api"). `{ signedIn: false, account: null }` when neither, which
+ * the server refuses to start with. Only those fields are looked at; keys
+ * and tokens are never read out.
+ */
+export function signInOf(home) {
+  const signIn = readJson(path.join(home, "unieai.json"));
+  if (typeof signIn?.gateway_base_url === "string" && signIn.gateway_base_url.trim()) return { signedIn: true, account: signIn.account === "rabi" ? "rabi" : "studio" };
+  const apis = readJson(path.join(home, "unieai-self-hosted.json"))?.providers;
+  if (Array.isArray(apis) && apis.some((provider) => provider?.id && provider?.base_url)) return { signedIn: true, account: "api" };
+  return { signedIn: false, account: null };
+}
+
+/** Whether the uac server can start in this home (see signInOf). */
+export const hasCredentials = (home) => signInOf(home).signedIn;
 
 /**
  * Ensure the server, then say where to dial it. Failures carry a code the

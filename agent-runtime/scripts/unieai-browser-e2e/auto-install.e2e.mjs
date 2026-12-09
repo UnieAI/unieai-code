@@ -194,7 +194,7 @@ process.exit(live ? 0 : 1);
     browserEnv: { UNIEAI_BROWSER_CLI: fakeCli, UNIEAI_BROWSER_MANIFEST_DIRS: path.join(root, "profile", "NativeMessagingHosts"), CI: undefined, CODEX_SANDBOX: undefined, UNIEAI_BROWSER_AUTO_INSTALL: undefined },
     prepareHome: (home) => {
       socketPath = uacSocketPath(home);
-      writeFileSync(path.join(home, "unieai.json"), "{}");
+      writeFileSync(path.join(home, "unieai.json"), JSON.stringify({ gateway_base_url: "https://gateway.test/v1" }));
       writeFileSync(path.join(home, "fake-socket"), socketPath);
     },
     // No `unieai browser install`: only what a session start does.

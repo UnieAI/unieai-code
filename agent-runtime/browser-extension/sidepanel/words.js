@@ -11,7 +11,7 @@
  * builds DOM; page text (titles, element names) stays plain strings.
  */
 import { t } from "../ui-common.js";
-import { diffCounts } from "./transcript.js";
+import { diffCounts, innerCommand } from "./transcript.js";
 
 const ERROR_BADGES = {
   blocked_url: "stepBlocked",
@@ -115,34 +115,46 @@ export function issueStep(entry, count) {
   return { icon: "alert", verb: t("stepConsole"), target: "", failed: true, badge: { text: count === 1 ? t("stepErrorsOne") : t("stepErrorsMany", count), bad: true }, details: { lines: entry.issues?.lines ?? [] }, since: entry.at };
 }
 
-/** The step for a command item. */
-export function commandStep(item) {
-  const running = !item.done && item.status !== "completed" && item.status !== "failed" && item.status !== "declined";
-  const failed = item.status === "failed" || item.status === "declined" || (Number.isInteger(item.exitCode) && item.exitCode !== 0);
-  const step = { icon: "terminal", verb: t(running ? "stepRunning" : "stepRan"), target: String(item.command ?? ""), mono: true, running, failed, since: item.at };
-  if (failed) step.badge = { text: Number.isInteger(item.exitCode) && item.exitCode !== 0 && item.status !== "declined" ? t("stepExitCode", item.exitCode) : t(item.status === "declined" ? "stepDenied" : "stepFailed"), bad: item.status !== "declined" };
+/** A step that waits for the user's answer: no spinner and no clock, the waiting icon. */
+const waitingStep = (step, verbKey) => Object.assign(step, { icon: "pause", verb: t(verbKey), running: false, waiting: true, failed: false, since: null });
+
+/**
+ * The step for a command item. A command wrapped in a shell (`bash -lc '…'`)
+ * shows the command inside, as its approval card does. `approval` is how its
+ * approval stands: "waiting" while the card waits for the user, "declined"
+ * once they said no (the item itself ends a moment later), else null.
+ */
+export function commandStep(item, { approval = null } = {}) {
+  const declined = item.status === "declined" || (approval === "declined" && !item.done && item.status !== "completed" && item.status !== "failed");
+  const running = !declined && !item.done && item.status !== "completed" && item.status !== "failed";
+  const failed = declined || item.status === "failed" || (Number.isInteger(item.exitCode) && item.exitCode !== 0);
+  const step = { icon: "terminal", verb: t(declined ? "stepNotRun" : running ? "stepRunning" : "stepRan"), target: innerCommand(item.command), mono: true, running, failed, since: item.at };
+  if (running && approval === "waiting") return waitingStep(step, "stepWaitingRun");
+  if (failed) step.badge = { text: declined ? t("stepDenied") : Number.isInteger(item.exitCode) && item.exitCode !== 0 ? t("stepExitCode", item.exitCode) : t("stepFailed"), bad: !declined };
   const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput.replace(/\s+$/, "") : "";
   if (output) step.details = { text: output };
   return step;
 }
 
-/** The step for one change of a file change item. */
-export function fileStep(item, change) {
+/** The step for one change of a file change item; `approval` as for commandStep. */
+export function fileStep(item, change, { approval = null } = {}) {
   const kind = change?.kind?.type ?? change?.kind ?? "update";
-  const running = !item.done && item.status === "inProgress";
+  const declined = item.status === "declined" || (approval === "declined" && !item.done && item.status === "inProgress");
+  const running = !declined && !item.done && item.status === "inProgress";
   const counts = change ? diffCounts(change) : null;
   const step = {
     icon: "file",
-    verb: t(kind === "add" ? "stepAdded" : kind === "delete" ? "stepDeleted" : "stepEdited"),
+    verb: t(declined ? "stepNotChanged" : kind === "add" ? "stepAdded" : kind === "delete" ? "stepDeleted" : "stepEdited"),
     target: String(change?.path ?? ""),
     mono: true,
     running,
-    failed: item.status === "failed" || item.status === "declined",
+    failed: declined || item.status === "failed",
     since: item.at,
   };
-  if (counts) step.delta = counts;
-  if (change?.diff && kind === "update") step.details = { diff: change.diff };
-  if (step.failed) step.badge = { text: t(item.status === "declined" ? "stepDenied" : "stepFailed"), bad: item.status !== "declined" };
+  if (running && approval === "waiting") return waitingStep(step, "stepWaitingEdit");
+  if (counts && !declined) step.delta = counts;
+  if (change?.diff && kind === "update" && !declined) step.details = { diff: change.diff };
+  if (step.failed) step.badge = { text: t(declined ? "stepDenied" : "stepFailed"), bad: !declined };
   return step;
 }
 

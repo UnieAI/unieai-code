@@ -97,7 +97,9 @@ export function applyNotification(turns, method, params = {}, { now = Date.now()
       turn.status = params?.turn?.status === "failed" ? "failed" : "completed";
       turn.completedAt = now;
       turn.stoppedByUser = Boolean(stoppedByUser);
-      turn.error = params?.turn?.error?.message ?? null;
+      // The `error` notification came first and may say more (its codexErrorInfo) than the turn's own.
+      turn.error = params?.turn?.error?.message ?? (turn.status === "failed" ? turn.error ?? null : null);
+      turn.errorInfo = params?.turn?.error?.codexErrorInfo ?? (turn.status === "failed" ? turn.errorInfo ?? null : null);
       for (const item of turn.items) if (!item.done) item.done = true;
       return { turnId, kind: "turn" };
     }
@@ -134,6 +136,7 @@ export function applyNotification(turns, method, params = {}, { now = Date.now()
       const turn = turnId ? ensure(turnId) : turns.at(-1);
       if (!turn) return { turnId: null, kind: null };
       turn.error = params?.error?.message ?? params?.message ?? "error";
+      turn.errorInfo = params?.error?.codexErrorInfo ?? null;
       return { turnId: turn.id, kind: "turn" };
     }
     default:
@@ -302,4 +305,112 @@ export function splitPointed(text) {
   }
   if (refs.length && lines[0] === "") lines.shift();
   return { refs, text: lines.join("\n") };
+}
+
+/** The gateway's codes for a key it does not accept (unieai-billing.mjs AUTH_CODES). */
+const AUTH_CODES = /\b(invalid_api_key|invalid_token|authentication_error|token_expired)\b/;
+
+/** An HTTP status in an error line: "turn failed: 401 terminated", "(401 invalid_api_key)". */
+const statusIn = (text) => {
+  const match = /(?:^|[\s(:"'=])([1-5]\d\d)(?=$|[\s)"',.:;])/.exec(String(text ?? ""));
+  return match ? Number(match[1]) : null;
+};
+
+/**
+ * Whether a turn failed because the model gateway refused this machine's
+ * sign-in (expired, revoked, replaced): signing in again is the fix, not
+ * trying again. From the protocol's structured fields when the server sends
+ * them (codexErrorInfo `unauthorized`, or an `httpStatusCode` of 401), else
+ * from the status code or the gateway's error code in the message. The uac
+ * server reports a refused key as `Internal error: turn failed: 401 …` with
+ * no structured field.
+ */
+export function isSignInFailure({ message = null, codexErrorInfo = null } = {}) {
+  const info = codexErrorInfo;
+  if (info === "unauthorized") return true;
+  if (info && typeof info === "object") {
+    if (Object.hasOwn(info, "unauthorized")) return true;
+    for (const value of Object.values(info)) if (value && typeof value === "object" && value.httpStatusCode === 401) return true;
+  }
+  if (typeof info === "string" && info !== "other" && info !== "unauthorized") return false;
+  const text = String(message ?? "");
+  return statusIn(text) === 401 || AUTH_CODES.test(text);
+}
+
+/** POSIX shell words of `text`, or null when it uses anything beyond plain words and quotes. */
+function shellWords(text) {
+  const words = [];
+  let word = null;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (/\s/.test(char)) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    word ??= "";
+    if (char === "'") {
+      const end = text.indexOf("'", index + 1);
+      if (end < 0) return null;
+      word += text.slice(index + 1, end);
+      index = end;
+    } else if (char === '"') {
+      let closed = false;
+      for (index++; index < text.length; index++) {
+        const inner = text[index];
+        if (inner === '"') {
+          closed = true;
+          break;
+        }
+        if (inner === "\\" && index + 1 < text.length && '"\\$`\n'.includes(text[index + 1])) word += text[++index];
+        else if (inner === "$" || inner === "`") return null;
+        else word += inner;
+      }
+      if (!closed) return null;
+    } else if (char === "\\") {
+      if (index + 1 >= text.length) return null;
+      word += text[++index];
+    } else if (/[;&|<>()$`*?[\]{}~#]/.test(char) && !(word && char === "#")) {
+      return null;
+    } else {
+      word += char;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+const SHELLS = /^(?:.*[\\/])?(?:ba|z|da|k)?sh(?:\.exe)?$/i;
+
+/**
+ * The command a shell wrapper runs: `npm test` for `bash -lc 'npm test'`,
+ * `sh -c "…"`, `zsh -lc …`, `cmd /c …`, `powershell -Command "…"`. The
+ * command as given whenever the wrapper is not exactly that (extra
+ * arguments after the script, an unknown flag, quoting it cannot read).
+ */
+export function innerCommand(command) {
+  const text = String(command ?? "").trim();
+  if (!text) return text;
+  // cmd.exe: everything after /c is the command line.
+  const cmd = /^(?:"?(?:[a-z]:)?[^"\s]*[\\/])?cmd(?:\.exe)?"?((?:\s+\/[a-bd-z])*)\s+\/c\s+([\s\S]+)$/i.exec(text);
+  if (cmd) {
+    const rest = cmd[2].trim();
+    const unquoted = /^"([^"]*)"$/.exec(rest);
+    return (unquoted ? unquoted[1] : rest).trim() || text;
+  }
+  // PowerShell: optional switches, then -Command and one quoted script (or the rest of the line, bare).
+  const ps = /^(?:"?(?:[a-z]:)?[^"\s]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"?\s+((?:-(?:NoProfile|NonInteractive|NoLogo|ExecutionPolicy\s+\w+)\s+)*)-(?:Command|c)\s+([\s\S]+)$/i.exec(text);
+  if (ps) {
+    const rest = ps[2].trim();
+    const single = /^'((?:[^']|'')*)'$/.exec(rest);
+    if (single) return single[1].replace(/''/g, "'").trim() || text;
+    const double = /^"([^"`$]*)"$/.exec(rest);
+    if (double) return double[1].trim() || text;
+    return /^["']/.test(rest) ? text : rest;
+  }
+  if (!SHELLS.test(text.split(/\s/, 1)[0])) return text;
+  const words = shellWords(text);
+  // shell, one flag cluster ending in c (-c, -lc, -ilc), the script, and nothing after it.
+  if (!words || words.length !== 3 || !SHELLS.test(words[0]) || !/^-[a-z]*c$/.test(words[1])) return text;
+  return words[2].trim() || text;
 }

@@ -15,7 +15,11 @@
  * thread nobody drives.
  *
  * The engine is scripted by the turn's text:
- *   "APPROVE <command>"  asks item/commandExecution/requestApproval, then runs it or not
+ *   "APPROVE <command>"  asks item/commandExecution/requestApproval, then runs it or not; as
+ *                        uac does, the item runs it as `bash -lc '<command>'`, the approval
+ *                        names the command alone, and its itemId is the item's
+ *   "AUTHFAIL"           the gateway refuses the sign-in: the `error` notification and a
+ *                        failed turn, in the shape uac 0.0.49 sends for a 401
  *   "ASK"                asks item/tool/requestUserInput
  *   "SLOW <ms>"          streams a delta every 100 ms for <ms>, until interrupted
  *   "BIG"                a command whose output is 2 MB
@@ -67,11 +71,13 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
     const command = (text, output, status = "completed") => {
       const started = item("commandExecution", { command: text, cwd: thread.cwd, status: "inProgress", aggregatedOutput: null, exitCode: null });
       notify(thread, "item/started", { turnId: turn.id, item: started });
-      return (final = status) => {
+      const finish = (final = status) => {
         const done = { ...started, status: final === "failedExit" ? "completed" : final, aggregatedOutput: output, exitCode: final === "completed" ? 0 : 1 };
         turn.items.push(done);
         notify(thread, "item/completed", { turnId: turn.id, item: done });
       };
+      finish.id = started.id;
+      return finish;
     };
     const say = async (text) => {
       const message = item("agentMessage", { text: "" });
@@ -89,13 +95,13 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
 
     let match;
     if ((match = /^APPROVE (.+)$/s.exec(step))) {
-      const finish = command(match[1], "");
+      const finish = command(`bash -lc '${match[1].replace(/'/g, "'\\''")}'`, "");
       let answer;
       try {
         answer = await thread.clients.request("item/commandExecution/requestApproval", {
           threadId: thread.id,
           turnId: turn.id,
-          itemId: randomUUID(),
+          itemId: finish.id,
           startedAtMs: Date.now(),
           approvalId: `call-${++thread.calls}`,
           reason: "needs your approval",
@@ -111,6 +117,11 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       const ran = answer?.decision === "accept" || answer?.decision === "acceptForSession";
       finish(ran ? "completed" : "declined");
       await say(ran ? `ran ${match[1]}` : `did not run ${match[1]}`);
+      return;
+    }
+    if (step === "AUTHFAIL") {
+      turn.error = { message: "Internal error: turn failed: 401 terminated" };
+      notify(thread, "error", { error: turn.error, willRetry: false, turnId: turn.id });
       return;
     }
     if (step === "ASK") {
@@ -200,14 +211,14 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       notify(thread, "thread/name/updated", { threadName: script.name });
     }
     for (const step of (script?.steps ?? text).split(" THEN ")) {
-      if (turn.abort.signal.aborted) break;
+      if (turn.abort.signal.aborted || turn.error) break;
       await runStep(thread, turn, step.trim());
     }
-    turn.status = "completed";
+    turn.status = turn.error ? "failed" : "completed";
     turn.completedAt = Math.floor(Date.now() / 1000);
     thread.active = null;
     // As uac does: an interrupted turn still completes with "completed".
-    notify(thread, "turn/completed", { turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "completed", error: null } });
+    notify(thread, "turn/completed", { turn: { id: turn.id, items: [], itemsView: "notLoaded", status: turn.status, error: turn.error ?? null } });
     notify(thread, "thread/status/changed", { status: { type: "idle" } });
     turn.done();
   };

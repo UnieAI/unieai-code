@@ -77,7 +77,7 @@ worker → page   { event, data }
 | `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
 | `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
-| `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check` and is on a local disk, the user's home instead) | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
+| `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check` and is on a local disk, the user's home instead), `title?` (the line saying why it opened), `button?` (the default button's label), both in the panel's language | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
 | `thread.start` | `cwd?, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }`; without `cwd` the thread runs in the scratch folder and `cwd` is null |
 | `turn.send` | `threadId, text` | `{ turnId }` |
 | `turn.steer` | `threadId, text, expectedTurnId?` | `{ turnId }` |
@@ -158,8 +158,13 @@ server's requests only command approvals, file-change approvals and
 error, which the server treats as a refusal.
 
 **The folder dialog.** `folder.browse` runs the system's folder chooser in
-the host (`folder-dialog.mjs`); the only input is the starting folder, and
-the answer is checked like a typed path. The dialog opens at the panel's
+the host (`folder-dialog.mjs`); its inputs are the starting folder and two
+lines of text from the page, and the answer is checked like a typed path.
+The page's text is untrusted: the host keeps strings only, drops control,
+bidi and line-separator characters, collapses spaces, strips leading dashes
+(so it can never read as an option) and cuts it to 80 code points (24 for
+the button); empty becomes nothing. It reaches the dialog only as an argv
+entry or an environment variable, never inside the script text. The dialog opens at the panel's
 last chosen folder when it passes `folder.check` and is on a local disk,
 else at the user's home (never at text only typed into the path field). A
 folder on a network or automounted volume is never a start: on macOS
@@ -175,9 +180,29 @@ the panel shows Browse… only then.
 
 | Platform | Dialog |
 |---|---|
-| macOS | `/usr/bin/osascript -l JavaScript`: an `NSOpenPanel` for folders (`directoryURL` the start, passed as an argument), after the osascript process makes itself an accessory app (no Dock icon) and activates itself, so the panel comes up over the browser. Cancel prints an empty line, `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself. AppleScript's `activate` took about 2 s before `choose folder` could appear; this shows the panel in about 0.5 s |
-| Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` if that fails. Output as UTF-8; the start folder goes in an environment variable, not the script. In a session with no desktop (a service or SSH session) it exits 2 at once, which is `dialog_unavailable`, instead of waiting unseen |
-| Linux | `zenity --file-selection --directory`, else `kdialog --getexistingdirectory`; neither: no Browse… |
+| macOS | `/usr/bin/osascript -l JavaScript`: an `NSOpenPanel` for folders. Arguments: start (`directoryURL`), the line (`message`, shown above the files), the button (`prompt`). With nothing selected the button chooses the folder shown. The order is what makes it take clicks (below). Cancel prints an empty line, `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself |
+| Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`, `SetTitle` the line, `SetOkButtonLabel` the button) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` (the line as its `Description`) if that fails. Output as UTF-8; the start folder, line and button go in environment variables (`UNIEAI_FOLDER_START`, `_TITLE`, `_BUTTON`), not the script. In a session with no desktop (a service or SSH session) it exits 2 at once, which is `dialog_unavailable`, instead of waiting unseen |
+| Linux | `zenity --file-selection --directory --title=<line>`, else `kdialog --title <line> --getexistingdirectory`; neither: no Browse… |
+
+**macOS: a panel that shows but takes no clicks.** osascript is not a
+finished-launching app. Activation asked for before `finishLaunching` and
+before the panel exists is never taken: the panel is drawn, over the
+browser, but the app is not active and the panel is not key, so every click
+goes nowhere. Measured from the native host, started from Chrome for
+Testing, with a timer inside the panel's modal run loop: activate first,
+panel after (the old order): `NSApp.isActive` false and `isKeyWindow` false
+for the whole 3.4 s it stayed open, although `lsappinfo front` named
+osascript. `finishLaunching`, build the panel, then
+`activateIgnoringOtherApps` and `makeKeyAndOrderFront`: active and key at
+the first tick (0.27–0.9 s) and throughout. AppleScript `choose folder`
+after `activate` (StandardAdditions from JXA) was not even the front app
+after 4.5 s. `MAC_ACTIVATION` in `folder-dialog.mjs` lists the sequence and
+a unit test fails if its lines are missing or reordered. A real click needs
+the Accessibility permission, so no automated test clicks; on a Mac with a
+desktop, `node agent-runtime/scripts/unieai-browser-e2e/folder-dialog-check.mjs`
+opens the real dialog through Chrome for Testing and the host for about
+3 s, reports active and key from inside it, closes it, and exits 0 when
+both held within 2 s. Run it after touching `MAC_SCRIPT`.
 
 `UNIEAI_BROWSER_FOLDER_DIALOG=none` turns it off; a program's path runs that
 program instead (it prints the folder, exit 1 means cancelled), which the
@@ -258,13 +283,52 @@ under the message, with one action:
 |---|---|---|
 | `cli_not_found` | no CLI anywhere above | `npm install -g @unieai/code`, Retry |
 | `cli_too_old` | the CLI has no `remote-control` | `npm install -g @unieai/code`, Retry |
-| `not_signed_in` | the CLI failed and `<home>/unieai.json` has no credentials | `unieai login`, Retry |
+| `not_signed_in` | the CLI failed and the home has no sign-in the uac server accepts (below) | `unieai login` (`unieai login --rabi` for a Rabi account), Retry |
 | `server_start_timeout` | the CLI did not finish in 40 s | Retry |
 | `server_start_failed` | anything else, with the CLI's last line | Retry |
 | `engine_not_uac` | the configured engine is codex | `/engine` in the terminal |
 
 Retry sends the same message. When the server exits after the panel lets
 go, the next call starts it again the same way, without showing anything.
+
+**Signed in** means what the uac server needs to start (`signInOf` in
+`app-server-start.mjs`, the same rule as `writeRabiAccount`): `unieai.json`
+with a non-empty `gateway_base_url`, or `unieai-self-hosted.json` with a
+provider that has `id` and `base_url`. An empty or unreadable file is not a
+sign-in. The relay reads this on every `state`/`snapshot` (no process
+started) and reports `server.signedIn` and `server.account` (`studio`,
+`rabi` or `api`; never a key or address). Signed out, the CLI exits 1 at
+once with "the Rabi Harness server exited with exit status: 1" and the
+server log says "unieai-agent-core needs a UnieAI sign-in or a self-hosted
+model server".
+
+**What stops a send is said on opening.** `not_signed_in`, `cli_not_found`,
+`cli_too_old` and `engine_not_uac` will fail every send until the user acts,
+so the ready view shows them as soon as the opening ensure returns one, in
+place of its lead line, and Send is disabled (Enter does nothing, the draft
+stays). Signed out is one line and the command, with no button: the panel
+reads `snapshot` every 3 s and when it is shown again or focused, and
+connects once `signedIn` turns true. The others keep Retry and are checked
+again when the panel is shown again (each check runs the CLI). Start
+timeouts and other start failures are still said only when a send fails.
+
+**A refused sign-in.** A key that the gateway no longer accepts (expired,
+revoked, replaced) still starts the server; the turn fails. Measured on uac
+0.0.49 with a garbled `gateway_api_key`, about 5 s after `turn/start`:
+
+```
+error           { error: { message: "Internal error: turn failed: 401 terminated" }, willRetry: false, threadId, turnId }
+turn/completed  { turn: { status: "failed", error: { message: "Internal error: turn failed: 401 terminated" } } }
+```
+
+No `codexErrorInfo`. The panel reads a failure as a refused sign-in by
+structure first (`codexErrorInfo` `unauthorized`, or an `httpStatusCode` of
+401) and otherwise by a 401 status or `invalid_api_key`, `invalid_token`,
+`authentication_error`, `token_expired` in the message (`isSignInFailure`
+in `sidepanel/transcript.js`); other structured codes win over the text.
+The newest turn then shows "Sign-in expired" with the sign-in command and
+Retry, which sends that turn's message again; older turns say it in one
+line. Self-hosted (`account: "api"`) failures are shown as they are.
 
 Why the CLI and not a Node copy of `ensure_uac_server`: the CLI's check
 reads the stamp's release and account, stops and replaces a server from an
@@ -430,15 +494,16 @@ goes away, the server declines it once no subscriber is left (fail closed).
 
 | Situation | What the panel gets |
 |---|---|
-| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel says UnieAI Code sets it up when it starts and shows `unieai browser install` to do it now, with Retry |
-| Host older than the extension (no `panel` feature) | `host_too_old`: run `unieai browser install` again |
+| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel says UnieAI Code sets it up when it starts and shows `unieai browser install` to do it now, with Retry, and under it, small, "Not installed yet:" `npm install -g @unieai/code` |
+| Host older than the extension (no `panel` feature) | `host_too_old`: `npm install -g @unieai/code` (the host runs from the installed package), Retry |
 | Extension older than the host (no `instance`) | `extension_too_old` on `thread.start` |
 | No CLI found and no server running | `cli_not_found` (`server_not_running` when starting is turned off) |
 | CLI without `remote-control` | `cli_too_old` |
 | CLI did not finish in 40 s | `server_start_timeout` |
 | Engine is codex | `engine_not_uac` |
 | CLI ran but the server did not come up | `server_start_failed`, with the CLI's last error line |
-| Not signed in | `not_signed_in` when the server cannot start; `server` event `signedIn: false` |
+| Not signed in | `not_signed_in` when the server cannot start; `server.signedIn: false`; shown on the ready view at once (§3) |
+| Sign-in refused by the gateway | the turn fails with a 401 (§3); "Sign-in expired" card under it |
 | Socket refused / file missing | the relay starts the server again (§3) and retries after 1, 2, 5, 10, 30 s while it needs the server; the panel shows nothing unless a send fails |
 | Upgrade refused (Windows token) | `server_unauthorized` |
 | Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server that does not confirm `unieaiWatchOnly` (§4): `watch_unsupported` on `thread.watch` of a terminal thread, and the panel says this version cannot show terminal sessions yet |
@@ -484,7 +549,8 @@ a collapsed Details, selectable and wrapped. A missing module also offers
 - **Folder.** Optional. The menu lists "No folder", recent folders
   (`recentCwds`), Browse… (`folder.browse`, when the host has a dialog; a
   spinner takes its icon's place until the dialog answers, and further
-  presses do nothing) and
+  presses do nothing; chosen or cancelled, the menu closes, and a cancel
+  puts focus back on the folder button) and
   last a field for a typed path, with one line saying what a folder is for.
   A chosen folder is checked by `folder.check` before `thread.start`;
   without one the task runs in the scratch folder. The choice, including no
@@ -500,7 +566,16 @@ a collapsed Details, selectable and wrapped. A missing module also offers
   the thread only as command items: live items carry the time they arrived
   and are merged with the record by time; history items have none, so the
   record fills the browser calls in order (`sidepanel/transcript.js`). A
-  step that runs shows a spinner and its elapsed time. Each turn is drawn in
+  step that runs shows a spinner and its elapsed time. A command or file
+  change whose approval card waits (matched by the request's `itemId`)
+  reads "Waiting to run" / "Waiting to change" with a pause icon, no
+  spinner and no time; allowed, it runs as usual; refused, "Not run" /
+  "Not changed" with "Not allowed". A command wrapped in a shell
+  (`bash|sh|zsh|dash|ksh -c/-lc '…'`, `cmd /c …`, `powershell|pwsh
+  [-NoProfile …] -Command …`) shows the command inside, on the step and on
+  its card (`innerCommand`); anything it cannot read for sure (extra
+  arguments, `$` or backticks inside double quotes, broken quotes) shows
+  as given. Each turn is drawn in
   its own section and only redrawn when it changes; a streamed delta redraws
   one message.
 - **Markdown.** Paragraphs, bold, inline code, fenced code (scrolls

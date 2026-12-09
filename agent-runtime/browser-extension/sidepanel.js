@@ -44,7 +44,7 @@ import { $, applyI18n, el, siteExtras, t } from "./ui-common.js";
 import { createChannel } from "./sidepanel/channel.js";
 import { icon } from "./sidepanel/icons.js";
 import { parseMarkdown, renderMarkdown } from "./sidepanel/markdown.js";
-import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, splitPointed, turnFromHistory, turnRows, toMs } from "./sidepanel/transcript.js";
+import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, innerCommand, isSignInFailure, splitPointed, turnFromHistory, turnRows, toMs, userText } from "./sidepanel/transcript.js";
 import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, threadName, tildePath } from "./sidepanel/words.js";
 
 const ARM_DELAY_MS = 800;
@@ -99,6 +99,16 @@ const debounce = (fn, ms) => {
 };
 
 const UPDATE_COMMAND = "npm install -g @unieai/code";
+/** The sign-in that fits this home: a Rabi account signs in with --rabi (the host says which, never anything secret). */
+const signInCommand = () => (state.server?.account === "rabi" ? "unieai login --rabi" : "unieai login");
+/**
+ * Failures that make sending pointless until the user does something: said
+ * on the ready view as soon as the panel knows, and Send is off meanwhile.
+ * Others (a start that timed out, an engine that exited) are said only when a
+ * send fails, since the next try may well work.
+ */
+const READY_BLOCKERS = new Set(["not_signed_in", "cli_not_found", "cli_too_old", "engine_not_uac"]);
+const blocker = () => (!state.pending && READY_BLOCKERS.has(state.serverError?.code) ? state.serverError.code : null);
 const errorText = (error) => String(error?.message ?? error ?? "");
 
 /** Announce `text` politely, once (not every streamed word). */
@@ -253,8 +263,11 @@ function renderReady() {
     return;
   }
   const recent = state.threads.list.slice(0, RECENT_ON_READY);
+  const blocked = blocker();
   let block;
-  if (!state.threads.loaded && state.threads.loading) {
+  if (blocked) {
+    block = el("div", {}, [blockerBlock(blocked), state.threads.loaded && recent.length ? el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]) : null]);
+  } else if (!state.threads.loaded && state.threads.loading) {
     block = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), skeletonRows(2)]);
   } else if (state.threads.loaded && recent.length) {
     block = el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
@@ -264,6 +277,18 @@ function renderReady() {
   }
   feed.replaceChildren(block);
   restoreFocus(focus);
+}
+
+/**
+ * What stops a send, on the ready view. Signed out: one line and the command;
+ * the panel notices the sign-in by itself (recheckBlocker), so there is no
+ * button. The others keep their Retry.
+ */
+function blockerBlock(code) {
+  if (code === "not_signed_in") {
+    return el("div", { class: "setup inline blocker", id: "blocker" }, [el("div", { class: "cardless", role: "status" }, [el("p", { class: "subtitle", id: "blocker-text", text: t("readySignIn") }), commandLine(signInCommand())])]);
+  }
+  return el("div", { class: "setup inline blocker", id: "blocker" }, [problemBlock(failureFor("server", code, state.serverError?.message), { big: false, role: "status" })]);
 }
 
 /** The first message while its session is being made, then either the session or why not. */
@@ -301,13 +326,15 @@ function baseFailure(kind, code, message) {
   if (kind === "host") {
     switch (code) {
       case "host_missing":
-        return { title: t("setupHostMissingTitle"), body: t("setupHostMissingBody"), command: install, action: retryHost, reason: message, cause: null };
+        // Not installed and installed-but-never-started look the same from here: both commands, the install one as a footnote.
+        return { title: t("setupHostMissingTitle"), body: t("setupHostMissingBody"), command: install, footnote: { lead: t("setupNotInstalledLead"), command: update }, action: retryHost, reason: message, cause: null };
       case "forbidden":
         return { title: t("setupForbiddenTitle"), body: t("setupRunThenReload"), command: install, action: reload, reason: message, cause: null };
       case "mismatch":
         return { title: t("setupMismatchTitle"), body: t("setupRunThenReloadHere"), command: install, action: reload, reason: message, cause: null };
       case "host_too_old":
-        return { title: t("setupHostOldTitle"), body: t("setupRunThenRetry"), command: install, action: retryHost };
+        // The host runs from the installed package, so updating it is what helps; registering the same old copy again would not.
+        return { title: t("setupHostOldTitle"), body: t("setupUpdateThenRetry"), command: update, action: retryHost };
       default:
         return { title: t("setupDisconnectedTitle"), body: t("setupPressRetry"), action: retryHost, reason: message };
     }
@@ -329,7 +356,9 @@ function baseFailure(kind, code, message) {
     case "server_unauthorized":
       return { title: t("setupUnauthorizedTitle"), body: t("setupRestartThenRetry"), action: retryServer };
     case "not_signed_in":
-      return { title: t("setupSignInTitle"), body: t("setupSignInBody"), command: "unieai login", action: retryServer };
+      return { title: t("setupSignInTitle"), body: t("setupSignInBody"), command: signInCommand(), action: retryServer };
+    case "sign_in_expired":
+      return { title: t("setupSignInExpiredTitle"), body: t("setupSignInAgainBody"), command: signInCommand(), action: retryServer };
     case "extension_too_old":
       return { title: t("setupExtensionOldTitle"), body: t("setupExtensionOldBody"), action: reload };
     case "timeout":
@@ -366,7 +395,7 @@ function commandLine(command, { lead = null } = {}) {
   return el("div", { class: `cmdline${lead ? " quiet" : ""}` }, [lead ? el("span", { class: "lead", text: lead }) : null, el("code", { text: command }), copy]);
 }
 
-function problemBlock(failure, { big = true } = {}) {
+function problemBlock(failure, { big = true, role = null } = {}) {
   let busy = false;
   const action = el("button", {
     type: "button",
@@ -385,10 +414,11 @@ function problemBlock(failure, { big = true } = {}) {
       }
     },
   });
-  return el("div", { class: "cardless", role: big ? "group" : "alert", "aria-labelledby": "setup-title" }, [
+  return el("div", { class: "cardless", role: role ?? (big ? "group" : "alert"), "aria-labelledby": "setup-title" }, [
     el("h2", { id: "setup-title", text: failure.title }),
     el("p", { class: "subtitle", text: failure.cause ? sentences(t(failure.cause), failure.body) : failure.body }),
     failure.command ? commandLine(failure.command) : null,
+    failure.footnote ? commandLine(failure.footnote.command, { lead: failure.footnote.lead }) : null,
     action,
     failure.reason ? rawDetails(failure.reason) : null,
   ]);
@@ -719,6 +749,10 @@ function flush() {
   renderOlderButton();
   const placed = placeForTurns(current);
   const sections = feed._turns;
+  // What only the newest turn shows (the sign-in card) moves when a turn is added: the one before it is drawn again.
+  const newest = current.turns.at(-1)?.id ?? null;
+  if (feed._newest && feed._newest !== newest && sections.has(feed._newest)) dirty.add(feed._newest);
+  feed._newest = newest;
   // Turns in order; a section is only rebuilt when its turn is dirty.
   let anchor = feed.querySelector("#older");
   for (const turn of current.turns) {
@@ -772,7 +806,11 @@ function renderTurn(section, turn, { entries, cards }) {
     blocks.splice(index + 1, 0, { kind: "meta", key: "keep-going", text: t("panelKeepGoing") });
   }
   if (turn.status !== "inProgress" && turn.stoppedByUser) blocks.push({ kind: "meta", key: "stopped", text: t("turnStopped") });
-  if (turn.error) blocks.push({ kind: "turn-error", key: "error", text: t("turnFailed", turn.error) });
+  if (turn.error && isSignInFailure({ message: turn.error, codexErrorInfo: turn.errorInfo }) && state.server?.account !== "api") {
+    // The gateway refused the sign-in: signing in again is the fix. The card only under the newest turn; older ones say it in a line.
+    if (current.turns.at(-1) === turn) blocks.push({ kind: "signin", key: "signin", turn });
+    else blocks.push({ kind: "turn-error", key: "error", text: t("setupSignInExpiredTitle") });
+  } else if (turn.error) blocks.push({ kind: "turn-error", key: "error", text: t("turnFailed", turn.error) });
   reconcile(section, blocks, renderBlock);
 }
 
@@ -822,6 +860,14 @@ function renderBlock(block, node) {
       fresh._sig = sig;
       return fresh;
     }
+    case "signin": {
+      const sig = `${block.turn.id}:${signInCommand()}`;
+      if (node?._sig === sig) return node;
+      const failure = { ...failureFor("server", "sign_in_expired"), action: { label: t("setupRetry"), run: () => retryTurn(block.turn) } };
+      const fresh = el("div", { class: "setup inline signin" }, [problemBlock(failure, { big: false })]);
+      fresh._sig = sig;
+      return fresh;
+    }
     case "turn-error": {
       if (node?._sig === block.text) return node;
       const fresh = el("p", { class: "turn-error error", text: block.text });
@@ -855,13 +901,27 @@ function agentBlock(block, node) {
   return node;
 }
 
+/**
+ * How the approval of a command or file change stands: "waiting" while its
+ * card waits, "declined" once the user said no, else null. The server names
+ * the item an approval is for (`itemId`).
+ */
+function approvalOf(item) {
+  for (const card of state.cards.values()) {
+    if (card.kind !== "approval" || !item?.id || card.data.itemId !== item.id) continue;
+    if (!card.settled) return "waiting";
+    return card.outcome?.decision === "decline" || card.outcome?.decision === "cancel" ? "declined" : null;
+  }
+  return null;
+}
+
 /** A step row, and its output box under it when expanded. */
 function stepRowsFor(row) {
   let step;
   if (row.kind === "activity") step = activityStep(row.entry);
   else if (row.kind === "issue") step = issueStep(row.entry, row.count);
-  else if (row.kind === "command") step = commandStep(row.item);
-  else if (row.kind === "file") step = fileStep(row.item, row.change);
+  else if (row.kind === "command") step = commandStep(row.item, { approval: approvalOf(row.item) });
+  else if (row.kind === "file") step = fileStep(row.item, row.change, { approval: approvalOf(row.item) });
   else if (row.kind === "browser") step = browserCallStep(row.item);
   else if (row.kind === "working") step = { icon: null, verb: t("stepWorking"), target: "", running: true, since: row.since };
   else return [];
@@ -884,7 +944,7 @@ function renderStepRow(row, node) {
     return box;
   }
   const { step } = row;
-  const sig = JSON.stringify([step.icon, step.verb, step.target, step.mono, step.running, step.failed, step.badge, step.delta, row.expandable, row.open, step.running ? step.since : 0]);
+  const sig = JSON.stringify([step.icon, step.verb, step.target, step.mono, step.running, step.waiting, step.failed, step.badge, step.delta, row.expandable, row.open, step.running ? step.since : 0]);
   if (node?._sig === sig) return node;
   const lead = step.running ? spinner() : icon(step.icon ?? "globe", 14);
   const what = el("span", { class: "what" }, [document.createTextNode(step.verb), step.target ? el("span", { class: `t${step.mono ? " mono" : ""}`, text: `${/^「/.test(step.target) ? "" : " "}${step.target}` }) : null]);
@@ -898,7 +958,7 @@ function renderStepRow(row, node) {
     parts.push(icon("right", 12, `chev${row.open ? " open" : ""}`));
     fresh = el("button", {
       type: "button",
-      class: `step expandable${step.running ? " running" : ""}${step.failed ? " failed" : ""}`,
+      class: `step expandable${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}`,
       "aria-expanded": row.open ? "true" : "false",
       "aria-controls": row.open ? `out-${cssId(row.key)}` : null,
       "data-focus": `step:${row.key}`,
@@ -912,7 +972,7 @@ function renderStepRow(row, node) {
       },
     }, parts);
   } else {
-    fresh = el("div", { class: `step${step.running ? " running" : ""}${step.failed ? " failed" : ""}` }, parts);
+    fresh = el("div", { class: `step${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}` }, parts);
   }
   fresh._sig = sig;
   if (node && document.activeElement === node) queueMicrotask(() => fresh.focus({ preventScroll: true }));
@@ -1114,11 +1174,12 @@ function cardElement(card, { outside = false } = {}) {
   } else if (kind === "approval" && data.method !== "item/tool/requestUserInput") {
     guarded = true;
     const command = data.method === "item/commandExecution/requestApproval";
-    const subject = command ? data.command ?? "" : tildePath(data.grantRoot ?? "");
+    // The command inside a shell wrapper, as the step line shows it.
+    const subject = command ? innerCommand(data.command ?? "") : tildePath(data.grantRoot ?? "");
     const folder = data.cwd ? tildePath(data.cwd) : "";
     parts.push(el("div", { class: "detail" }, [el("div", { text: command ? `$ ${subject}` : subject }), command && folder ? el("div", { class: "dim", text: t("cardCommandIn", folder) }) : null]));
     if (data.reason && data.reason !== "needs your approval") parts.push(el("p", { class: "reason", text: data.reason }));
-    const decide = (decision, label) => () => call("approval.answer", { requestId: data.requestId, decision }).then((ok) => ok && { ok: decision !== "decline", text: `${label}${subject ? ` · ${command ? subject : subject}` : ""}` });
+    const decide = (decision, label) => () => call("approval.answer", { requestId: data.requestId, decision }).then((ok) => ok && { ok: decision !== "decline", decision, text: `${label}${subject ? ` · ${subject}` : ""}` });
     const yes = command ? t("cardRun") : t("cardAllow");
     parts.push(
       el("div", { class: "actions" }, [
@@ -1290,6 +1351,11 @@ function renderComposer() {
   field.placeholder = running ? t("composerMore") : mode === "new" ? t("composerNew") : t("composerAsk");
   field.setAttribute("aria-label", field.placeholder);
   $("#send").classList.toggle("hidden", running);
+  // Nothing can be sent while the ready view says why (blockerBlock); the line above Send says what to do.
+  const blocked = mode === "new" && Boolean(blocker());
+  $("#send").disabled = blocked;
+  if (blocked) $("#send").setAttribute("aria-describedby", "blocker");
+  else $("#send").removeAttribute("aria-describedby");
   $("#stop").classList.toggle("hidden", !running);
   $("#steer").classList.toggle("hidden", !running);
   // The folder: a menu before the session starts, its name after.
@@ -1390,6 +1456,7 @@ async function submit() {
   const current = state.current;
   const notes = mode !== "new" ? state.notes.get(current.threadId) ?? [] : [];
   if (!typed.trim() && !notes.length) return;
+  if (mode === "new" && blocker()) return;
   if (mode === "new") {
     // The message shows at once; the session (and, if need be, UnieAI Code) starts under it.
     state.pending = { text: typed, folder: state.folder, phase: "starting", error: null };
@@ -1582,6 +1649,51 @@ async function runButton(button, fn, { where = "#composer-error" } = {}) {
   }
 }
 
+/** Send a turn's message again (after signing in again). */
+async function retryTurn(turn) {
+  const current = state.current;
+  if (!current || isRunning(current.threadId) || sending) return;
+  const text = turn.items.filter((item) => item.type === "userMessage").map(userText).join("\n").trim();
+  if (!text) return;
+  sending = true;
+  try {
+    await sendTurn(current, text, []);
+  } catch (error) {
+    dropLocal(current);
+    showComposerError(SERVER_FAILURES.has(error.code) ? { message: failureFor("server", error.code, errorText(error)).title } : error);
+  } finally {
+    sending = false;
+  }
+}
+
+/**
+ * Whether what stops a send still holds. Signed out: the host reads the home
+ * again (`snapshot`, no process started) and only a sign-in found starts
+ * UnieAI Code. The others are tried again only when the panel comes back
+ * into view, since each try runs the CLI.
+ */
+let rechecking = false;
+async function recheckBlocker({ poll = false } = {}) {
+  const code = blocker();
+  if (!code || rechecking || state.view !== "ready" || document.hidden) return;
+  if (poll && code !== "not_signed_in") return;
+  rechecking = true;
+  try {
+    if (code === "not_signed_in") {
+      const snapshot = await call("snapshot").catch(() => null);
+      if (snapshot?.server) state.server = { ...state.server, ...snapshot.server };
+      if (!snapshot?.server?.signedIn) return;
+    }
+    await connectServer();
+  } finally {
+    rechecking = false;
+  }
+}
+const RECHECK_MS = 3000;
+setInterval(() => recheckBlocker({ poll: true }), RECHECK_MS);
+addEventListener("focus", () => recheckBlocker());
+document.addEventListener("visibilitychange", () => recheckBlocker());
+
 // --- folder menu --------------------------------------------------------------
 
 /** The menu's folders: the remembered one, then recent ones from the sessions list. */
@@ -1622,9 +1734,10 @@ async function browseFolder(button) {
   error.classList.add("hidden");
   try {
     // Only the last chosen folder; text typed in the field is not a choice until it is checked.
-    const answer = await call("folder.browse", state.folder ? { start: state.folder } : {});
+    const answer = await call("folder.browse", { ...(state.folder ? { start: state.folder } : {}), title: t("folderDialogTitle"), button: t("folderDialogButton") });
+    // Chosen or cancelled, the dialog is over: the menu closes either way. Chosen moves on to the message; cancelled goes back to the folder button.
     if (answer?.path) chooseFolder(answer.path);
-    else if (button.isConnected) button.focus();
+    else closeFolderMenu({ focus: true });
   } catch (failure) {
     error.textContent = folderError(failure) ?? t("errorLine", errorText(failure));
     error.classList.remove("hidden");
@@ -1752,7 +1865,10 @@ function onNotification(data) {
 }
 
 const listsChanged = debounce(() => {
-  if (state.view === "ready") renderReady();
+  if (state.view === "ready") {
+    renderReady();
+    renderComposer();
+  }
   if (state.view === "sessions") renderSessions();
   if (state.view === "thread") {
     renderComposer();
@@ -1781,7 +1897,7 @@ function onApproval(data) {
     if (data.reason === "answered" && data.answer?.decision) {
       const decision = data.answer.decision;
       const label = { accept: card.data.method === "item/commandExecution/requestApproval" ? t("cardRun") : t("cardAllow"), acceptForSession: t("cardAllowSession"), decline: t("cardDont"), cancel: t("cardDont") }[decision];
-      settleCard(key, { ok: decision.startsWith("accept"), text: label });
+      settleCard(key, { ok: decision.startsWith("accept"), decision, text: label });
     } else if (data.reason === "answered" && data.answer?.answers) settleCard(key, { ok: true, text: t("outcomeElsewhere") });
     else settleCard(key, { ok: data.reason === "answered", text: data.reason === "answered" ? t("outcomeElsewhere") : t("outcomeGone") });
   }
@@ -1894,7 +2010,9 @@ function onServer(server) {
       loadThreads();
     }
   } else if (server?.state === "error" && server.error) {
+    const was = blocker();
     state.serverError = server.error;
+    if (state.view === "ready" && blocker() !== was) listsChanged();
   }
   if (state.view === "ready" && state.pending?.phase === "starting") renderReady();
 }

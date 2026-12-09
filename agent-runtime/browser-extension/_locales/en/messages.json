@@ -1178,5 +1178,45 @@
         "example": "Sign in"
       }
     }
+  },
+  "folderDialogTitle": {
+    "message": "Choose a project folder for UnieAI Code",
+    "description": "The system folder dialog's line saying why it opened (macOS shows it above the files, Windows and Linux as the window title)."
+  },
+  "folderDialogButton": {
+    "message": "Choose this folder",
+    "description": "The system folder dialog's default button (macOS, Windows)."
+  },
+  "stepWaitingRun": {
+    "message": "Waiting to run",
+    "description": "Step: a command waits for the user's approval."
+  },
+  "stepWaitingEdit": {
+    "message": "Waiting to change",
+    "description": "Step: a file change waits for the user's approval."
+  },
+  "stepNotRun": {
+    "message": "Not run",
+    "description": "Step: the user did not allow the command."
+  },
+  "stepNotChanged": {
+    "message": "Not changed",
+    "description": "Step: the user did not allow the file change."
+  },
+  "setupSignInExpiredTitle": {
+    "message": "Sign-in expired",
+    "description": "A task failed because the model gateway refused the sign-in (expired, revoked or replaced)."
+  },
+  "setupSignInAgainBody": {
+    "message": "Sign in again in a terminal, then press Retry.",
+    "description": "Under the sign-in command when the sign-in expired."
+  },
+  "readySignIn": {
+    "message": "Sign in to UnieAI Code in a terminal to start.",
+    "description": "Ready view when this computer is not signed in; the panel notices the sign-in by itself."
+  },
+  "setupNotInstalledLead": {
+    "message": "Not installed yet:",
+    "description": "Before the install command, under the not-connected message."
   }
 }

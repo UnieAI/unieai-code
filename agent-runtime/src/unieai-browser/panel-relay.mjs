@@ -17,7 +17,8 @@
  * home directory; or, when the panel names no folder, in the host's own
  * scratch folder `<home>/browser/workspace` (0700), for tasks that need no
  * project. `folder.browse` opens the system's folder dialog
- * (folder-dialog.mjs), one at a time, and its answer passes the same check.
+ * (folder-dialog.mjs), one at a time, with the panel's line saying why (cut
+ * to a short plain line), and its answer passes the same check.
  *
  * Two connections to the app server:
  *   driver  threads the panel started (thread/start, turn/start, turn/steer
@@ -49,8 +50,8 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from "node
 import { homedir } from "node:os";
 import path from "node:path";
 import { connectAppServer, AppServerError } from "./app-server-client.mjs";
-import { ensureAppServer, hasCredentials } from "./app-server-start.mjs";
-import { dialogCommand, readDialogResult, remoteFolder, remoteMounts, runDialog } from "./folder-dialog.mjs";
+import { ensureAppServer, signInOf } from "./app-server-start.mjs";
+import { BUTTON_MAX, dialogCommand, dialogTitle, readDialogResult, remoteFolder, remoteMounts, runDialog } from "./folder-dialog.mjs";
 import { frameBodyLength } from "./native-messaging.mjs";
 import { browserHome } from "./paths.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES } from "./protocol.mjs";
@@ -272,7 +273,7 @@ export function createPanelRelay({
   log = () => {},
   ensureServer = (options) => ensureAppServer(options),
   connect = connectAppServer,
-  folderDialog = (start) => dialogCommand({ platform, env, start }),
+  folderDialog = (start, title = null, button = null) => dialogCommand({ platform, env, start, title, button }),
   runFolderDialog = (command, { signal } = {}) => runDialog(command, { env, signal }),
   readMounts = () => (platform === "darwin" ? remoteMounts() : Promise.resolve(null)),
   idleCloseMs = IDLE_CLOSE_MS,
@@ -325,7 +326,8 @@ export function createPanelRelay({
     return summary;
   };
   // watchSupported: whether the server keeps a watching connection from driving (null until a connection says).
-  const server = { state: "disconnected", error: null, via: null, socketPath: null, signedIn: hasCredentials(home), watchSupported: null };
+  // signedIn and account (studio, rabi, api) say which sign-in command fits; never anything secret.
+  const server = { state: "disconnected", error: null, via: null, socketPath: null, ...signInOf(home), watchSupported: null };
 
   const mine = (entry) => Boolean(entry) && entry.instance === instance();
   const ownedEntry = (threadId) => {
@@ -466,7 +468,7 @@ export function createPanelRelay({
     if (connecting[kind]) return connecting[kind];
     connecting[kind] = (async () => {
       if (closed) throw new PanelError("host_closing", "The browser host is shutting down.");
-      if (kind === "driver") setServer({ state: "connecting", error: null, signedIn: hasCredentials(home) });
+      if (kind === "driver") setServer({ state: "connecting", error: null, ...signInOf(home) });
       try {
         const ensured = await ensureServer({ home, env, platform, log });
         Object.assign(server, { via: ensured.via, socketPath: ensured.socketPath });
@@ -591,6 +593,8 @@ export function createPanelRelay({
 
   const METHODS = {
     async state() {
+      // Read again on every ask: the panel polls this while it says the user is signed out.
+      Object.assign(server, signInOf(home));
       return {
         server: publicServer(),
         panelOpen,
@@ -662,7 +666,8 @@ export function createPanelRelay({
       dialogAbort = new AbortController();
       let outcome;
       try {
-        const command = folderDialog(await dialogStart(params?.start));
+        // The line saying why the dialog opened and the button's label are the page's text: cut to short, plain lines.
+        const command = folderDialog(await dialogStart(params?.start), dialogTitle(params?.title), dialogTitle(params?.button, BUTTON_MAX));
         outcome = readDialogResult(command.kind, await runFolderDialog(command, { signal: dialogAbort.signal }));
       } finally {
         dialogOpen = false;

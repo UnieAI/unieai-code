@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ensureAppServer, findCli, launcherToRecord, loginShellLookup, resetShellLookup, resolveLauncher, runCli, searchPath } from "./app-server-start.mjs";
+import { ensureAppServer, findCli, hasCredentials, launcherToRecord, loginShellLookup, resetShellLookup, resolveLauncher, runCli, searchPath } from "./app-server-start.mjs";
 import { installRecordPath } from "./paths.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
@@ -146,6 +146,31 @@ test("ensure: success means dial the socket; each failure says which", async () 
   // A server that runs anyway (an older CLI, or one a terminal started) is used.
   const running = await ensureAppServer({ ...base, run: async () => ({ code: 2, stderr: "error: unrecognized subcommand 'remote-control'" }), isLive: async () => true });
   assert.equal(running.via, "running");
+});
+
+test("signed in means what the uac server needs to start: a sign-in that names a gateway, or a connected model API", () => {
+  const temp = tempDir();
+  try {
+    const home = temp.dir;
+    const write = (name, value) => writeFileSync(path.join(home, name), typeof value === "string" ? value : JSON.stringify(value));
+    // A home that never signed in has neither file.
+    assert.equal(hasCredentials(home), false);
+    write("unieai.json", "{}");
+    assert.equal(hasCredentials(home), false, "a file without a gateway does not start the server");
+    write("unieai.json", "{not json");
+    assert.equal(hasCredentials(home), false);
+    write("unieai.json", { account: "rabi", gateway_base_url: "  ", gateway_api_key: "k" });
+    assert.equal(hasCredentials(home), false);
+    write("unieai.json", { account: "rabi", access_token: "", refresh_token: "", gateway_base_url: "https://gateway.test/api/desktop/v1", gateway_api_key: "k" });
+    assert.equal(hasCredentials(home), true);
+    write("unieai.json", "{}");
+    write("unieai-self-hosted.json", { providers: [{ id: "gpu" }] });
+    assert.equal(hasCredentials(home), false, "a provider without a URL is not usable");
+    write("unieai-self-hosted.json", { providers: [{ id: "gpu", base_url: "http://10.0.0.2:8000/v1", models: [{ id: "qwen" }] }] });
+    assert.equal(hasCredentials(home), true, "`unieai login --api` alone is enough");
+  } finally {
+    temp.cleanup();
+  }
 });
 
 test("ensure without a CLI: a running server is used; else not found, or not running when starting is off", async () => {

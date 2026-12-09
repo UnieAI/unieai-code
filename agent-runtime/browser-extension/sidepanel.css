@@ -338,6 +338,15 @@ button.step:hover:not(:disabled) {
   color: var(--error);
 }
 
+/* Waiting for the user's answer: no spinner, no clock; the line reads as paused, not as work. */
+.step.waiting > svg:first-child {
+  color: var(--fg);
+}
+
+.step.waiting .what {
+  color: var(--fg);
+}
+
 .step .chev {
   color: var(--fg-secondary);
   transition: transform 150ms var(--ease-out);
@@ -586,11 +595,35 @@ button.step:hover:not(:disabled) {
   color: var(--fg-secondary);
 }
 
+/* What stops a send, on the ready view: where the lead line would be, in its voice. */
+#feed.ready > div:has(> .blocker) {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.blocker .cardless {
+  max-width: 300px;
+  gap: 10px;
+}
+
+.blocker .cardless > .subtitle:first-child {
+  font-size: var(--fs);
+  font-weight: 500;
+  margin-bottom: 0;
+}
+
+.blocker .cardless #setup-action {
+  align-self: center;
+}
+
 /* A first message while its session starts, or why it could not */
 .turn.pending .setup.inline {
   margin-top: 2px;
 }
 
+.setup.inline.signin .cardless,
 .turn.pending .cardless {
   max-width: none;
   text-align: left;
@@ -600,10 +633,12 @@ button.step:hover:not(:disabled) {
   border-radius: var(--radius-lg);
 }
 
+.setup.inline.signin .cardless .subtitle,
 .turn.pending .cardless .subtitle {
   margin-bottom: 0;
 }
 
+.setup.inline.signin .cardless #setup-action,
 .turn.pending .cardless #setup-action {
   align-self: flex-start;
 }

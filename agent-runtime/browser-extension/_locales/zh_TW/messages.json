@@ -1178,5 +1178,45 @@
         "example": "Sign in"
       }
     }
+  },
+  "folderDialogTitle": {
+    "message": "選擇讓 UnieAI Code 使用的專案資料夾",
+    "description": "The system folder dialog's line saying why it opened (macOS shows it above the files, Windows and Linux as the window title)."
+  },
+  "folderDialogButton": {
+    "message": "選這個資料夾",
+    "description": "The system folder dialog's default button (macOS, Windows)."
+  },
+  "stepWaitingRun": {
+    "message": "等你同意執行",
+    "description": "Step: a command waits for the user's approval."
+  },
+  "stepWaitingEdit": {
+    "message": "等你同意修改",
+    "description": "Step: a file change waits for the user's approval."
+  },
+  "stepNotRun": {
+    "message": "沒有執行",
+    "description": "Step: the user did not allow the command."
+  },
+  "stepNotChanged": {
+    "message": "沒有修改",
+    "description": "Step: the user did not allow the file change."
+  },
+  "setupSignInExpiredTitle": {
+    "message": "登入已過期",
+    "description": "A task failed because the model gateway refused the sign-in (expired, revoked or replaced)."
+  },
+  "setupSignInAgainBody": {
+    "message": "在終端機重新登入，再按「重試」。",
+    "description": "Under the sign-in command when the sign-in expired."
+  },
+  "readySignIn": {
+    "message": "在終端機登入 UnieAI Code 後就能開始。",
+    "description": "Ready view when this computer is not signed in; the panel notices the sign-in by itself."
+  },
+  "setupNotInstalledLead": {
+    "message": "還沒安裝的話：",
+    "description": "Before the install command, under the not-connected message."
   }
 }

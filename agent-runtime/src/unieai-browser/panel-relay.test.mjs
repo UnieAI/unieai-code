@@ -147,7 +147,7 @@ test("folder.browse: the system dialog, one at a time, its answer checked like a
   mkdirSync(path.join(project, "app"));
   const { call, root } = await setup(t, {
     panel: {
-      folderDialog: (start) => ({ command: "dialog", args: start ? [start] : [], kind: "osascript" }),
+      folderDialog: (start, title, button) => ({ command: "dialog", args: start ? [start] : [], title, button, kind: "osascript" }),
       runFolderDialog: async (command) => {
         runs.push(command);
         if (release) await release;
@@ -159,6 +159,15 @@ test("folder.browse: the system dialog, one at a time, its answer checked like a
   answer = { code: 0, stdout: `${project}/app/\n`, stderr: "" };
   assert.deepEqual(await call("folder.browse"), { path: path.join(project, "app") });
   assert.deepEqual(runs.at(-1).args, []);
+  assert.equal(runs.at(-1).title, null);
+  // The page's line reaches the dialog cut to one short plain line.
+  await call("folder.browse", { title: "選擇讓 UnieAI Code 使用的專案資料夾", button: "選這個資料夾" });
+  assert.equal(runs.at(-1).title, "選擇讓 UnieAI Code 使用的專案資料夾");
+  assert.equal(runs.at(-1).button, "選這個資料夾");
+  await call("folder.browse", { title: `--x\n‮evil"; rm -rf ~ ${"y".repeat(200)}` });
+  assert.ok(!/[\n‮]/.test(runs.at(-1).title) && !runs.at(-1).title.startsWith("-") && [...runs.at(-1).title].length <= 80, runs.at(-1).title);
+  await call("folder.browse", { title: { toString: () => "x" } });
+  assert.equal(runs.at(-1).title, null);
   // The starting folder must itself pass the check; one that does not is dropped, not passed on.
   await call("folder.browse", { start: path.join(project, "app") });
   assert.deepEqual(runs.at(-1).args, [path.join(project, "app")]);
