@@ -329,11 +329,7 @@
   },
   "panelLead": {
     "message": "What should it do in the browser?",
-    "description": "Empty conversation: heading."
-  },
-  "panelLeadSub": {
-    "message": "It opens pages in a tab next to this one, works in them and finds what is broken.",
-    "description": "Empty conversation: what it does."
+    "description": "The ready view when there is nothing to list."
   },
   "panelRecent": {
     "message": "Recent",
@@ -442,8 +438,12 @@
     "description": "Shown once, under the first task started from the panel."
   },
   "composerAsk": {
-    "message": "What should UnieAI Code do?",
-    "description": "Placeholder of the message field."
+    "message": "What next?",
+    "description": "Placeholder of the message field in a session that is not working."
+  },
+  "composerNew": {
+    "message": "e.g. Open localhost:3000 and check the sign-in",
+    "description": "Placeholder of the message field for a new task."
   },
   "composerMore": {
     "message": "Add a note…",
@@ -487,25 +487,25 @@
       }
     }
   },
-  "composerChooseFolder": {
-    "message": "Choose a folder",
-    "description": "The folder button before a folder is chosen."
-  },
-  "composerNeedsFolder": {
-    "message": "Choose a folder first.",
-    "description": "Sending before a folder is chosen."
+  "composerNoFolder": {
+    "message": "No folder",
+    "description": "The folder button and menu item when the task runs without a project folder."
   },
   "folderMenuLabel": {
-    "message": "Where to work",
-    "description": "Heading of the folder menu."
+    "message": "Folder",
+    "description": "Accessible name of the folder menu."
+  },
+  "folderBrowse": {
+    "message": "Browse…",
+    "description": "Folder menu: open the system folder dialog."
   },
   "folderPathPlaceholder": {
     "message": "Type a path, e.g. ~/projects/app",
     "description": "Placeholder of the folder path field."
   },
   "folderNote": {
-    "message": "It may change files in this folder; for anything else it asks you first.",
-    "description": "What choosing a folder allows."
+    "message": "Choose a project folder to let it read and edit that project.",
+    "description": "Under the folder menu: what a folder is for."
   },
   "folderNotFound": {
     "message": "That folder does not exist.",
@@ -523,17 +523,13 @@
     "message": "Type the full path, e.g. ~/projects/app.",
     "description": "Folder check failed: relative path."
   },
-  "folderNoRecent": {
-    "message": "No recent folders yet; type a path below.",
-    "description": "Folder menu without recent folders."
-  },
   "terminalNote": {
     "message": "Started in a terminal; add instructions there.",
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "Watching sessions started in a terminal needs a newer UnieAI Code. Update it:",
-    "description": "Shown instead of a terminal session's conversation when the installed UnieAI Code is too old to watch it safely; the update command follows."
+    "message": "To watch terminal sessions here, update UnieAI Code:",
+    "description": "A terminal session on a server too old to watch safely."
   },
   "stepOpened": {
     "message": "Opened",
@@ -708,6 +704,10 @@
   "stepWorking": {
     "message": "Working",
     "description": "The task runs and nothing else shows it."
+  },
+  "stepStarting": {
+    "message": "Starting…",
+    "description": "A first message is sent while UnieAI Code starts."
   },
   "stepConsole": {
     "message": "Console",
@@ -984,8 +984,8 @@
     "description": "Button: reload the extension."
   },
   "setupConnecting": {
-    "message": "Connecting to UnieAI Code…",
-    "description": "The panel connects."
+    "message": "Connecting…",
+    "description": "The panel connects to its native host."
   },
   "setupRunThenRetry": {
     "message": "Run this in a terminal, then press Retry.",
@@ -1025,11 +1025,23 @@
   },
   "setupServerOffTitle": {
     "message": "UnieAI Code is not running",
-    "description": "No app server and no CLI to start one."
+    "description": "Sending failed: starting is turned off and no engine runs."
   },
-  "setupRunOnceThenRetry": {
-    "message": "Run this once in a terminal, then press Retry.",
-    "description": "Setup instruction."
+  "setupCliMissingTitle": {
+    "message": "UnieAI Code is not installed",
+    "description": "Sending failed: no UnieAI Code CLI on this computer."
+  },
+  "setupCliOldTitle": {
+    "message": "UnieAI Code is too old",
+    "description": "Sending failed: the CLI cannot start the side panel engine."
+  },
+  "setupInstallThenRetry": {
+    "message": "Install it, then press Retry.",
+    "description": "Under the install command."
+  },
+  "setupUpdateThenRetry": {
+    "message": "Update it, then press Retry.",
+    "description": "Under the update command."
   },
   "setupEngineTitle": {
     "message": "The side panel needs the Rabi Harness engine",
@@ -1042,6 +1054,10 @@
   "setupStartFailedTitle": {
     "message": "UnieAI Code did not start",
     "description": "The app server did not come up."
+  },
+  "setupStartTimeoutTitle": {
+    "message": "UnieAI Code took too long to start",
+    "description": "Sending failed: starting the engine timed out."
   },
   "setupUnauthorizedTitle": {
     "message": "UnieAI Code refused the connection",
@@ -1056,8 +1072,8 @@
     "description": "No credentials."
   },
   "setupSignInBody": {
-    "message": "Run this in a terminal to sign in, then press Retry.",
-    "description": "Setup instruction."
+    "message": "Sign in in a terminal, then press Retry.",
+    "description": "Under the sign-in command."
   },
   "setupExtensionOldTitle": {
     "message": "The extension needs a reload",

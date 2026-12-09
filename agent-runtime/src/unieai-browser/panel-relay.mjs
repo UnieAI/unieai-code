@@ -14,7 +14,10 @@
  * an approval policy or an arbitrary working directory: a thread it starts
  * runs `workspace-write` with `on-request` approvals in a folder that exists,
  * is a directory, is absolute, and is neither the filesystem root nor the
- * home directory.
+ * home directory; or, when the panel names no folder, in the host's own
+ * scratch folder `<home>/browser/workspace` (0700), for tasks that need no
+ * project. `folder.browse` opens the system's folder dialog
+ * (folder-dialog.mjs), one at a time, and its answer passes the same check.
  *
  * Two connections to the app server:
  *   driver  threads the panel started (thread/start, turn/start, turn/steer
@@ -42,11 +45,12 @@
  * Every frame to the extension stays under the native messaging limit
  * (MAX_HOST_TO_EXTENSION_BYTES): long strings are cut, with `truncated: true`.
  */
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { connectAppServer, AppServerError } from "./app-server-client.mjs";
 import { ensureAppServer, hasCredentials } from "./app-server-start.mjs";
+import { dialogCommand, readDialogResult, runDialog } from "./folder-dialog.mjs";
 import { frameBodyLength } from "./native-messaging.mjs";
 import { browserHome } from "./paths.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES } from "./protocol.mjs";
@@ -235,6 +239,8 @@ export function fitMessage(message, maxBytes = MAX_HOST_TO_EXTENSION_BYTES) {
 // The store of panel-started threads
 
 export const panelThreadsPath = (home, opts) => path.join(browserHome(home, opts), "panel-threads.json");
+/** Where a task with no project folder runs. */
+export const scratchFolder = (home, opts) => path.join(browserHome(home, opts), "workspace");
 
 function loadOwned(file) {
   try {
@@ -266,6 +272,8 @@ export function createPanelRelay({
   log = () => {},
   ensureServer = (options) => ensureAppServer(options),
   connect = connectAppServer,
+  folderDialog = (start) => dialogCommand({ platform, env, start }),
+  runFolderDialog = (command) => runDialog(command, { env }),
   idleCloseMs = IDLE_CLOSE_MS,
   reconnectDelaysMs = RECONNECT_DELAYS_MS,
   maxFrameBytes = MAX_HOST_TO_EXTENSION_BYTES,
@@ -288,6 +296,31 @@ export function createPanelRelay({
   let reconnectTimer = null;
   let reconnectAttempt = 0;
   let modelIds = null;
+  let dialogOpen = false;
+  const scratch = scratchFolder(home, { platform });
+  /** The scratch folder, made owner-only; its real path, as the server reports cwds. */
+  const ensureScratch = () => {
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    if (platform !== "win32") chmodSync(scratch, 0o700);
+    return realpathSync.native(scratch);
+  };
+  let scratchReal = null;
+  const isScratch = (cwd) => {
+    if (typeof cwd !== "string" || !cwd) return false;
+    if (!scratchReal) {
+      try {
+        scratchReal = realpathSync.native(scratch);
+      } catch {}
+    }
+    const same = platform === "win32" || platform === "darwin" ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b;
+    return same(cwd, scratch) || (scratchReal != null && same(cwd, scratchReal));
+  };
+  /** A thread as listed, with the scratch folder shown as no folder. */
+  const listed = (thread, options) => {
+    const summary = threadSummary(thread, options);
+    if (summary && isScratch(summary.cwd)) summary.cwd = null;
+    return summary;
+  };
   // watchSupported: whether the server keeps a watching connection from driving (null until a connection says).
   const server = { state: "disconnected", error: null, via: null, socketPath: null, signedIn: hasCredentials(home), watchSupported: null };
 
@@ -536,6 +569,7 @@ export function createPanelRelay({
         requests: [...requests].map(([requestId, entry]) => ({ requestId, method: entry.method, threadId: entry.threadId, owned: Boolean(entry.threadId && ownedEntry(entry.threadId)), ...entry.display })),
         sandbox: PANEL_SANDBOX,
         approvalPolicy: PANEL_APPROVAL_POLICY,
+        folderDialog: Boolean(folderDialog(null)),
       };
     },
 
@@ -568,10 +602,10 @@ export function createPanelRelay({
       const query = { limit, sortKey: "updated_at" };
       if (typeof params?.cursor === "string" && /^\d{1,9}$/.test(params.cursor)) query.cursor = params.cursor;
       if (typeof params?.searchTerm === "string" && params.searchTerm.trim()) query.searchTerm = params.searchTerm.trim().slice(0, 200);
-      const listed = await conn.request("thread/list", query);
-      const data = (listed?.data ?? []).map((thread) => threadSummary(thread, { owned: Boolean(ownedEntry(thread?.id)) })).filter(Boolean);
+      const listedPage = await conn.request("thread/list", query);
+      const data = (listedPage?.data ?? []).map((thread) => listed(thread, { owned: Boolean(ownedEntry(thread?.id)) })).filter(Boolean);
       const recentCwds = [...new Set(data.map((thread) => thread.cwd).filter((cwd) => typeof cwd === "string" && cwd))];
-      return { data, nextCursor: listed?.nextCursor ?? null, recentCwds };
+      return { data, nextCursor: listedPage?.nextCursor ?? null, recentCwds };
     },
 
     async "models.list"() {
@@ -591,10 +625,40 @@ export function createPanelRelay({
       return { path: checkFolder(params?.path, { userHome, platform }) };
     },
 
+    async "folder.browse"(params) {
+      // The only thing taken from the page: where the dialog opens, itself a folder that passes the check.
+      let start = null;
+      if (params?.start !== undefined && params?.start !== null) {
+        try {
+          start = checkFolder(params.start, { userHome, platform });
+        } catch {
+          start = null;
+        }
+      }
+      const command = folderDialog(start);
+      if (!command) throw new PanelError("dialog_unavailable", "This computer has no folder dialog the browser can open; type the folder's path instead.");
+      if (dialogOpen) throw new PanelError("dialog_open", "The folder dialog is already open.");
+      dialogOpen = true;
+      let outcome;
+      try {
+        outcome = readDialogResult(command.kind, await runFolderDialog(command));
+      } finally {
+        dialogOpen = false;
+      }
+      if (outcome.error) {
+        log(`folder dialog failed: ${outcome.error}`);
+        throw new PanelError("dialog_failed", `The folder dialog did not open: ${outcome.error}`);
+      }
+      if (outcome.cancelled) return { cancelled: true };
+      return { path: checkFolder(outcome.path, { userHome, platform }) };
+    },
+
     async "thread.start"(params) {
       const myInstance = instance();
       if (!myInstance) throw new PanelError("extension_too_old", "Reload the UnieAI Code extension: this version cannot start sessions.");
-      const cwd = checkFolder(params?.cwd, { userHome, platform });
+      // No folder: the host's scratch folder, for a task about pages rather than a project.
+      const scratchTask = params?.cwd === undefined || params?.cwd === null || params?.cwd === "";
+      const cwd = scratchTask ? ensureScratch() : checkFolder(params?.cwd, { userHome, platform });
       const request = { cwd, sandbox: PANEL_SANDBOX, approvalPolicy: PANEL_APPROVAL_POLICY };
       if (params?.model !== undefined && params?.model !== null) {
         if (typeof params.model !== "string" || !/^[\w.:/@+-]{1,200}$/.test(params.model)) throw invalid("That is not a model name.");
@@ -614,8 +678,8 @@ export function createPanelRelay({
       persist();
       onOwnedChange();
       return {
-        thread: threadSummary(started.thread, { owned: true }),
-        cwd: started.cwd ?? cwd,
+        thread: listed(started.thread, { owned: true }),
+        cwd: scratchTask ? null : started.cwd ?? cwd,
         model: started.model ?? null,
         reasoningEffort: started.reasoningEffort ?? null,
         sandbox: PANEL_SANDBOX,
@@ -665,7 +729,7 @@ export function createPanelRelay({
       if (kind === "watch" && !panelOpen) throw new PanelError("panel_closed", "Open the side panel to watch a session.");
       const resumed = await subscribe(threadId, kind);
       return {
-        thread: threadSummary(resumed?.thread, { owned: Boolean(entry) }),
+        thread: listed(resumed?.thread, { owned: Boolean(entry) }),
         model: resumed?.model ?? null,
         reasoningEffort: resumed?.reasoningEffort ?? null,
         approvalPolicy: resumed?.approvalPolicy ?? null,

@@ -20,14 +20,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { connectAppServer, uacSocketPath } from "../../src/unieai-browser/app-server-client.mjs";
+import { connectAppServer, dialTargetFor, uacSocketPath } from "../../src/unieai-browser/app-server-client.mjs";
 import { startFakeAppServer } from "../../src/unieai-browser/fake-app-server.mjs";
-import { EXTENSION_ID, findChrome, startHarness } from "./harness.mjs";
+import { EXTENSION_ID, findChrome, nativeHostPids, startHarness } from "./harness.mjs";
 
 const chrome = findChrome();
-const skip = !chrome ? "no Chrome for Testing" : process.platform === "win32" ? "the fake app server listens on a unix socket here" : false;
+const skip = !chrome ? "no Chrome for Testing" : false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PANEL = "sidepanel.html";
 const started = Date.now();
@@ -56,7 +57,8 @@ function panelDriver(h) {
     const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
     await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
     await until(async () => ((await panelTarget()) ? {} : null), { what: "the side panel page" });
-    await until(() => pe(`Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup"`).then((ready) => (ready ? {} : null)), { what: "the panel to connect", timeoutMs: 20_000 });
+    // On Windows the headless side panel can be laid out (0×0 until then) a moment after it connects; clicks before that miss.
+    await until(() => pe(`Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup" && innerWidth > 0`).then((ready) => (ready ? {} : null)), { what: "the panel to connect", timeoutMs: 20_000 });
   };
   const closePanel = async () => {
     const target = await panelTarget();
@@ -179,7 +181,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   assert.equal(await p.text("#folder-label"), "e2e-workspace");
   await p.click("#folder");
   await p.waitUi(`!document.querySelector("#folder-menu").classList.contains("hidden")`, "the folder menu again");
-  assert.equal(await p.pe(`document.querySelectorAll("#folder-menu .item").length`), 1, "the chosen folder is listed");
+  assert.equal(await p.pe(`document.querySelectorAll("#folder-menu .item[data-path]").length`), 1, "the chosen folder is listed");
   await p.press("Escape");
   await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.activeElement?.id === "folder"`, "Esc to close the menu and return focus");
 
@@ -395,7 +397,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
 
   // --- A terminal's session: listed as such, watched, its cards answered, its browser use stopped; never typed into.
   progress("A terminal's session: listed as such, watched, its cards answered, its browser use stopped; never typed into.");
-  const tui = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const tui = await connectAppServer({ target: dialTargetFor(socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
   const terminal = await tui.request("thread/start", { cwd });
   const terminalId = terminal.thread.id;
@@ -463,7 +465,7 @@ test("the side panel without the native host: says what to run, and Retry connec
   assert.ok(manifest, "the profile has the host manifest");
   renameSync(path.join(hosts, manifest), path.join(hosts, `${manifest}.away`));
   t.after(() => existsSync(path.join(hosts, `${manifest}.away`)) && renameSync(path.join(hosts, `${manifest}.away`), path.join(hosts, manifest)));
-  const pids = execFileSync("pgrep", ["-f", `native-host --home ${h.home}`], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map(Number);
+  const pids = nativeHostPids(h.home);
   assert.ok(pids.length > 0, "the host runs");
   for (const pid of pids) process.kill(pid, "SIGTERM");
 
@@ -500,7 +502,7 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
   const p = panelDriver(h);
 
   // A terminal's session whose terminal has gone: on this server whoever resumes it next would drive it.
-  const tui = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const tui = await connectAppServer({ target: dialTargetFor(socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   const terminalId = (await tui.request("thread/start", { cwd })).thread.id;
   await tui.request("turn/start", { threadId: terminalId, input: [{ type: "text", text: "run the e2e tests", text_elements: [] }] });
   await until(async () => (app.threads.get(terminalId).turns.at(-1)?.status === "completed" ? {} : null), { what: "the terminal's turn" });
@@ -531,4 +533,180 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
   await p.waitUi(`document.querySelector("#readonly-stop").textContent === chrome.i18n.getMessage("panelResume")`, "the session to stop");
   assert.equal((await terminalBrowser.call("navigate", { action: "reload" })).code, "stopped_by_user");
   assert.equal(app.driverOf(terminalId), null);
+});
+
+test("the side panel without a project folder, and Browse… through the host's folder dialog", { skip, timeout: 120_000 }, async (t) => {
+  // The dialog is a stand-in program the host runs as it would run the system's: it prints the folder.
+  const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
+  const dialog = path.join(root, "fake-dialog.mjs");
+  writeFileSync(dialog, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n");\n`);
+  chmodSync(dialog, 0o755);
+  const h = await startHarness({ root, chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none", UNIEAI_BROWSER_FOLDER_DIALOG: dialog } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  const app = await startFakeAppServer({ socketPath });
+  t.after(() => app.close());
+  const cwd = realpathSync(path.join(root, "e2e-workspace"));
+  const p = panelDriver(h);
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view === "ready"`, "the ready view");
+
+  // Nothing chosen yet: no folder, said in a few words; the menu offers no folder, Browse…, and a typed path last.
+  assert.equal(await p.text("#folder-label"), await p.message("composerNoFolder"));
+  await p.click("#folder");
+  await p.waitUi(`!document.querySelector("#folder-menu").classList.contains("hidden")`, "the folder menu");
+  const menu = await p.pe(`[...document.querySelectorAll("#folder-menu .item, #folder-menu .field, #folder-menu .note")].map((n) => n.id === "folder-path" ? "path" : n.classList.contains("note") ? "note" : n.dataset.focus)`);
+  assert.deepEqual(menu, ["folder:none", "folder:browse", "path", "note"]);
+  assert.equal(await p.pe(`document.querySelector('[data-focus="folder:none"]').getAttribute("aria-checked")`), "true");
+  assert.equal(await p.text("#folder-menu .note"), await p.message("folderNote"));
+
+  // Browse…: the host opens the dialog and checks its answer.
+  await p.click("#folder-browse");
+  await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.querySelector("#folder-label").textContent === "e2e-workspace"`, "the folder from the dialog");
+  assert.equal(await p.pe(`panelApi.state.folder`), cwd);
+
+  // Back to no folder: the task runs in the host's scratch folder.
+  await p.click("#folder");
+  await p.click(`[data-focus="folder:none"]`);
+  assert.equal(await p.text("#folder-label"), await p.message("composerNoFolder"));
+  assert.equal(await p.pe(`chrome.storage.local.get("panelFolder").then((s) => s.panelFolder)`), "", "no folder is remembered as a choice");
+  await p.type("#input", "open a page", { enter: true });
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: open a page"))`, "the answer");
+  const threadId = await p.pe(`panelApi.state.current.threadId`);
+  assert.equal(app.threads.get(threadId).cwd, realpathSync(path.join(h.home, "browser", "workspace")));
+  assert.equal(statSync(path.join(h.home, "browser", "workspace")).mode & 0o777, 0o700);
+  assert.equal(await p.visible("#folder-static"), false, "no folder to name in the conversation");
+
+  // The last choice is preselected next time.
+  await p.click("#new");
+  await p.click("#folder");
+  await p.click("#folder-browse");
+  await p.waitUi(`document.querySelector("#folder-label").textContent === "e2e-workspace"`, "the folder again");
+  await p.closePanel();
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view !== "setup" && document.querySelector("#folder-label").textContent === "e2e-workspace"`, "the remembered folder");
+});
+
+test("the side panel starts UnieAI Code itself: quiet when it opens, a starting step on send, the reason only when a send fails", { skip, timeout: 180_000 }, async (t) => {
+  // A stand-in CLI the host runs as it runs `unieai remote-control devices`: it records the call and,
+  // as the real one starts the server, waits for the test to start the fake server on the socket.
+  const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
+  const cli = path.join(root, "fake-cli.mjs");
+  writeFileSync(
+    cli,
+    `import { appendFileSync, readFileSync } from "node:fs";
+import net from "node:net";
+const home = process.env.CODEX_HOME;
+appendFileSync(home + "/fake-cli-calls", process.argv.slice(2).join(" ") + "\\n");
+const [mode, socket] = readFileSync(home + "/fake-cli-mode", "utf8").trim().split(" ");
+if (mode === "old") { process.stderr.write("error: unrecognized subcommand 'remote-control'\\n"); process.exit(2); }
+if (mode === "fail") { process.stderr.write("Error: the Rabi Harness server exited with exit status: 1; see " + home + "/uac/server.log\\n"); process.exit(1); }
+const live = () => new Promise((resolve) => { const s = net.connect(socket); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
+for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (await live()) process.exit(0);
+process.stderr.write("Error: the Rabi Harness server did not start within 15s\\n");
+process.exit(1);
+`,
+  );
+  let socketPath = null;
+  const h = await startHarness({
+    root,
+    chrome,
+    browserArgs: ["--enable-unsafe-extension-debugging"],
+    browserEnv: { UNIEAI_BROWSER_CLI: cli },
+    prepareHome: (home) => {
+      socketPath = uacSocketPath(home);
+      writeFileSync(path.join(home, "unieai.json"), "{}");
+      writeFileSync(path.join(home, "fake-cli-mode"), `fail ${socketPath}`);
+    },
+  });
+  let app = null;
+  let serverDelayMs = 0;
+  // Start the fake server when the CLI asks for one, as ensure_uac_server would.
+  let seen = 0;
+  const watcher = setInterval(async () => {
+    let calls = 0;
+    try {
+      calls = readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n").length;
+    } catch {}
+    if (calls <= seen) return;
+    seen = calls;
+    const [mode] = readFileSync(path.join(h.home, "fake-cli-mode"), "utf8").split(" ");
+    if (mode !== "start" || app) return;
+    app = "starting";
+    await sleep(serverDelayMs);
+    mkdirSync(path.dirname(socketPath), { recursive: true });
+    app = await startFakeAppServer({ socketPath });
+  }, 50);
+  t.after(async () => {
+    clearInterval(watcher);
+    if (app && app !== "starting") await app.close();
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const mode = (value) => writeFileSync(path.join(h.home, "fake-cli-mode"), `${value} ${socketPath}`);
+  const calls = () => {
+    try {
+      return readFileSync(path.join(h.home, "fake-cli-calls"), "utf8").trim().split("\n");
+    } catch {
+      return [];
+    }
+  };
+  const p = panelDriver(h);
+  const noProblemShown = `!document.querySelector("#feed .setup, #feed [role=alert], #composer-error:not(.hidden)")`;
+  const failure = `(() => { const box = document.querySelector("#feed .turn.pending .cardless"); return box ? { title: box.querySelector("h2").textContent, command: box.querySelector(".cmdline code")?.textContent ?? null, action: box.querySelector("#setup-action").textContent, message: document.querySelector("#feed .turn.pending .you-text").textContent } : null; })()`;
+
+  // Opening tries once, quietly: the engine cannot start, and the ready view says nothing about it.
+  await p.openPanel();
+  await until(async () => (calls().length ? {} : null), { what: "the host to try the CLI on open" });
+  assert.deepEqual(calls()[0], "remote-control devices");
+  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector(".empty .lead")`, "the ready view");
+  await sleep(500);
+  assert.equal(await p.pe(noProblemShown), true, "nothing about the engine on the ready view");
+  assert.equal(await p.pe(`document.querySelector("#feed").textContent`), await p.message("panelLead"));
+
+  // The first send starts it: the message shows at once with a quiet starting step, then the answer.
+  mode("start");
+  serverDelayMs = 1500;
+  await p.type("#input", "hello engine", { enter: true });
+  const starting = await p.waitUi(`(() => { const step = document.querySelector("#feed .turn.pending .step.running"); return step ? { step: step.textContent, message: document.querySelector("#feed .turn.pending .you-text").textContent } : null; })()`, "the starting step");
+  assert.deepEqual(starting, { step: await p.message("stepStarting"), message: "hello engine" });
+  assert.equal(await p.pe(`document.querySelector("#input").value`), "", "the message left the field");
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello engine"))`, "the answer", 30_000);
+  assert.equal(await p.pe(`document.querySelectorAll(".you-text").length`), 1, "the message shows once");
+
+  // The server goes away (as it does once nobody uses it): the host starts it again on its own, nothing flashes.
+  await p.pe(`globalThis.__problems = 0, new MutationObserver(() => { if (!(${noProblemShown})) globalThis.__problems++; }).observe(document.body, { subtree: true, childList: true, attributes: true }), true`);
+  const before = calls().length;
+  serverDelayMs = 0;
+  await app.close();
+  app = null;
+  await until(async () => (calls().length > before && app && app !== "starting" ? {} : null), { what: "the host to start the engine again", timeoutMs: 20_000 });
+  await p.click("#new");
+  await p.type("#input", "hello again", { enter: true });
+  await p.waitUi(`[...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello again"))`, "the answer after the restart", 30_000);
+  assert.equal(await p.pe(`globalThis.__problems`), 0, "no problem was shown while the engine came back");
+
+  // When it cannot start, the send says exactly why, under the message, with the one thing to do.
+  mode("old");
+  await app.close();
+  app = null;
+  await p.click("#new");
+  await p.type("#input", "try when too old", { enter: true });
+  assert.deepEqual(await p.waitUi(failure, "the too-old reason", 30_000), { title: await p.message("setupCliOldTitle"), command: "npm install -g @unieai/code", action: await p.message("setupRetry"), message: "try when too old" });
+  assert.equal(await p.pe(`document.querySelectorAll("#feed .cardless").length`), 1, "one message on the screen");
+  rmSync(path.join(h.home, "unieai.json"));
+  mode("fail");
+  await p.click("#setup-action");
+  await p.waitUi(`(${failure})?.title === chrome.i18n.getMessage("setupSignInTitle")`, "the signed-out reason", 30_000);
+  assert.equal((await p.pe(failure)).command, "unieai login");
+  // Fixed: Retry sends the same message.
+  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  mode("start");
+  await p.click("#setup-action");
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: try when too old"))`, "the message sent on Retry", 30_000);
 });

@@ -12,8 +12,10 @@
  *   install.json                   what was written, so uninstall removes
  *                                  exactly that, and the UnieAI Code CLI the
  *                                  host runs to start the app server for the
- *                                  side panel (`cliLauncher`; Chrome's bare
- *                                  environment has no PATH to find it on)
+ *                                  side panel (`cliLauncher`: the CLI that ran
+ *                                  install, else `unieai` on PATH or beside
+ *                                  node; Chrome's bare environment has no
+ *                                  PATH to find it on)
  * and the native messaging manifest for every Chromium browser whose data
  * directory exists (or only into the `--manifest-dir`s given). On Windows the
  * manifest stays in `<home>/browser/` and HKCU registry values point at it.
@@ -27,7 +29,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PACKAGE_LAUNCHER } from "./app-server-start.mjs";
+import { launcherToRecord } from "./app-server-start.mjs";
 import { listHosts, pidAlive } from "./bridge-client.mjs";
 import { writeJsonAtomic } from "./host.mjs";
 import {
@@ -256,6 +258,7 @@ export function install({
   now = () => new Date(),
   open = false,
   runOpen = defaultRunOpen,
+  findLauncher = launcherToRecord,
 } = {}) {
   const ids = allowedExtensionIds({ extensionIds, env });
   const root = browserHome(home, { platform });
@@ -313,8 +316,8 @@ export function install({
     installedAt: now().toISOString(),
     nodePath,
     binPath,
-    // UNIEAI_BROWSER_CLI lets the Rust CLI name itself; else the npm launcher beside this runtime.
-    cliLauncher: env.UNIEAI_BROWSER_CLI && env.UNIEAI_BROWSER_CLI !== "none" ? env.UNIEAI_BROWSER_CLI : existsSync(PACKAGE_LAUNCHER) ? PACKAGE_LAUNCHER : null,
+    // Looked up now, from the user's terminal: Chrome later starts the host with no PATH to find it on.
+    cliLauncher: findLauncher({ env, platform, nodePath }),
     wrapper,
     extensionDir: extDir,
     extensionIds: ids,

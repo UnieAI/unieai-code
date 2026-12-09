@@ -2,13 +2,13 @@
 // The side-panel relay, through the real host: a fake extension on its stdio, the fake app server (real wire) behind it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { connectAppServer } from "./app-server-client.mjs";
+import { connectAppServer, dialTargetFor } from "./app-server-client.mjs";
 import { startFakeAppServer } from "./fake-app-server.mjs";
 import { startHost } from "./host.mjs";
 import { frameBodyLength } from "./native-messaging.mjs";
-import { checkFolder, fitMessage, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL_SANDBOX } from "./panel-relay.mjs";
+import { checkFolder, fitMessage, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL_SANDBOX, scratchFolder } from "./panel-relay.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES, PROTOCOL } from "./protocol.mjs";
 import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
 
@@ -16,8 +16,8 @@ const posixOnly = { skip: process.platform === "win32" ? "unix sockets" : false 
 let nextPid = 4_200_000;
 const INSTANCE = "inst-0123456789abcdef";
 
-async function setup(t, { home = null, server = null, instance = INSTANCE } = {}) {
-  const temp = tempDir("ub-panel-");
+async function setup(t, { home = null, server = null, instance = INSTANCE, panel = {} } = {}) {
+  const temp = home ? null : tempDir("ub-panel-");
   const root = home ?? temp.dir;
   mkdirSync(path.join(root, "work"), { recursive: true });
   const work = realpathSync(path.join(root, "work"));
@@ -34,10 +34,12 @@ async function setup(t, { home = null, server = null, instance = INSTANCE } = {}
       userHome: path.join(root, "userhome"),
       ensureServer: async (options) => {
         ensureCalls.push(options);
-        return { socketPath: app.socketPath, target: { path: app.socketPath }, via: "running" };
+        return { socketPath: app.socketPath, target: dialTargetFor(app.socketPath), via: "running" };
       },
       idleCloseMs: 200,
       reconnectDelaysMs: [50],
+      folderDialog: () => null,
+      ...panel,
     },
   });
   let seq = 0;
@@ -104,7 +106,7 @@ test("thread.start fixes sandbox and approval policy, checks the folder, and ign
   const file = path.join(work, "file.txt");
   writeFileSync(file, "x");
   mkdirSync(path.join(root, "userhome"), { recursive: true });
-  for (const [cwd, code] of [["/", "folder_refused"], [path.join(root, "userhome"), "folder_refused"], ["relative/dir", "invalid_params"], [file, "not_a_folder"], [path.join(work, "missing"), "folder_not_found"], ["", "invalid_params"], [42, "invalid_params"]]) {
+  for (const [cwd, code] of [["/", "folder_refused"], [path.join(root, "userhome"), "folder_refused"], ["relative/dir", "invalid_params"], [file, "not_a_folder"], [path.join(work, "missing"), "folder_not_found"], [42, "invalid_params"]]) {
     await assert.rejects(call("thread.start", { cwd }), (error) => error.code === code, String(cwd));
   }
   await assert.rejects(call("thread.start", { cwd: work, effort: "ludicrous" }), (error) => error.code === "invalid_params");
@@ -116,6 +118,78 @@ test("thread.start fixes sandbox and approval policy, checks the folder, and ign
   await assert.rejects(call("thread.start", { cwd: work, model: "fake-hidden" }), (error) => error.code === "invalid_params");
   assert.equal(app.received.filter((entry) => entry.method === "thread/start").length, 1);
   assert.deepEqual(await call("folder.check", { path: work }), { path: work });
+});
+
+test("no folder: the task runs in the host's private scratch folder, which lists as no folder", posixOnly, async (t) => {
+  const { call, app, root } = await setup(t);
+  const result = await call("thread.start", {});
+  const scratch = realpathSync(scratchFolder(root));
+  assert.equal(statSync(scratch).mode & 0o777, 0o700);
+  assert.equal(app.received.find((entry) => entry.method === "thread/start").params.cwd, scratch);
+  assert.equal(result.cwd, null);
+  assert.equal(result.thread.cwd, null);
+  const listed = await call("threads.list");
+  assert.equal(listed.data.find((thread) => thread.id === result.thread.id).cwd, null);
+  assert.deepEqual(listed.recentCwds, [], "the scratch folder is not offered as a recent folder");
+  // An empty string is the same as none; a path still goes through the check.
+  assert.equal((await call("thread.start", { cwd: "" })).cwd, null);
+  await assert.rejects(call("thread.start", { cwd: "/" }), (error) => error.code === "folder_refused");
+});
+
+test("folder.browse: the system dialog, one at a time, its answer checked like a typed path", posixOnly, async (t) => {
+  let release = null;
+  const runs = [];
+  let answer = { code: 0, stdout: "", stderr: "" };
+  const temp = tempDir("ub-browse-");
+  t.after(() => temp.cleanup());
+  const project = realpathSync(temp.dir);
+  mkdirSync(path.join(project, "app"));
+  const { call, root } = await setup(t, {
+    panel: {
+      folderDialog: (start) => ({ command: "dialog", args: start ? [start] : [], kind: "osascript" }),
+      runFolderDialog: async (command) => {
+        runs.push(command);
+        if (release) await release;
+        return answer;
+      },
+    },
+  });
+  assert.equal((await call("state")).folderDialog, true);
+  answer = { code: 0, stdout: `${project}/app/\n`, stderr: "" };
+  assert.deepEqual(await call("folder.browse"), { path: path.join(project, "app") });
+  assert.deepEqual(runs.at(-1).args, []);
+  // The starting folder must itself pass the check; one that does not is dropped, not passed on.
+  await call("folder.browse", { start: path.join(project, "app") });
+  assert.deepEqual(runs.at(-1).args, [path.join(project, "app")]);
+  await call("folder.browse", { start: "/" });
+  assert.deepEqual(runs.at(-1).args, []);
+  await call("folder.browse", { start: "relative; rm -rf" });
+  assert.deepEqual(runs.at(-1).args, []);
+  answer = { code: 1, stdout: "", stderr: "execution error: User canceled. (-128)" };
+  assert.deepEqual(await call("folder.browse"), { cancelled: true });
+  // What the dialog returns is checked: not the home folder, not the root.
+  mkdirSync(path.join(root, "userhome"), { recursive: true });
+  answer = { code: 0, stdout: path.join(root, "userhome"), stderr: "" };
+  await assert.rejects(call("folder.browse"), (error) => error.code === "folder_refused");
+  answer = { code: 0, stdout: "/", stderr: "" };
+  await assert.rejects(call("folder.browse"), (error) => error.code === "folder_refused");
+  answer = { code: 1, stdout: "", stderr: "osascript: something broke" };
+  await assert.rejects(call("folder.browse"), (error) => error.code === "dialog_failed");
+  // One dialog at a time.
+  let open;
+  release = new Promise((resolve) => (open = resolve));
+  answer = { code: 0, stdout: "", stderr: "" };
+  const first = call("folder.browse");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await assert.rejects(call("folder.browse"), (error) => error.code === "dialog_open");
+  open();
+  assert.deepEqual(await first, { cancelled: true });
+});
+
+test("folder.browse without a dialog on this system is refused, and the panel is told there is none", posixOnly, async (t) => {
+  const { call } = await setup(t);
+  assert.equal((await call("state")).folderDialog, false);
+  await assert.rejects(call("folder.browse"), (error) => error.code === "dialog_unavailable");
 });
 
 test("checkFolder refuses the filesystem root and the home folder on every platform's rules", () => {
@@ -206,7 +280,7 @@ test("fitMessage shrinks strings and arrays until the frame fits, or gives up", 
 
 test("a terminal's thread is view-only: watched without taking its driver, typed into never", posixOnly, async (t) => {
   const { call, event, app, work } = await setup(t);
-  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
   const { thread } = await tui.request("thread/start", { cwd: work });
   assert.equal(app.driverOf(thread.id), "codex-tui");
@@ -256,7 +330,7 @@ test("on a server that does not confirm watch-only, a terminal's thread is never
   const { call, event, work } = await setup(t, { home: temp.dir, server: app });
 
   // The case that matters: the terminal is gone, so whoever resumes next would drive.
-  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   const { thread } = await tui.request("thread/start", { cwd: work });
   await tui.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "hello", text_elements: [] }] });
   for (let i = 0; i < 100 && app.threads.get(thread.id).active; i++) await new Promise((r) => setTimeout(r, 10));
@@ -279,7 +353,7 @@ test("on a server that does not confirm watch-only, a terminal's thread is never
   assert.equal((await call("state")).server.watchSupported, false);
 
   // The terminal comes back and is its driver again.
-  const back = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const back = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => back.close());
   await back.request("thread/resume", { threadId: thread.id });
   assert.equal(app.driverOf(thread.id), "codex-tui");
@@ -294,7 +368,7 @@ test("on a server that does not confirm watch-only, a terminal's thread is never
   // This fake really is the old server: a resuming client that asked to only watch still becomes the driver.
   back.close();
   for (let i = 0; i < 50 && app.driverOf(thread.id); i++) await new Promise((r) => setTimeout(r, 10));
-  const probe = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "probe", version: "1" }, capabilities: { unieaiWatchOnly: true } });
+  const probe = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "probe", version: "1" }, capabilities: { unieaiWatchOnly: true } });
   t.after(() => probe.close());
   assert.equal("unieaiWatchOnly" in probe.initializeResult, false);
   await probe.request("thread/resume", { threadId: thread.id });
@@ -303,7 +377,7 @@ test("on a server that does not confirm watch-only, a terminal's thread is never
 
 test("a current server confirms watch-only on the watch connection", posixOnly, async (t) => {
   const { call, app, work } = await setup(t);
-  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
   const { thread } = await tui.request("thread/start", { cwd: work });
   await call("presence", { open: true });

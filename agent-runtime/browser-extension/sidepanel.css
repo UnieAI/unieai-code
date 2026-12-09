@@ -3,6 +3,8 @@
  * sidepanel.css — the side panel's layout: a header, one scrolling column
  * (a conversation, the sessions view or the setup view) and the composer
  * or the terminal note at the bottom. Tokens and controls come from ui.css.
+ * Chrome draws the extension's icon and name above the page, so the header
+ * holds only the view's title and its buttons.
  * The panel is 320px to 600px wide; nothing in it may scroll sideways but
  * a code block or an output box, inside itself.
  */
@@ -66,13 +68,6 @@ svg.i.fill {
   padding: 8px 8px 4px 12px;
   min-height: 44px;
   min-width: 0;
-}
-
-.bar .mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  flex: none;
 }
 
 .bar h1 {
@@ -587,12 +582,30 @@ button.step:hover:not(:disabled) {
 
 .empty .lead {
   font-size: var(--fs);
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--fg-secondary);
 }
 
-.empty .sub {
-  color: var(--fg-secondary);
-  font-size: var(--fs-1);
+/* A first message while its session starts, or why it could not */
+.turn.pending .setup.inline {
+  margin-top: 2px;
+}
+
+.turn.pending .cardless {
+  max-width: none;
+  text-align: left;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.turn.pending .cardless .subtitle {
+  margin-bottom: 0;
+}
+
+.turn.pending .cardless #setup-action {
+  align-self: flex-start;
 }
 
 .group h3 {
@@ -971,12 +984,6 @@ button.send.steer:hover:not(:disabled) {
   box-shadow: var(--shadow-float);
 }
 
-.menu .label {
-  font-size: var(--fs-2);
-  color: var(--fg-secondary);
-  padding: 8px 12px 4px;
-}
-
 .menu .item {
   display: flex;
   align-items: center;
@@ -1015,18 +1022,27 @@ button.send.steer:hover:not(:disabled) {
   color: var(--fg);
 }
 
-.menu .sep {
-  border-top: 1px solid var(--border);
+.menu .items {
+  padding-top: 4px;
 }
 
+/* The typed path: for remote and headless setups, so the quietest thing in the menu */
 .menu .pathbox {
-  padding: 8px 12px 8px;
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
 }
 
 .menu .pathbox .field {
   width: 100%;
   font-family: var(--mono);
   font-size: var(--fs-2);
+  border-color: var(--border);
+  background: transparent;
+}
+
+.menu .pathbox .field:focus {
+  border-color: var(--control-border);
 }
 
 .menu .pathbox .error {
@@ -1037,11 +1053,6 @@ button.send.steer:hover:not(:disabled) {
   padding: 0 12px 10px;
   font-size: var(--fs-2);
   color: var(--fg-secondary);
-}
-
-.menu .items + .sep,
-.menu .label + .note {
-  margin-top: 4px;
 }
 
 /* Terminal session: a note instead of the composer */
@@ -1094,14 +1105,6 @@ button.send.steer:hover:not(:disabled) {
   text-align: center;
 }
 
-.cardless .logo {
-  width: 48px;
-  height: 48px;
-  border-radius: 11px;
-  align-self: center;
-  margin-bottom: 8px;
-}
-
 .cardless h2 {
   font-size: 1.3em;
   overflow-wrap: anywhere;
@@ -1122,6 +1125,14 @@ button.send.steer:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  /* Connecting usually takes a moment; the line appears only if it takes longer. */
+  animation: appear 200ms var(--ease-out) 600ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
 }
 
 .cmdline {

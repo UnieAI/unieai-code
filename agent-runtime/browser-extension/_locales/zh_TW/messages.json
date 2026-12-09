@@ -329,11 +329,7 @@
   },
   "panelLead": {
     "message": "要在瀏覽器裡做什麼？",
-    "description": "Empty conversation: heading."
-  },
-  "panelLeadSub": {
-    "message": "它會在旁邊的分頁開網頁、操作、查錯。",
-    "description": "Empty conversation: what it does."
+    "description": "The ready view when there is nothing to list."
   },
   "panelRecent": {
     "message": "最近",
@@ -442,8 +438,12 @@
     "description": "Shown once, under the first task started from the panel."
   },
   "composerAsk": {
-    "message": "要 UnieAI Code 做什麼？",
-    "description": "Placeholder of the message field."
+    "message": "接著要做什麼？",
+    "description": "Placeholder of the message field in a session that is not working."
+  },
+  "composerNew": {
+    "message": "例如：打開 localhost:3000，看登入有沒有錯",
+    "description": "Placeholder of the message field for a new task."
   },
   "composerMore": {
     "message": "補充指示…",
@@ -487,25 +487,25 @@
       }
     }
   },
-  "composerChooseFolder": {
-    "message": "選擇資料夾",
-    "description": "The folder button before a folder is chosen."
-  },
-  "composerNeedsFolder": {
-    "message": "先選一個資料夾。",
-    "description": "Sending before a folder is chosen."
+  "composerNoFolder": {
+    "message": "不指定資料夾",
+    "description": "The folder button and menu item when the task runs without a project folder."
   },
   "folderMenuLabel": {
-    "message": "在哪個資料夾工作",
-    "description": "Heading of the folder menu."
+    "message": "資料夾",
+    "description": "Accessible name of the folder menu."
+  },
+  "folderBrowse": {
+    "message": "瀏覽…",
+    "description": "Folder menu: open the system folder dialog."
   },
   "folderPathPlaceholder": {
     "message": "輸入路徑，例如 ~/projects/app",
     "description": "Placeholder of the folder path field."
   },
   "folderNote": {
-    "message": "可以修改這個資料夾裡的檔案，其他的會先問你。",
-    "description": "What choosing a folder allows."
+    "message": "選專案資料夾，它就能讀取和修改這個專案。",
+    "description": "Under the folder menu: what a folder is for."
   },
   "folderNotFound": {
     "message": "找不到這個資料夾。",
@@ -523,17 +523,13 @@
     "message": "請輸入完整路徑，例如 ~/projects/app。",
     "description": "Folder check failed: relative path."
   },
-  "folderNoRecent": {
-    "message": "還沒有最近的資料夾，請在下面輸入路徑。",
-    "description": "Folder menu without recent folders."
-  },
   "terminalNote": {
     "message": "終端機開始的工作階段，請在終端機補充指示。",
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "要在這裡看終端機開始的工作階段，需要較新版的 UnieAI Code，請先更新：",
-    "description": "Shown instead of a terminal session's conversation when the installed UnieAI Code is too old to watch it safely; the update command follows."
+    "message": "要在這裡看終端機的工作階段，請先更新 UnieAI Code：",
+    "description": "A terminal session on a server too old to watch safely."
   },
   "stepOpened": {
     "message": "開啟",
@@ -708,6 +704,10 @@
   "stepWorking": {
     "message": "處理中",
     "description": "The task runs and nothing else shows it."
+  },
+  "stepStarting": {
+    "message": "正在啟動…",
+    "description": "A first message is sent while UnieAI Code starts."
   },
   "stepConsole": {
     "message": "主控台",
@@ -984,8 +984,8 @@
     "description": "Button: reload the extension."
   },
   "setupConnecting": {
-    "message": "正在連線到 UnieAI Code…",
-    "description": "The panel connects."
+    "message": "正在連線…",
+    "description": "The panel connects to its native host."
   },
   "setupRunThenRetry": {
     "message": "在終端機執行這行，再按「重試」。",
@@ -1025,11 +1025,23 @@
   },
   "setupServerOffTitle": {
     "message": "UnieAI Code 沒有在執行",
-    "description": "No app server and no CLI to start one."
+    "description": "Sending failed: starting is turned off and no engine runs."
   },
-  "setupRunOnceThenRetry": {
-    "message": "在終端機執行一次這行，再按「重試」。",
-    "description": "Setup instruction."
+  "setupCliMissingTitle": {
+    "message": "找不到 UnieAI Code",
+    "description": "Sending failed: no UnieAI Code CLI on this computer."
+  },
+  "setupCliOldTitle": {
+    "message": "UnieAI Code 版本太舊",
+    "description": "Sending failed: the CLI cannot start the side panel engine."
+  },
+  "setupInstallThenRetry": {
+    "message": "安裝後按「重試」。",
+    "description": "Under the install command."
+  },
+  "setupUpdateThenRetry": {
+    "message": "更新後按「重試」。",
+    "description": "Under the update command."
   },
   "setupEngineTitle": {
     "message": "側邊欄需要 Rabi Harness 引擎",
@@ -1042,6 +1054,10 @@
   "setupStartFailedTitle": {
     "message": "UnieAI Code 沒有啟動成功",
     "description": "The app server did not come up."
+  },
+  "setupStartTimeoutTitle": {
+    "message": "UnieAI Code 啟動逾時",
+    "description": "Sending failed: starting the engine timed out."
   },
   "setupUnauthorizedTitle": {
     "message": "UnieAI Code 拒絕了連線",
@@ -1056,8 +1072,8 @@
     "description": "No credentials."
   },
   "setupSignInBody": {
-    "message": "在終端機執行這行登入，再按「重試」。",
-    "description": "Setup instruction."
+    "message": "在終端機登入後按「重試」。",
+    "description": "Under the sign-in command."
   },
   "setupExtensionOldTitle": {
     "message": "擴充功能需要重新載入",

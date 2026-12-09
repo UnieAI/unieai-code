@@ -51,7 +51,8 @@
 
   /* Type: 14px body, then 13px and 12px; nothing in Chinese goes below 12px. */
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
-  --mono: Menlo, Monaco, Consolas, "PingFang TC", monospace;
+  /* Consolas has no CJK: without JhengHei, Windows draws Chinese in code with whatever fallback it finds, unlike the text around it. */
+  --mono: Menlo, Monaco, Consolas, "PingFang TC", "Microsoft JhengHei", monospace;
   --fs: 14px;
   --fs-1: 13px;
   --fs-2: 12px;

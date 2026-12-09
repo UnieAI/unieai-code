@@ -10,7 +10,16 @@ import { AppServerError, connectAppServer, dialTargetFor, encodeClientFrame, uac
 import { startFakeAppServer } from "./fake-app-server.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
-const posixOnly = { skip: process.platform === "win32" ? "unix sockets" : false };
+const IS_WINDOWS = process.platform === "win32";
+
+/** A loopback port nothing listens on. */
+async function closedPort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
 
 test("the socket path is the TUI's: <home>/uac/app-server.sock, or a short per-home name when that is too long", () => {
   assert.equal(uacSocketPath("/home/ada/.unieai", { platform: "linux" }), "/home/ada/.unieai/uac/app-server.sock");
@@ -37,14 +46,14 @@ test("client frames are masked, and every length encoding round-trips", () => {
   }
 });
 
-test("handshake, requests, notifications and a server request over the fake server", posixOnly, async (t) => {
+test("handshake, requests, notifications and a server request over the fake server", async (t) => {
   const temp = tempDir();
   const socketPath = path.join(temp.dir, "s.sock");
   const server = await startFakeAppServer({ socketPath });
   const notes = [];
   const asked = [];
   const client = await connectAppServer({
-    target: { path: socketPath },
+    target: dialTargetFor(socketPath),
     clientInfo: { name: "panel-test", version: "1" },
     onNotification: (method, params) => notes.push({ method, params }),
     onRequest: (request) => asked.push(request),
@@ -75,7 +84,7 @@ test("handshake, requests, notifications and a server request over the fake serv
   await assert.rejects(client.request("config/read", {}), (error) => error instanceof AppServerError && error.code === "server_error" && error.rpcCode === -32601);
 });
 
-test("a large answer arrives whole; a ping is answered with a pong", posixOnly, async (t) => {
+test("a large answer arrives whole; a ping is answered with a pong", async (t) => {
   const temp = tempDir();
   const socketPath = path.join(temp.dir, "raw.sock");
   let pong = null;
@@ -117,8 +126,10 @@ test("a large answer arrives whole; a ping is answered with a pong", posixOnly, 
       }
     });
   });
-  await new Promise((resolve) => raw.listen(socketPath, resolve));
-  const client = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "t", version: "1" } });
+  // Node on Windows cannot listen on a socket path (only named pipes), so the server there is on loopback, as the uac server is.
+  await new Promise((resolve) => (IS_WINDOWS ? raw.listen(0, "127.0.0.1", resolve) : raw.listen(socketPath, resolve)));
+  const target = IS_WINDOWS ? { host: "127.0.0.1", port: raw.address().port } : { path: socketPath };
+  const client = await connectAppServer({ target, clientInfo: { name: "t", version: "1" } });
   t.after(() => {
     client.close();
     raw.close();
@@ -126,19 +137,22 @@ test("a large answer arrives whole; a ping is answered with a pong", posixOnly, 
   });
   const result = await client.request("big", {});
   assert.equal(result.big.length, big.length);
+  // The pong is written before the answer is handled, but reaches the server on its own schedule (over TCP, often after).
+  for (let i = 0; i < 100 && pong === null; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(pong, "hello");
 });
 
-test("no server answers server_not_running; a closed connection fails what was in flight", posixOnly, async (t) => {
+test("no server answers server_not_running; a closed connection fails what was in flight", async (t) => {
   const temp = tempDir();
   t.after(() => temp.cleanup());
-  await assert.rejects(connectAppServer({ target: { path: path.join(temp.dir, "none.sock") }, clientInfo: { name: "t", version: "1" } }), (error) => error.code === "server_not_running");
+  const nothing = IS_WINDOWS ? { host: "127.0.0.1", port: await closedPort() } : { path: path.join(temp.dir, "none.sock") };
+  await assert.rejects(connectAppServer({ target: nothing, clientInfo: { name: "t", version: "1" } }), (error) => error.code === "server_not_running");
   await assert.rejects(connectAppServer({ target: null, clientInfo: { name: "t", version: "1" } }), (error) => error.code === "server_not_running");
 
   const socketPath = path.join(temp.dir, "s.sock");
   const server = await startFakeAppServer({ socketPath });
   let closedWith = null;
-  const client = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "t", version: "1" }, onClose: (reason) => (closedWith = reason) });
+  const client = await connectAppServer({ target: dialTargetFor(socketPath), clientInfo: { name: "t", version: "1" }, onClose: (reason) => (closedWith = reason) });
   const started = await client.request("thread/start", { cwd: temp.dir });
   await client.request("turn/start", { threadId: started.thread.id, input: [{ type: "text", text: "SLOW 5000", text_elements: [] }] });
   const inFlight = client.request("thread/list", {}, { timeoutMs: 0 });
@@ -149,4 +163,21 @@ test("no server answers server_not_running; a closed connection fails what was i
   assert.equal(client.open, false);
   await assert.rejects(client.request("thread/list", {}), (error) => error.code === "server_disconnected");
   await server.close();
+});
+
+test("over loopback the stamp's bearer token is sent; a wrong one is server_unauthorized", async (t) => {
+  const temp = tempDir();
+  const socketPath = path.join(temp.dir, "s.sock");
+  const server = await startFakeAppServer({ socketPath, loopback: true });
+  t.after(async () => {
+    await server.close();
+    temp.cleanup();
+  });
+  const target = dialTargetFor(socketPath, { platform: "win32" });
+  assert.ok(target?.port > 0 && target.token, "the stamp names a port and a token");
+  const client = await connectAppServer({ target, clientInfo: { name: "t", version: "1" } });
+  assert.equal(client.initializeResult.userAgent, "fake-app-server/0.0.0");
+  client.close();
+  await assert.rejects(connectAppServer({ target: { ...target, token: "wrong" }, clientInfo: { name: "t", version: "1" } }), (error) => error.code === "server_unauthorized");
+  await assert.rejects(connectAppServer({ target: { ...target, token: null }, clientInfo: { name: "t", version: "1" } }), (error) => error.code === "server_unauthorized");
 });

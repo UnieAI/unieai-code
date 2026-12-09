@@ -40,6 +40,7 @@ bridge.
 |---|---|
 | App-server client (WebSocket over a unix socket or loopback, JSON-RPC) | `agent-runtime/src/unieai-browser/app-server-client.mjs` |
 | Finding and starting the app server | `agent-runtime/src/unieai-browser/app-server-start.mjs` |
+| The system folder dialog (Browse…) | `agent-runtime/src/unieai-browser/folder-dialog.mjs` |
 | The relay (allow-list, threads, approvals, frame fitting) | `agent-runtime/src/unieai-browser/panel-relay.mjs` |
 | Host routing (`panel_request` from stdin only) | `agent-runtime/src/unieai-browser/host.mjs` |
 | Worker side: port, calls, approvals, badge | `agent-runtime/browser-extension/src/panel.js` |
@@ -48,6 +49,7 @@ bridge.
 | Panel page | `agent-runtime/browser-extension/sidepanel.html`, `sidepanel.js`, `sidepanel.css` |
 | Panel modules: port, Markdown, transcript model, wording, icons | `agent-runtime/browser-extension/sidepanel/channel.js`, `markdown.js`, `transcript.js`, `words.js`, `icons.js` |
 | Owned threads | `<home>/browser/panel-threads.json` (0600) |
+| Scratch folder for tasks without a project folder | `<home>/browser/workspace` (0700) |
 | Fake app server for tests (real wire, real thread-client rules) | `agent-runtime/src/unieai-browser/fake-app-server.mjs` |
 
 ## 2. Messages
@@ -75,7 +77,8 @@ worker → page   { event, data }
 | `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
 | `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
-| `thread.start` | `cwd, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }` |
+| `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check`) | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
+| `thread.start` | `cwd?, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }`; without `cwd` the thread runs in the scratch folder and `cwd` is null |
 | `turn.send` | `threadId, text` | `{ turnId }` |
 | `turn.steer` | `threadId, text, expectedTurnId?` | `{ turnId }` |
 | `turn.stop` | `threadId, turnId?` | `{ interrupted, turnId }` |
@@ -134,6 +137,7 @@ app-server method (`config/*`, `fs/*`, `command/exec`,
 | `threads.list` | `thread/list { limit ≤ 50, sortKey: "updated_at", cursor?, searchTerm? }` |
 | `models.list` | `model/list {}` |
 | `folder.check` | none |
+| `folder.browse` | none (the host runs the system folder dialog, below) |
 | `thread.start` | `thread/start { cwd, sandbox: "workspace-write", approvalPolicy: "on-request", model?, effort? }` |
 | `turn.start` | `turn/start { threadId, input: [text] }` (panel threads only) |
 | `turn.steer` | `turn/steer { threadId, input, expectedTurnId }` (panel threads only) |
@@ -152,6 +156,22 @@ a fixed list (turn, item, plan, token usage, thread status and name,
 server's requests only command approvals, file-change approvals and
 `item/tool/requestUserInput` are forwarded; others are answered with an
 error, which the server treats as a refusal.
+
+**The folder dialog.** `folder.browse` runs the system's folder chooser in
+the host (`folder-dialog.mjs`); the only input is the starting folder, and
+the answer is checked like a typed path. One dialog at a time, closed after
+5 minutes. `state` reports `folderDialog: true` when one is available, and
+the panel shows Browse… only then.
+
+| Platform | Dialog |
+|---|---|
+| macOS | `/usr/bin/osascript`: `activate`, then `choose folder` (with `default location` when there is a start). Cancel (error -128) is `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself |
+| Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` if that fails. Output as UTF-8; the start folder goes in an environment variable, not the script |
+| Linux | `zenity --file-selection --directory`, else `kdialog --getexistingdirectory`; neither: no Browse… |
+
+`UNIEAI_BROWSER_FOLDER_DIALOG=none` turns it off; a program's path runs that
+program instead (it prints the folder, exit 1 means cancelled), which the
+tests use.
 
 ## 3. Lifecycle and starting the server
 
@@ -184,10 +204,55 @@ fails but a server answers, that server is used; when the CLI says the
 engine is not uac, the panel gets `engine_not_uac`.
 
 The CLI path is recorded at install time, because Chrome starts the host
-with a bare environment: `install.json` gains `cliLauncher` (the npm
-package's `bin/codex.js`, run with the recorded node, or
-`UNIEAI_BROWSER_CLI` when the Rust CLI installs the bridge).
-`UNIEAI_BROWSER_CLI=none` turns starting off (tests).
+with a bare environment (on macOS, PATH is `/usr/bin:/bin:/usr/sbin:/sbin`).
+`install` looks it up however it was run, and `install.json` gains
+`cliLauncher`:
+
+1. `UNIEAI_BROWSER_CLI`;
+2. `CODEX_MANAGED_PACKAGE_ROOT/bin/codex.js` (the npm launcher sets it
+   before running the Rust CLI);
+3. the package's `bin/codex.js` beside this runtime;
+4. `unieai` beside node and in the usual install folders (`~/.local/bin`,
+   `~/.npm-global/bin`, Volta, pnpm, Homebrew, `/usr/local/bin`; on
+   Windows `%APPDATA%\npm`), then on PATH.
+
+An npm shim (`unieai`, `unieai.cmd`) is followed to the package's
+`bin/codex.js`, which runs with the recorded node; a native binary runs as
+is. At run time the host uses, in order: `UNIEAI_BROWSER_CLI`, the recorded
+`cliLauncher` if it still exists, the package launcher, the same folders as
+above, the host's PATH, and last the login shell's `command -v unieai`
+(`$SHELL -lic`, once, 5 s at most). `UNIEAI_BROWSER_CLI=none` records
+nothing and turns starting off (tests).
+
+The Rust `unieai browser install` sets only `UNIEAI_BROWSER_VIA_CLI=1`; it
+should also set `UNIEAI_BROWSER_CLI` to `CODEX_MANAGED_PACKAGE_ROOT/bin/codex.js`
+when that is set, else to its own executable, so the record never depends
+on a lookup.
+
+**When it starts.** The panel asks once when it opens and shows nothing
+if that fails; a send asks again, and the message shows at once with a
+quiet "Starting…" step. Only a send that cannot start the server shows why,
+under the message, with one action:
+
+| Code | Cause | Action |
+|---|---|---|
+| `cli_not_found` | no CLI anywhere above | `npm install -g @unieai/code`, Retry |
+| `cli_too_old` | the CLI has no `remote-control` | `npm install -g @unieai/code`, Retry |
+| `not_signed_in` | the CLI failed and `<home>/unieai.json` has no credentials | `unieai login`, Retry |
+| `server_start_timeout` | the CLI did not finish in 40 s | Retry |
+| `server_start_failed` | anything else, with the CLI's last line | Retry |
+| `engine_not_uac` | the configured engine is codex | `/engine` in the terminal |
+
+Retry sends the same message. When the server exits after the panel lets
+go, the next call starts it again the same way, without showing anything.
+
+Why the CLI and not a Node copy of `ensure_uac_server`: the CLI's check
+reads the stamp's release and account, stops and replaces a server from an
+older release under a lock, and passes the Rust binary to the server
+(`UNIEAI_BIN`). Doing that in Node would be a second copy of those rules.
+`remote-control devices` goes through that path, needs no terminal or
+network, reads only the paired-devices file and exits (about 0.3 s when the
+server is up).
 
 A dedicated subcommand would be better than borrowing `remote-control
 devices`; proposed for the Rust CLI:
@@ -346,11 +411,13 @@ goes away, the server declines it once no subscriber is left (fail closed).
 | UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel shows `unieai browser install` and Retry |
 | Host older than the extension (no `panel` feature) | `host_too_old`: run `unieai browser install` again |
 | Extension older than the host (no `instance`) | `extension_too_old` on `thread.start` |
-| No CLI recorded and no server running | `server_not_running` |
+| No CLI found and no server running | `cli_not_found` (`server_not_running` when starting is turned off) |
+| CLI without `remote-control` | `cli_too_old` |
+| CLI did not finish in 40 s | `server_start_timeout` |
 | Engine is codex | `engine_not_uac` |
 | CLI ran but the server did not come up | `server_start_failed`, with the CLI's last error line |
-| Not signed in | `server` event `signedIn: false`; the server's own error on `thread.start` / `model/list` |
-| Socket refused / file missing | `server_not_running`; the relay retries after 1, 2, 5, 10, 30 s while it needs the server |
+| Not signed in | `not_signed_in` when the server cannot start; `server` event `signedIn: false` |
+| Socket refused / file missing | the relay starts the server again (§3) and retries after 1, 2, 5, 10, 30 s while it needs the server; the panel shows nothing unless a send fails |
 | Upgrade refused (Windows token) | `server_unauthorized` |
 | Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server that does not confirm `unieaiWatchOnly` (§4): `watch_unsupported` on `thread.watch` of a terminal thread, and the panel says to update UnieAI Code |
 | A frame over 1 MB | the relay cuts long strings (keeping their start, with "… [n more characters]") and drops the oldest list entries until the frame is under 900 000 bytes, with `truncated: true`; `history.page` is paged (≤ 20 turns). An event that still does not fit is replaced by `{ dropped: true, threadId }`; an answer that does not fit becomes `too_large` |
@@ -368,21 +435,34 @@ goes away, the server declines it once no subscriber is left (fail closed).
 - `checkFolder` refuses drive roots (`C:\`) and the user's profile folder,
   and compares case-insensitively (as on macOS).
 - The tests' fake app server listens on a unix socket on macOS and Linux and
-  on loopback with a token on Windows; the side panel e2e is skipped on
-  Windows for now.
+  on loopback with a token on Windows, and the tests dial it through the
+  stamp (`dialTargetFor`), so the side panel e2e runs there too. Headless
+  Chrome on Windows lays the side panel out (0×0 until then) a moment after
+  it connects; the e2e waits for a width before clicking.
 
 ## 11. The panel page
 
-Views: **ready** (a new conversation: the folder, the message field, recent
-sessions), **thread** (one session's conversation), **sessions** (questions
+Views: **ready** (a new conversation: one line, recent sessions, the
+message field and the folder), **thread** (one session's conversation), **sessions** (questions
 waiting for an answer, sessions using the browser with Stop/Resume, recent
 sessions from the panel and the terminal in one list, and the tab the user
 is on with Give to / Take back) and **setup** (not connected: one sentence,
 the command to run and the one button that helps, per failure in §9).
 
-- **Folder.** Recent folders (`recentCwds`) or a typed path, checked by
-  `folder.check` before `thread.start`; the choice is remembered in
-  `chrome.storage.local`. No model choice: the server's default is used.
+- **Header.** No brand row (Chrome's panel title already shows the icon and
+  name): the session title in a conversation, else nothing, and text
+  buttons.
+- **Folder.** Optional. The menu lists "No folder", recent folders
+  (`recentCwds`), Browse… (`folder.browse`, when the host has a dialog) and
+  last a field for a typed path, with one line saying what a folder is for.
+  A chosen folder is checked by `folder.check` before `thread.start`;
+  without one the task runs in the scratch folder. The choice, including no
+  folder, is remembered in `chrome.storage.local`. No model choice: the
+  server's default is used.
+- **Sending.** The message leaves the field and shows at once; "Starting…"
+  runs under it until the thread exists. A failure to start shows there
+  (§3), with Retry sending the same message. Nothing about the connection
+  shows before that.
 - **Conversation.** Items from the server's notifications (live) or from
   `history.page` (ten turns at a time, earlier ones on request). The
   browser's own activity record replaces the browser tool calls, which reach
@@ -421,7 +501,8 @@ the end-to-end tests.
 ## 12. Open questions
 
 - A Rust `unieai app-server ensure --json` (§3) instead of borrowing
-  `remote-control devices`.
+  `remote-control devices`, and `unieai browser install` passing its own
+  path as `UNIEAI_BROWSER_CLI`.
 - Whether `acceptForSession` should be offered from the browser at all.
 - Whether questions (`requestUserInput`) should be answerable in the
   fallback window rather than only in the panel.

@@ -9,13 +9,25 @@
  * sidepanel/channel.js keeps it open across worker restarts and the page
  * fetches what it missed when it comes back. Views:
  *
- *   ready     a new conversation: recent sessions and the composer
+ *   ready     a new conversation: recent sessions and the composer; a
+ *             message being sent shows here until its session exists (the
+ *             host may be starting UnieAI Code), and so does why it could
+ *             not be sent
  *   thread    one session's conversation; a terminal's session is view-only
  *             (its cards are answered here, it can be stopped from using the
  *             browser, it is never typed into)
  *   sessions  what waits for an answer, the sessions using the browser,
  *             recent sessions, and the tab the user is on
- *   setup     not connected, or UnieAI Code cannot be reached: what to do
+ *   setup     the extension cannot reach its native host: what to do
+ *
+ * The host starts UnieAI Code's app server itself (app-server-start.mjs), so
+ * a server that is not running is not shown: the panel tries quietly when it
+ * opens and again on the first send, and only a send that fails says why,
+ * once, under the message.
+ *
+ * Chrome's side panel already shows the extension's icon and name above the
+ * page, so the page's own header carries only the view's title (a session or
+ * "Sessions") and its buttons.
  *
  * Questions that decide what the agent may do (a site or a tab, a command, a
  * file change) are cards that take only a pointer click, and only once they
@@ -49,8 +61,12 @@ const call = channel.call;
 const state = {
   host: null,
   server: null,
-  /** The last failure of `connect` (the app server), `{ code, message }`. */
+  /** The last failure of `connect` (the app server), `{ code, message }`; not shown on its own. */
   serverError: null,
+  /** A first message on its way: `{ text, folder, phase: "starting" | "failed", error }` until its session exists. */
+  pending: null,
+  /** Whether the host can open the system's folder dialog. */
+  folderDialog: false,
   view: "ready",
   /** Where Back from the sessions view goes. */
   back: "ready",
@@ -135,8 +151,8 @@ function renderHeader() {
   const titled = view === "thread" && current;
   const back = view === "sessions" || (view === "thread" && current && !current.owned);
   $("#back").classList.toggle("hidden", !back);
-  $("#mark").classList.toggle("hidden", back || titled);
-  const title = view === "sessions" ? t("panelSessions") : titled ? threadName(current.thread ?? threadById(current.threadId)) : t("extensionName");
+  // Chrome's own title bar names the extension; the page names only what is open.
+  const title = view === "sessions" ? t("panelSessions") : titled ? threadName(current.thread ?? threadById(current.threadId)) : "";
   $("#title").textContent = title;
   $("#title").title = title;
   const setup = view === "setup";
@@ -222,30 +238,45 @@ function skeletonRows(count = 2) {
 }
 
 function listError(error, retry) {
-  return el("div", { class: "list-error" }, [el("p", { class: "error", text: t("panelListFailed", errorText(error)) }), el("button", { type: "button", text: t("panelRetry"), onclick: retry })]);
+  // A server that could not be started reads as its one-line reason, not the raw message.
+  const known = SERVER_FAILURES.has(error?.code) ? failureFor("server", error.code, errorText(error)).title : null;
+  return el("div", { class: "list-error" }, [el("p", { class: "error", text: known ?? t("panelListFailed", errorText(error)) }), el("button", { type: "button", text: t("panelRetry"), onclick: retry })]);
 }
 
 function renderReady() {
   const feed = $("#feed");
   const focus = focusKey();
   feed.classList.add("ready");
-  const recent = state.threads.list.slice(0, RECENT_ON_READY);
-  let group = null;
-  if (state.serverError) {
-    group = null;
-  } else if (!state.threads.loaded && state.threads.loading) {
-    group = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), skeletonRows(2)]);
-  } else if (state.threads.error) {
-    group = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), listError(state.threads.error, () => loadThreads())]);
-  } else if (recent.length) {
-    group = el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
+  if (state.pending) {
+    feed.replaceChildren(pendingBlock(state.pending));
+    restoreFocus(focus);
+    return;
   }
-  const empty = el("div", { class: "empty" }, [el("h2", { class: "lead", text: t("panelLead") }), el("p", { class: "sub", text: t("panelLeadSub") })]);
-  const blocks = [empty];
-  if (state.serverError) blocks.push(serverProblem());
-  else if (group) blocks.push(group);
-  feed.replaceChildren(...blocks);
+  const recent = state.threads.list.slice(0, RECENT_ON_READY);
+  let block;
+  if (!state.threads.loaded && state.threads.loading) {
+    block = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), skeletonRows(2)]);
+  } else if (state.threads.loaded && recent.length) {
+    block = el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
+  } else {
+    // Nothing to list (or nothing reachable yet): one quiet line, the composer below says the rest.
+    block = el("div", { class: "empty" }, [el("h2", { class: "lead", text: t("panelLead") })]);
+  }
+  feed.replaceChildren(block);
   restoreFocus(focus);
+}
+
+/** The first message while its session is being made, then either the session or why not. */
+function pendingBlock(pending) {
+  const parts = [el("div", { class: "you" }, [el("div", { class: "you-text", text: pending.text })])];
+  if (pending.phase === "failed") {
+    const failure = failureFor("server", pending.error?.code, pending.error?.message);
+    parts.push(el("div", { class: "setup inline" }, [problemBlock(failure, { big: false })]));
+  } else {
+    const starting = state.server?.state !== "connected";
+    parts.push(el("div", { class: "steps" }, [el("div", { class: "step running", role: "status" }, [spinner(), el("span", { class: "what", text: t(starting ? "stepStarting" : "stepWorking") })])]));
+  }
+  return el("section", { class: "turn pending" }, parts);
 }
 
 // --- setup (not connected) ----------------------------------------------------
@@ -253,7 +284,9 @@ function renderReady() {
 /** What a failure means and the one thing that helps: `{ title, body, command?, action, reason? }`. */
 function failureFor(kind, code, message) {
   const retryHost = { label: t("setupRetry"), run: () => reconnectHost() };
-  const retryServer = { label: t("setupRetry"), run: () => connectServer() };
+  // A message that could not be sent is sent again; otherwise the connection is tried again.
+  const retryServer = { label: t("setupRetry"), run: () => (state.pending ? sendPending() : connectServer()) };
+  const update = "npm install -g @unieai/code";
   const reload = { label: t("setupReload"), run: () => chrome.runtime.reload() };
   const install = "unieai browser install";
   if (kind === "host") {
@@ -271,10 +304,17 @@ function failureFor(kind, code, message) {
     }
   }
   switch (code) {
+    case "cli_not_found":
+      return { title: t("setupCliMissingTitle"), body: t("setupInstallThenRetry"), command: update, action: retryServer };
+    case "cli_too_old":
+      return { title: t("setupCliOldTitle"), body: t("setupUpdateThenRetry"), command: update, action: retryServer };
     case "server_not_running":
-      return { title: t("setupServerOffTitle"), body: t("setupRunOnceThenRetry"), command: "unieai", action: retryServer };
+      return { title: t("setupServerOffTitle"), body: t("setupPressRetry"), action: retryServer };
     case "engine_not_uac":
       return { title: t("setupEngineTitle"), body: t("setupEngineBody"), command: "/engine", action: retryServer };
+    case "server_start_timeout":
+      // The title says it all; a CLI that hangs prints nothing worth showing.
+      return { title: t("setupStartTimeoutTitle"), body: t("setupPressRetry"), action: retryServer };
     case "server_start_failed":
       return { title: t("setupStartFailedTitle"), body: t("setupPressRetry"), action: retryServer, reason: message };
     case "server_unauthorized":
@@ -336,8 +376,7 @@ function problemBlock(failure, { big = true } = {}) {
       }
     },
   });
-  return el("div", { class: "cardless", role: "group", "aria-labelledby": "setup-title" }, [
-    big ? el("img", { class: "logo", src: "icons/icon128.png", alt: "" }) : null,
+  return el("div", { class: "cardless", role: big ? "group" : "alert", "aria-labelledby": "setup-title" }, [
     el("h2", { id: "setup-title", text: failure.title }),
     el("p", { class: "subtitle", text: failure.body }),
     failure.command ? commandLine(failure.command) : null,
@@ -346,15 +385,11 @@ function problemBlock(failure, { big = true } = {}) {
   ]);
 }
 
-function serverProblem() {
-  const { code, message } = state.serverError;
-  return el("div", { class: "setup inline" }, [problemBlock(failureFor("server", code, message), { big: false })]);
-}
-
 function renderSetup() {
   const box = $("#setup");
   if (state.setupKind === "connecting") {
-    box.replaceChildren(el("div", { class: "cardless", role: "status" }, [el("img", { class: "logo", src: "icons/icon128.png", alt: "" }), el("p", { class: "subtitle connecting" }, [spinner(), document.createTextNode(t("setupConnecting"))])]));
+    // Usually over in a moment: the line fades in only if it is not (sidepanel.css).
+    box.replaceChildren(el("div", { class: "cardless", role: "status" }, [el("p", { class: "subtitle connecting" }, [spinner(), document.createTextNode(t("setupConnecting"))])]));
     return;
   }
   const host = state.host ?? {};
@@ -412,8 +447,7 @@ function renderSessions() {
     ]),
   );
   let recent;
-  if (state.serverError) recent = el("p", { class: "empty-line", text: failureFor("server", state.serverError.code, state.serverError.message).title });
-  else if (!state.threads.loaded && state.threads.loading) recent = skeletonRows(3);
+  if (!state.threads.loaded && state.threads.loading) recent = skeletonRows(3);
   else if (state.threads.error) recent = listError(state.threads.error, () => loadThreads());
   else if (!state.threads.list.length) recent = el("p", { class: "empty-line", text: t("sessionsNoRecent") });
   else recent = el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading-s" }, state.threads.list.map((thread) => el("div", { role: "listitem" }, [threadRow(thread, { lead: false })])));
@@ -1235,7 +1269,7 @@ function renderComposer() {
   if (mode === "readonly") return;
   const field = input();
   const running = mode === "running";
-  field.placeholder = running ? t("composerMore") : t("composerAsk");
+  field.placeholder = running ? t("composerMore") : mode === "new" ? t("composerNew") : t("composerAsk");
   field.setAttribute("aria-label", field.placeholder);
   $("#send").classList.toggle("hidden", running);
   $("#stop").classList.toggle("hidden", !running);
@@ -1244,9 +1278,9 @@ function renderComposer() {
   const cwd = mode === "new" ? state.folder : state.current?.thread?.cwd ?? threadById(state.current?.threadId)?.cwd ?? null;
   $("#folder").classList.toggle("hidden", mode !== "new");
   $("#folder-static").classList.toggle("hidden", mode === "new" || !cwd);
-  $("#folder-label").textContent = cwd ? folderName(cwd) : t("composerChooseFolder");
-  $("#folder").title = cwd ? tildePath(cwd) : t("composerChooseFolder");
-  $("#folder").setAttribute("aria-label", cwd ? t("composerFolderLabel", tildePath(cwd)) : t("composerChooseFolder"));
+  $("#folder-label").textContent = cwd ? folderName(cwd) : t("composerNoFolder");
+  $("#folder").title = cwd ? tildePath(cwd) : "";
+  $("#folder").setAttribute("aria-label", cwd ? t("composerFolderLabel", tildePath(cwd)) : t("composerNoFolder"));
   $("#folder-static-label").textContent = cwd ? folderName(cwd) : "";
   $("#folder-static").title = cwd ? tildePath(cwd) : "";
   // Pointing needs a browser session of this conversation.
@@ -1317,7 +1351,8 @@ function folderError(error) {
 }
 
 /** Codes that mean the app server cannot be used at all (failureFor has their fix). */
-const SERVER_FAILURES = new Set(["server_not_running", "engine_not_uac", "server_start_failed", "server_unauthorized", "not_signed_in", "extension_too_old", "timeout"]);
+const SERVER_FAILURES = new Set(["cli_not_found", "cli_too_old", "server_not_running", "engine_not_uac", "server_start_timeout", "server_start_failed", "server_unauthorized", "not_signed_in", "extension_too_old", "timeout", "server_disconnected", "host_unavailable"]);
+const FOLDER_FAILURES = new Set(["folder_not_found", "folder_refused", "not_a_folder"]);
 
 let sending = false;
 async function submit() {
@@ -1328,27 +1363,20 @@ async function submit() {
   const current = state.current;
   const notes = mode !== "new" ? state.notes.get(current.threadId) ?? [] : [];
   if (!typed.trim() && !notes.length) return;
+  if (mode === "new") {
+    // The message shows at once; the session (and, if need be, UnieAI Code) starts under it.
+    state.pending = { text: typed, folder: state.folder, phase: "starting", error: null };
+    field.value = "";
+    autosize();
+    showComposerError(null);
+    closeFolderMenu();
+    await sendPending();
+    return;
+  }
   sending = true;
   showComposerError(null);
   try {
-    if (mode === "new") {
-      if (!state.folder) {
-        showComposerError({ message: t("composerNeedsFolder") });
-        openFolderMenu();
-        return;
-      }
-      const checked = await call("folder.check", { path: state.folder });
-      const started = await call("thread.start", { cwd: checked.path });
-      const thread = { ...started.thread, cwd: started.cwd ?? checked.path, owned: true, preview: started.thread?.preview || typed.slice(0, 200) };
-      state.threads.list = [thread, ...state.threads.list.filter((entry) => entry.id !== thread.id)];
-      const fresh = newCurrent(thread.id, { owned: true, thread });
-      fresh.loaded = true;
-      state.current = fresh;
-      store("session", { [VIEW_KEY]: thread.id });
-      resetFeed();
-      setView("thread");
-      await sendTurn(fresh, typed, [], { first: true });
-    } else if (mode === "running") {
+    if (mode === "running") {
       const text = withNotes(notes, typed);
       await takeNotes(current, notes);
       addLocalUser(current, text, state.running.get(current.threadId));
@@ -1359,12 +1387,59 @@ async function submit() {
       await sendTurn(current, typed, notes);
     }
   } catch (error) {
-    // A server that is gone is shown once, with its fix, where the lists are; not again under the box.
-    if (SERVER_FAILURES.has(error.code)) state.serverError = { code: error.code, message: errorText(error) };
-    else showComposerError(error);
-    if (error.code === "folder_not_found" || error.code === "folder_refused" || error.code === "not_a_folder") openFolderMenu();
-    else if (state.view === "thread" && current) dropLocal(state.current);
+    // A server that cannot be reached is named in one line with its fix.
+    showComposerError(SERVER_FAILURES.has(error.code) ? { message: failureFor("server", error.code, errorText(error)).title } : error);
+    if (state.view === "thread" && current) dropLocal(state.current);
     if (!input().value) input().value = typed;
+  } finally {
+    sending = false;
+    autosize();
+  }
+}
+
+/** Start the session for the pending first message, then send it; a failure stays under the message. */
+async function sendPending() {
+  const pending = state.pending;
+  if (!pending || sending) return;
+  sending = true;
+  pending.phase = "starting";
+  pending.error = null;
+  if (state.view === "ready") renderReady();
+  try {
+    const cwd = pending.folder ? (await call("folder.check", { path: pending.folder })).path : null;
+    const started = await call("thread.start", cwd ? { cwd } : {});
+    if (state.pending !== pending) return;
+    const thread = { ...started.thread, cwd: started.cwd ?? null, owned: true, preview: started.thread?.preview || pending.text.slice(0, 200) };
+    state.threads.list = [thread, ...state.threads.list.filter((entry) => entry.id !== thread.id)];
+    const fresh = newCurrent(thread.id, { owned: true, thread });
+    fresh.loaded = true;
+    state.current = fresh;
+    state.pending = null;
+    store("session", { [VIEW_KEY]: thread.id });
+    resetFeed();
+    setView("thread");
+    try {
+      await sendTurn(fresh, pending.text, [], { first: true });
+    } catch (error) {
+      dropLocal(fresh);
+      if (!input().value) input().value = pending.text;
+      showComposerError(SERVER_FAILURES.has(error.code) ? { message: failureFor("server", error.code, errorText(error)).title } : error);
+    }
+  } catch (error) {
+    if (state.pending !== pending) return;
+    if (FOLDER_FAILURES.has(error.code)) {
+      // The folder went away: back to the field with the message, and the menu to choose again.
+      state.pending = null;
+      if (state.view === "ready") renderReady();
+      if (!input().value) input().value = pending.text;
+      showComposerError(error);
+      openFolderMenu();
+    } else {
+      pending.phase = "failed";
+      pending.error = { code: error.code ?? "server_error", message: errorText(error) };
+      if (state.view === "ready") renderReady();
+      announce(failureFor("server", pending.error.code, pending.error.message).title);
+    }
   } finally {
     sending = false;
     autosize();
@@ -1482,29 +1557,60 @@ async function runButton(button, fn, { where = "#composer-error" } = {}) {
 
 // --- folder menu --------------------------------------------------------------
 
+/** The menu's folders: the remembered one, then recent ones from the sessions list. */
 function folderChoices() {
   const list = [...state.threads.recentCwds];
   if (state.folder && !list.includes(state.folder)) list.unshift(state.folder);
   return list.slice(0, 8);
 }
 
+function folderItem({ path = null, label, sub = null, iconName = "folder", on = false, onclick, focus }) {
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `item${on ? " on" : ""}`,
+      role: on === null ? "menuitem" : "menuitemradio",
+      "aria-checked": on === null ? null : on ? "true" : "false",
+      "data-path": path,
+      "data-focus": focus,
+      onclick,
+    },
+    [icon(iconName, 14), el("div", { class: "grow" }, [el("div", { class: "ellipsis", text: label }), sub ? el("div", { class: "path ellipsis", text: sub, title: path }) : null]), on ? icon("check", 14, "tick") : null],
+  );
+}
+
+let browsing = false;
+async function browseFolder(button) {
+  if (browsing) return;
+  browsing = true;
+  button.disabled = true;
+  const error = $("#folder-error");
+  error.classList.add("hidden");
+  try {
+    const answer = await call("folder.browse", state.folder ? { start: state.folder } : {});
+    if (answer?.path) chooseFolder(answer.path);
+    else if (button.isConnected) button.focus();
+  } catch (failure) {
+    error.textContent = folderError(failure) ?? t("errorLine", errorText(failure));
+    error.classList.remove("hidden");
+  } finally {
+    browsing = false;
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
 function openFolderMenu() {
   const menu = $("#folder-menu");
-  const choices = folderChoices();
-  const items = choices.map((path) =>
-    el(
-      "button",
-      {
-        type: "button",
-        class: `item${path === state.folder ? " on" : ""}`,
-        role: "menuitemradio",
-        "aria-checked": path === state.folder ? "true" : "false",
-        "data-path": path,
-        onclick: () => chooseFolder(path),
-      },
-      [icon("folder", 14), el("div", { class: "grow" }, [el("div", { class: "ellipsis", text: folderName(path) }), el("div", { class: "path ellipsis", text: tildePath(path), title: path })]), path === state.folder ? icon("check", 14, "tick") : null],
-    ),
-  );
+  const items = [
+    folderItem({ label: t("composerNoFolder"), iconName: "globe", on: !state.folder, focus: "folder:none", onclick: () => chooseFolder(null) }),
+    ...folderChoices().map((path) => folderItem({ path, label: folderName(path), sub: tildePath(path), on: path === state.folder, focus: `folder:${path}`, onclick: () => chooseFolder(path) })),
+  ];
+  if (state.folderDialog) {
+    const browse = folderItem({ label: t("folderBrowse"), iconName: "folder", on: null, focus: "folder:browse", onclick: (event) => browseFolder(event.currentTarget) });
+    browse.id = "folder-browse";
+    items.push(browse);
+  }
   const field = el("input", { type: "text", id: "folder-path", class: "field", placeholder: t("folderPathPlaceholder"), "aria-label": t("folderPathPlaceholder"), spellcheck: "false", autocomplete: "off" });
   field.addEventListener("keydown", async (event) => {
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
@@ -1522,9 +1628,7 @@ function openFolderMenu() {
     }
   });
   menu.replaceChildren(
-    el("div", { class: "label", id: "folder-menu-label", text: t("folderMenuLabel") }),
-    choices.length ? el("div", { class: "items", role: "menu", "aria-labelledby": "folder-menu-label" }, items) : el("p", { class: "note", text: t("folderNoRecent") }),
-    el("div", { class: "sep" }),
+    el("div", { class: "items", role: "menu", "aria-label": t("folderMenuLabel") }, items),
     el("div", { class: "pathbox" }, [field, el("p", { id: "folder-error", class: "error hidden", role: "alert" })]),
     el("p", { class: "note", text: t("folderNote") }),
   );
@@ -1543,9 +1647,10 @@ function closeFolderMenu({ focus = false } = {}) {
   if (focus) $("#folder").focus();
 }
 
+/** Choose `path` (null: no folder) and remember it for the next task. */
 function chooseFolder(path) {
-  state.folder = path;
-  store("local", { [FOLDER_KEY]: path });
+  state.folder = path || null;
+  store("local", { [FOLDER_KEY]: state.folder ?? "" });
   closeFolderMenu();
   showComposerError(null);
   renderComposer();
@@ -1745,16 +1850,16 @@ channel.onEvent((event, data) => {
 
 function onServer(server) {
   state.server = server;
+  // Connection changes are not news: the host reconnects and starts UnieAI Code on its own.
   if (server?.state === "connected") {
-    if (state.serverError) {
+    if (state.serverError || !state.threads.loaded) {
       state.serverError = null;
       loadThreads();
-      if (state.view === "ready") renderReady();
     }
   } else if (server?.state === "error" && server.error) {
     state.serverError = server.error;
-    if (state.view === "ready") renderReady();
   }
+  if (state.view === "ready" && state.pending?.phase === "starting") renderReady();
 }
 
 function onHost(host) {
@@ -1780,13 +1885,23 @@ function showHostProblem() {
 // ---------------------------------------------------------------------------
 // Starting, and coming back after the worker or the host restarted
 
-async function loadThreads() {
+let threadsLoad = null;
+/** Load the sessions list; calls while one load runs share it. */
+function loadThreads() {
+  threadsLoad ??= fetchThreads().finally(() => {
+    threadsLoad = null;
+  });
+  return threadsLoad;
+}
+
+async function fetchThreads() {
   state.threads.loading = true;
+  if (state.threads.error) state.threads.error = null;
+  if (state.view === "sessions") renderSessions();
   try {
     const listed = await call("threads.list", { limit: 30 });
     state.threads = { list: listed.data ?? [], loaded: true, loading: false, error: null, recentCwds: listed.recentCwds ?? [] };
     for (const thread of state.threads.list) if (thread.status?.type === "active" && !state.running.has(thread.id)) state.running.set(thread.id, true);
-    if (!state.folder && state.threads.recentCwds.length) state.folder = state.threads.recentCwds[0];
   } catch (error) {
     state.threads.loading = false;
     state.threads.error = error;
@@ -1796,11 +1911,12 @@ async function loadThreads() {
   if (state.view === "thread") renderHeader();
 }
 
+/** Reach UnieAI Code (the host starts it if need be). Quiet: a failure is only kept, and said when a send fails. */
 async function connectServer() {
   try {
     const relay = await call("connect");
     state.serverError = null;
-    if (relay?.server?.signedIn === false) state.serverError = { code: "not_signed_in", message: "" };
+    state.folderDialog = Boolean(relay?.folderDialog);
     for (const thread of relay?.threads ?? []) if (thread.activeTurnId) state.running.set(thread.id, thread.activeTurnId);
   } catch (error) {
     state.serverError = { code: error.code ?? "server_error", message: errorText(error) };
@@ -1820,6 +1936,7 @@ function resync() {
       const snapshot = await call("hello");
       state.host = snapshot.host;
       state.server = snapshot.server;
+      state.folderDialog = Boolean(snapshot.relay?.folderDialog);
       state.browserSessions = snapshot.browserSessions ?? [];
       syncApprovals(snapshot.approvals ?? []);
       syncPermits(snapshot.permits ?? []);
@@ -1884,8 +2001,8 @@ function wire() {
   });
   $("#open-sessions").addEventListener("click", () => {
     refreshActiveTab();
-    // Sessions started elsewhere (a terminal) since the list was loaded show up.
-    if (!state.serverError) loadThreads();
+    // Sessions started elsewhere (a terminal) since the list was loaded show up; this also starts UnieAI Code if need be.
+    loadThreads();
     setView("sessions");
     $("#back").focus();
   });
@@ -1972,7 +2089,8 @@ function wire() {
 }
 
 function newConversation() {
-  if (!state.serverError) loadThreads();
+  if (state.pending?.phase !== "starting") state.pending = null;
+  loadThreads();
   if (state.current && !isRunning(state.current.threadId)) call("thread.unwatch", { threadId: state.current.threadId }).catch(() => {});
   state.current = null;
   store("session", { [VIEW_KEY]: null });
@@ -1986,8 +2104,9 @@ async function start() {
   applyI18n();
   wire();
   try {
+    // The last choice, including "no folder" (stored as "").
     const stored = await chrome.storage.local.get(FOLDER_KEY);
-    if (typeof stored[FOLDER_KEY] === "string") state.folder = stored[FOLDER_KEY];
+    if (typeof stored[FOLDER_KEY] === "string") state.folder = stored[FOLDER_KEY] || null;
   } catch {}
   state.setupKind = "connecting";
   setView("setup");
@@ -1997,6 +2116,8 @@ async function start() {
     resumeId = (await chrome.storage.session.get(VIEW_KEY))[VIEW_KEY] ?? null;
   } catch {}
   if (state.view === "setup") return;
+  // A message sent or a view opened while the stored view was read stays where it is.
+  if (state.current || state.pending || state.view !== "ready") return;
   if (resumeId && threadById(resumeId)) await openThread(resumeId);
   else setView("ready");
 }

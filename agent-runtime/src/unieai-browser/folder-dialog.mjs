@@ -1,0 +1,247 @@
+// Copyright (c) 2026 UnieAI. All rights reserved.
+/**
+ * folder-dialog.mjs — the operating system's folder chooser, opened by the
+ * native host for the side panel's "Browse…" (relay method `folder.browse`).
+ * The host is a background process with no window of its own, so each
+ * platform's dialog is started as a separate program that prints the chosen
+ * path on stdout:
+ *
+ *   macOS    osascript: `activate` (the osascript process itself, which
+ *            needs no permission to control another app) then `choose
+ *            folder`; user cancel is error -128
+ *   Windows  Windows PowerShell, hidden: the Vista folder picker
+ *            (IFileOpenDialog with FOS_PICKFOLDERS) owned by a hidden
+ *            topmost form so it is not lost behind the browser, falling back
+ *            to FolderBrowserDialog; UTF-8 out, nothing printed on cancel
+ *   Linux    zenity, else kdialog, when on PATH; otherwise no dialog and the
+ *            panel offers no Browse
+ *
+ * The dialog titles are the system's own (localised by the OS); the page
+ * passes nothing but an optional starting folder, already checked.
+ * UNIEAI_BROWSER_FOLDER_DIALOG=none turns the dialog off; set to the path of
+ * a program, that program is run instead (tests) and prints the folder.
+ */
+import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
+
+export const DIALOG_TIMEOUT_MS = 5 * 60_000;
+
+const isFile = (file) => {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+
+const onPath = (name, env, exists) => {
+  for (const dir of String(env.PATH ?? "").split(":")) {
+    if (dir && path.isAbsolute(dir) && exists(path.join(dir, name))) return path.join(dir, name);
+  }
+  return null;
+};
+
+const MAC_SCRIPT = [
+  "on run argv",
+  // Brings osascript's own dialog in front of the browser; telling another app to activate would need automation permission.
+  "activate",
+  "if (count of argv) > 0 then",
+  "set chosen to choose folder default location (POSIX file (item 1 of argv))",
+  "else",
+  "set chosen to choose folder",
+  "end if",
+  "return POSIX path of chosen",
+  "end run",
+];
+
+/** The PowerShell program for Windows. The starting folder comes in UNIEAI_FOLDER_START, never on the command line. */
+export const WINDOWS_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+$start = $env:UNIEAI_FOLDER_START
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = 'None'
+$owner.Opacity = 0
+$owner.StartPosition = 'CenterScreen'
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Show()
+$owner.Activate()
+$picked = $null
+$modern = $true
+try {
+  Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UnieAIFolderPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogRcw {}
+  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint count, IntPtr specs);
+    void SetFileTypeIndex(uint index);
+    void GetFileTypeIndex(out uint index);
+    void Advise(IntPtr events, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint options);
+    void GetOptions(out uint options);
+    void SetDefaultFolder(IShellItem item);
+    void SetFolder(IShellItem item);
+    void GetFolder(out IShellItem item);
+    void GetCurrentSelection(out IShellItem item);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void GetResult(out IShellItem item);
+    void AddPlace(IShellItem item, int where);
+    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string extension);
+    void Close(int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr filter);
+  }
+  [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem parent);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void GetAttributes(uint mask, out uint attributes);
+    void Compare(IShellItem other, uint hint, out int order);
+  }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+  static extern void SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IShellItem item);
+  public static string Pick(IntPtr owner, string start) {
+    IFileDialog dialog = (IFileDialog)new FileOpenDialogRcw();
+    uint options;
+    dialog.GetOptions(out options);
+    // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST
+    dialog.SetOptions(options | 0x20 | 0x40 | 0x800);
+    if (!String.IsNullOrEmpty(start)) {
+      try {
+        Guid shellItem = typeof(IShellItem).GUID;
+        IShellItem folder;
+        SHCreateItemFromParsingName(start, IntPtr.Zero, ref shellItem, out folder);
+        dialog.SetFolder(folder);
+      } catch {}
+    }
+    int hr = dialog.Show(owner);
+    // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+    if (hr == unchecked((int)0x800704C7)) return null;
+    if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+    IShellItem result;
+    dialog.GetResult(out result);
+    string chosen;
+    // SIGDN_FILESYSPATH
+    result.GetDisplayName(0x80058000, out chosen);
+    return chosen;
+  }
+}
+'@
+} catch {
+  $modern = $false
+}
+if ($modern) {
+  $picked = [UnieAIFolderPicker]::Pick($owner.Handle, $start)
+} else {
+  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dialog.ShowNewFolderButton = $true
+  if ($start) { $dialog.SelectedPath = $start }
+  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = $dialog.SelectedPath }
+}
+$owner.Close()
+if ($picked) { [Console]::Out.Write($picked) }
+`;
+
+/** PowerShell's -EncodedCommand: the script as UTF-16LE, base64. */
+export const encodePowerShell = (script) => Buffer.from(script, "utf16le").toString("base64");
+
+/**
+ * How to open the dialog here: `{ command, args, env?, kind }`, or null when
+ * this system has none.
+ */
+export function dialogCommand({ platform = process.platform, env = process.env, start = null, exists = isFile } = {}) {
+  const override = env.UNIEAI_BROWSER_FOLDER_DIALOG;
+  if (override === "none") return null;
+  if (override) return exists(override) ? { command: override, args: start ? [start] : [], kind: "custom" } : null;
+  if (platform === "darwin") {
+    return { command: "/usr/bin/osascript", args: [...MAC_SCRIPT.flatMap((line) => ["-e", line]), ...(start ? [start] : [])], kind: "osascript" };
+  }
+  if (platform === "win32") {
+    const root = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
+    return {
+      command: path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShell(WINDOWS_SCRIPT)],
+      env: { UNIEAI_FOLDER_START: start ?? "" },
+      kind: "powershell",
+    };
+  }
+  const zenity = onPath("zenity", env, exists);
+  if (zenity) return { command: zenity, args: ["--file-selection", "--directory", ...(start ? [`--filename=${start.replace(/\/?$/, "/")}`] : [])], kind: "zenity" };
+  const kdialog = onPath("kdialog", env, exists);
+  if (kdialog) return { command: kdialog, args: ["--getexistingdirectory", start || env.HOME || "/"], kind: "kdialog" };
+  return null;
+}
+
+/** Whether a folder dialog can be opened here. */
+export const dialogAvailable = (options) => Boolean(dialogCommand(options));
+
+/** Run a dialog program; resolves `{ code, stdout, stderr, timedOut }`. */
+export function runDialog({ command, args, env: extraEnv = {} }, { env = process.env, timeoutMs = DIALOG_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, timedOut: false, ...result });
+    };
+    const child = spawn(command, args, { env: { ...env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({ code: null, timedOut: true });
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout = (stdout + chunk).slice(0, 65_536);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-4000);
+    });
+    child.on("error", (error) => finish({ code: null, stderr: error.message }));
+    child.on("close", (code, signal) => finish({ code: code ?? null, signal: signal ?? null }));
+  });
+}
+
+/**
+ * What the dialog's run means: `{ path }` (not yet checked), `{ cancelled: true }`,
+ * or `{ error }` (a message).
+ */
+export function readDialogResult(kind, { code, stdout, stderr, timedOut, signal }) {
+  if (timedOut) return { cancelled: true, timedOut: true };
+  const chosen = String(stdout ?? "")
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+  if (code === 0 && chosen) return { path: chosen };
+  if (code === 0) return { cancelled: true };
+  // Cancel: osascript says error -128; zenity and kdialog exit 1 with nothing printed.
+  if (kind === "osascript" && /\(-128\)/.test(stderr ?? "")) return { cancelled: true };
+  if ((kind === "zenity" || kind === "kdialog" || kind === "custom") && code === 1 && !chosen) return { cancelled: true };
+  if (signal) return { cancelled: true };
+  const why = String(stderr ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+  return { error: why || `the folder dialog exited with ${code}` };
+}

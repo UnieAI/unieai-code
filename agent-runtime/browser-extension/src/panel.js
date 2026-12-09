@@ -43,6 +43,7 @@ export const PANEL_PORT = "unieai-panel";
 export const PANEL_PAGE = "sidepanel.html";
 const CALL_TIMEOUT_MS = 30_000;
 const LONG_CALL_TIMEOUT_MS = 90_000;
+const DIALOG_CALL_TIMEOUT_MS = 6 * 60_000;
 const BADGE_COLOR = "#c5221f";
 
 /** Connected panel pages. */
@@ -392,6 +393,8 @@ const OPS = {
   "threads.list": (params) => hostCall("threads.list", pick(params, ["cursor", "limit", "searchTerm"])),
   "models.list": () => hostCall("models.list", {}, LONG_CALL_TIMEOUT_MS),
   "folder.check": (params) => hostCall("folder.check", pick(params, ["path"])),
+  // The system's folder dialog stays open while the person looks; the host times it out first.
+  "folder.browse": (params) => hostCall("folder.browse", pick(params, ["start"]), DIALOG_CALL_TIMEOUT_MS),
   "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort"]), LONG_CALL_TIMEOUT_MS),
   "turn.send": (params) => hostCall("turn.start", pick(params, ["threadId", "text"])),
   "turn.steer": (params) => hostCall("turn.steer", pick(params, ["threadId", "text", "expectedTurnId"])),

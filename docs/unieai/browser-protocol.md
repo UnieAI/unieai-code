@@ -50,7 +50,8 @@ dependency, no bundler, no build step.
 | Extension copy to load unpacked | `<home>/browser/extension/` |
 | Live host registry | `<home>/browser/hosts/<pid>.json` |
 | Host socket | `<home>/browser/hosts/<pid>.sock` (see §3 for long paths and Windows) |
-| Install record | `<home>/browser/install.json`: what `install` wrote, and `cliLauncher`, the UnieAI Code CLI the host runs to start the app server for the side panel |
+| Install record | `<home>/browser/install.json`: what `install` wrote, and `cliLauncher`, the UnieAI Code CLI the host runs to start the app server for the side panel (looked up when `install` runs, so it is there however install was started) |
+| Side panel's scratch folder | `<home>/browser/workspace` (0700): where a task the side panel starts without a project folder runs |
 | Side panel's threads | `<home>/browser/panel-threads.json` (0600): the threads each browser's side panel started |
 
 The extension's `manifest.json` carries the public half of the development
@@ -91,7 +92,8 @@ Two more variables connect the bridge to the side panel:
 | Variable | Meaning |
 |---|---|
 | `UNIEAI_BROWSER_THREAD` | the agent thread an MCP server serves; the uac server sets it in the env of the browser MCP server it starts for each thread, and the MCP server sends it as `thread` in its hello (§4) |
-| `UNIEAI_BROWSER_CLI` | the UnieAI Code CLI the host runs to start the app server for the side panel; `install` records it as `cliLauncher` (default: the npm package's launcher beside this runtime). `none` never starts it |
+| `UNIEAI_BROWSER_CLI` | the UnieAI Code CLI the host runs to start the app server for the side panel; `install` records it as `cliLauncher`. Without it `install` records the npm package that ran it (`CODEX_MANAGED_PACKAGE_ROOT`), else the launcher beside this runtime, else `unieai` on PATH or beside node. `none` records nothing and never starts it |
+| `UNIEAI_BROWSER_FOLDER_DIALOG` | the side panel's Browse… runs the system folder dialog (`folder-dialog.mjs`); `none` turns it off, a program's path runs that program instead (tests) |
 
 Manifest directories, user level:
 
@@ -627,7 +629,7 @@ agent-runtime/
   src/unieai-browser/
     protocol.mjs  native-messaging.mjs  paths.mjs  host.mjs  bridge-client.mjs
     mcp-server.mjs  install.mjs  tool-format.mjs  source-paths.mjs
-    app-server-client.mjs  app-server-start.mjs  panel-relay.mjs     (the side panel's relay)
+    app-server-client.mjs  app-server-start.mjs  panel-relay.mjs  folder-dialog.mjs   (the side panel's relay)
     tools/index.mjs  tools/tabs.mjs  tools/read.mjs  tools/act.mjs  tools/devtools.mjs  tools/user.mjs
     *.test.mjs  fake-app-server.mjs                                  (tests only)
   browser-extension/

@@ -34,7 +34,7 @@ test("an MCP server picks the host whose panel started its thread, else keeps th
   assert.deepEqual(preferThreadHost(hosts, null).map((h) => h.pid), [3, 2, 1]);
 });
 
-test("UNIEAI_BROWSER_THREAD travels from the MCP server through the host to the extension's session", { skip: process.platform === "win32" ? "unix sockets" : false }, async (t) => {
+test("UNIEAI_BROWSER_THREAD travels from the MCP server through the host to the extension's session", async (t) => {
   const temp = tempDir();
   const ext = fakeExtension();
   // The MCP server only dials hosts whose pid is alive.

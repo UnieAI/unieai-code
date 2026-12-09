@@ -324,6 +324,9 @@ function processesMatching(needle) {
     .filter((pid) => pid && pid !== process.pid);
 }
 
+/** Pids of the native hosts serving `home` (the wrapper quotes the home on Windows, not on POSIX). */
+export const nativeHostPids = (home) => processesMatching(IS_WINDOWS ? `native-host --home "${home}"` : `native-host --home ${home}`);
+
 /** Signal a process group (POSIX), or end a process tree (Windows has no signals to send: taskkill /t /f). */
 function killGroup(pid, signal) {
   if (IS_WINDOWS) {
@@ -413,9 +416,24 @@ async function reap(needle, timeoutMs = 5000) {
  *   `targets()`, `pageTarget(urlPart)`, `pageEval(urlPart, expression)`, `clickInPage(urlPart, selector)`, `extensionEval(expression)`,
  *   `home`, `profile`, `close()` (resolves to the processes that outlived it, none expected).
  */
-export async function startHarness({ routes = {}, chrome = findChrome(), headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1", readyTimeoutMs = 30_000, browserArgs = [], browserEnv = {} } = {}) {
+export async function startHarness({
+  routes = {},
+  chrome = findChrome(),
+  headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1",
+  readyTimeoutMs = 30_000,
+  browserArgs = [],
+  browserEnv = {},
+  // Where the run's home, profile and workspace go (removed on close); a new temp folder by default.
+  root: givenRoot = null,
+  // The install's environment: no CLI is recorded unless a test asks, so no test starts a real UnieAI Code.
+  installEnv = { UNIEAI_BROWSER_CLI: "none" },
+  // Run install some other way (`({ home, manifestDir, env }) => summary`), such as through the CLI.
+  install: installWith = null,
+  // Called with the home before install, to put files in it.
+  prepareHome = null,
+} = {}) {
   if (!chrome) throw new Error("No Chrome for Testing found; set UNIEAI_BROWSER_E2E_CHROME or install one with Playwright.");
-  const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
+  const root = givenRoot ?? mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const home = path.join(root, "home");
   const profile = path.join(root, "profile");
   const work = path.join(root, "e2e-workspace");
@@ -443,14 +461,22 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
 
   try {
     mkdirSync(work, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    await prepareHome?.(home);
     resources.server = await startServer({ routes });
 
-    const installed = spawnSync(process.execPath, [BIN, "install", "--manifest-dir", path.join(profile, "NativeMessagingHosts"), "--json"], {
-      env: childEnv(home),
-      encoding: "utf8",
-    });
-    if (installed.status !== 0) throw new Error(`install failed: ${installed.stderr}`);
-    const summary = JSON.parse(installed.stdout);
+    const manifestDir = path.join(profile, "NativeMessagingHosts");
+    let summary;
+    if (installWith) {
+      summary = await installWith({ home, manifestDir, env: childEnv(home, installEnv) });
+    } else {
+      const installed = spawnSync(process.execPath, [BIN, "install", "--manifest-dir", manifestDir, "--json"], {
+        env: childEnv(home, installEnv),
+        encoding: "utf8",
+      });
+      if (installed.status !== 0) throw new Error(`install failed: ${installed.stderr}`);
+      summary = JSON.parse(installed.stdout);
+    }
     if (IS_WINDOWS) resources.unregister = registerWindowsHost(summary.manifests[0].path);
 
     const args = [
