@@ -38,6 +38,7 @@ pub use cloud::CloudUserMessageReceipt;
 pub use cloud::PreparedResumeEnded;
 pub use cloud_backend::CloudRecoverySignInChanged;
 mod server_request;
+pub mod unieai_uac;
 pub use server_request::AppServerReplyHandle;
 
 use std::io::Error as IoError;
