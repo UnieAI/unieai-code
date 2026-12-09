@@ -23,6 +23,12 @@
  *           `capabilities.unieaiWatchOnly`, so the server never makes this
  *           connection their driver; the relay sends them nothing but
  *           thread/resume, thread/unsubscribe and answers to approvals.
+ *           A server from before that capability ignores it and would let
+ *           a resume make this connection the driver, taking the client
+ *           tools from the terminal; so the watch connection subscribes to
+ *           nothing unless the server's `initialize` result confirms it
+ *           (`unieaiWatchOnly: true`), and `thread.watch` of another's
+ *           thread is refused with `watch_unsupported` otherwise.
  *
  * Lifecycle: a connection opens on the first panel call that needs it. The
  * driver stays while a panel is open, a panel-started turn is running, or an
@@ -282,7 +288,8 @@ export function createPanelRelay({
   let reconnectTimer = null;
   let reconnectAttempt = 0;
   let modelIds = null;
-  const server = { state: "disconnected", error: null, via: null, socketPath: null, signedIn: hasCredentials(home) };
+  // watchSupported: whether the server keeps a watching connection from driving (null until a connection says).
+  const server = { state: "disconnected", error: null, via: null, socketPath: null, signedIn: hasCredentials(home), watchSupported: null };
 
   const mine = (entry) => Boolean(entry) && entry.instance === instance();
   const ownedEntry = (threadId) => {
@@ -443,10 +450,13 @@ export function createPanelRelay({
           throw new PanelError("host_closing", "The browser host is shutting down.");
         }
         conns[kind] = conn;
+        const answered = conn.initializeResult && typeof conn.initializeResult === "object" ? conn.initializeResult : {};
+        // A server that knows the capability answers the field on every connection (false on this one); an older one omits it.
+        if (kind === "watch") conn.watchConfirmed = answered.unieaiWatchOnly === true;
+        server.watchSupported = kind === "watch" ? conn.watchConfirmed : typeof answered.unieaiWatchOnly === "boolean";
         if (kind === "driver") {
           reconnectAttempt = 0;
-          // The server's own user agent ("<originator>/<version> ..."): the panel shows it, and an old
-          // server (no watch-only support) is told apart by it rather than by failing later.
+          // The server's own user agent ("<originator>/<version> ..."), which the panel shows.
           const userAgent = typeof conn.initializeResult?.userAgent === "string" ? conn.initializeResult.userAgent.slice(0, 200) : null;
           setServer({ state: "connected", error: null, userAgent });
         } else {
@@ -467,6 +477,13 @@ export function createPanelRelay({
   /** Subscribe `kind`'s connection to `threadId` (thread/resume without turns). */
   const subscribe = async (threadId, kind) => {
     const conn = await open(kind);
+    if (kind === "watch" && !conn.watchConfirmed) {
+      if (conns.watch === conn) conns.watch = null;
+      conn.intentional = true;
+      conn.close("watch-only not supported");
+      emit("server", publicServer());
+      throw new PanelError("watch_unsupported", "Watching a session started in a terminal needs a newer UnieAI Code. Update it (npm install -g @unieai/code) and open the session again.");
+    }
     const resumed = await conn.request("thread/resume", { threadId, excludeTurns: true });
     subscribed.set(threadId, kind);
     return resumed;

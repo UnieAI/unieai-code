@@ -248,6 +248,71 @@ test("a terminal's thread is view-only: watched without taking its driver, typed
   assert.deepEqual(app.subscribersOf(thread.id), []);
 });
 
+test("on a server that does not confirm watch-only, a terminal's thread is never resumed; panel threads still work", posixOnly, async (t) => {
+  const temp = tempDir("ub-panel-old-");
+  t.after(() => temp.cleanup());
+  const app = await startFakeAppServer({ socketPath: path.join(temp.dir, "app.sock"), watchOnly: false });
+  t.after(() => app.close());
+  const { call, event, work } = await setup(t, { home: temp.dir, server: app });
+
+  // The case that matters: the terminal is gone, so whoever resumes next would drive.
+  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const { thread } = await tui.request("thread/start", { cwd: work });
+  await tui.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "hello", text_elements: [] }] });
+  for (let i = 0; i < 100 && app.threads.get(thread.id).active; i++) await new Promise((r) => setTimeout(r, 10));
+  tui.close();
+  for (let i = 0; i < 50 && app.driverOf(thread.id); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(app.driverOf(thread.id), null);
+
+  await call("presence", { open: true });
+  const listed = await call("threads.list");
+  assert.ok(listed.data.some((entry) => entry.id === thread.id && entry.owned === false));
+  assert.equal((await call("state")).server.watchSupported, false);
+  await assert.rejects(call("thread.watch", { threadId: thread.id }), (error) => error.code === "watch_unsupported");
+  await assert.rejects(call("thread.watch", { threadId: thread.id }), (error) => error.code === "watch_unsupported");
+  // History does not attach on the server, so it stays readable.
+  const page = await call("turns.list", { threadId: thread.id });
+  assert.equal(page.data.length, 1);
+  assert.ok(!app.received.some((entry) => entry.client === "unieai-browser-panel" && entry.method === "thread/resume" && entry.params.threadId === thread.id));
+  assert.equal(app.driverOf(thread.id), null);
+  assert.deepEqual(app.subscribersOf(thread.id), []);
+  assert.equal((await call("state")).server.watchSupported, false);
+
+  // The terminal comes back and is its driver again.
+  const back = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  t.after(() => back.close());
+  await back.request("thread/resume", { threadId: thread.id });
+  assert.equal(app.driverOf(thread.id), "codex-tui");
+
+  // The panel's own sessions are unaffected.
+  const mine = await call("thread.start", { cwd: work });
+  await call("turn.start", { threadId: mine.thread.id, text: "hi" });
+  await event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.threadId === mine.thread.id);
+  assert.equal((await call("thread.watch", { threadId: mine.thread.id })).owned, true);
+  assert.equal(app.driverOf(mine.thread.id), "unieai-browser-panel");
+
+  // This fake really is the old server: a resuming client that asked to only watch still becomes the driver.
+  back.close();
+  for (let i = 0; i < 50 && app.driverOf(thread.id); i++) await new Promise((r) => setTimeout(r, 10));
+  const probe = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "probe", version: "1" }, capabilities: { unieaiWatchOnly: true } });
+  t.after(() => probe.close());
+  assert.equal("unieaiWatchOnly" in probe.initializeResult, false);
+  await probe.request("thread/resume", { threadId: thread.id });
+  assert.equal(app.driverOf(thread.id), "probe");
+});
+
+test("a current server confirms watch-only on the watch connection", posixOnly, async (t) => {
+  const { call, app, work } = await setup(t);
+  const tui = await connectAppServer({ target: { path: app.socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  t.after(() => tui.close());
+  const { thread } = await tui.request("thread/start", { cwd: work });
+  await call("presence", { open: true });
+  await call("threads.list");
+  assert.equal((await call("state")).server.watchSupported, true);
+  await call("thread.watch", { threadId: thread.id });
+  assert.equal((await call("state")).server.watchSupported, true);
+});
+
 test("another browser's panel thread is not this one's", posixOnly, async (t) => {
   const first = await setup(t);
   const { thread } = await first.call("thread.start", { cwd: first.work });

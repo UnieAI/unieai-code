@@ -1088,12 +1088,18 @@ export function createHandlers({
       // panel) must never become their driver: resuming a thread to see it, or
       // answering its approvals, would otherwise take the client tools away
       // from the terminal that hosts them (unieai-thread-clients.mjs).
-      if (ctx && params?.capabilities?.unieaiWatchOnly === true) ctx.watchOnly = true;
+      const watchOnly = Boolean(ctx) && params?.capabilities?.unieaiWatchOnly === true;
+      if (watchOnly) ctx.watchOnly = true;
       return {
         userAgent: userAgent(version),
         codexHome,
         platformFamily: process.platform === "win32" ? "windows" : "unix",
         platformOs: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
+        // Whether this connection is watch-only. A server from before the
+        // capability ignores it and omits the field, and there resuming an
+        // idle thread would make the client its driver, so the browser
+        // relay watches nothing unless this says true.
+        unieaiWatchOnly: watchOnly,
       };
     },
 

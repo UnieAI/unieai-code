@@ -8,7 +8,11 @@
  * JSON-RPC message per text frame, `initialize` then `initialized`, negative
  * ids for its own requests, `serverRequest/resolved` after an answer. Who
  * drives a thread is decided by the real ../app-server/unieai-thread-clients.mjs,
- * with `capabilities.unieaiWatchOnly` honoured as server.mjs does.
+ * with `capabilities.unieaiWatchOnly` honoured and confirmed in the
+ * `initialize` result as server.mjs does. With `watchOnly: false` it is a
+ * server from before that capability: the capability is ignored, the result
+ * has no `unieaiWatchOnly`, and a resuming client becomes the driver of a
+ * thread nobody drives.
  *
  * The engine is scripted by the turn's text:
  *   "APPROVE <command>"  asks item/commandExecution/requestApproval, then runs it or not
@@ -45,9 +49,9 @@ const sleep = (ms, signal) =>
 /**
  * Start the fake on `socketPath` (on Windows a loopback port with a token,
  * stamped beside the path like the real server).
- * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, scripts?: Record<string, { name?: string, steps: string }>, loopback?: boolean }} options
+ * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, scripts?: Record<string, { name?: string, steps: string }>, loopback?: boolean, watchOnly?: boolean }} options
  */
-export async function startFakeAppServer({ socketPath, models = null, browse = null, scripts = {}, loopback = process.platform === "win32" } = {}) {
+export async function startFakeAppServer({ socketPath, models = null, browse = null, scripts = {}, loopback = process.platform === "win32", watchOnly = true } = {}) {
   mkdirSync(path.dirname(socketPath), { recursive: true });
   rmSync(socketPath, { force: true });
   const threads = new Map();
@@ -230,8 +234,10 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
   const handlers = {
     initialize(params, ctx) {
       ctx.name = params?.clientInfo?.name ?? null;
+      const result = { userAgent: "fake-app-server/0.0.0", codexHome: "/fake", platformFamily: "unix", platformOs: "macos" };
+      if (!watchOnly) return result;
       if (params?.capabilities?.unieaiWatchOnly === true) ctx.watchOnly = true;
-      return { userAgent: "fake-app-server/0.0.0", codexHome: "/fake", platformFamily: "unix", platformOs: "macos" };
+      return { ...result, unieaiWatchOnly: Boolean(ctx.watchOnly) };
     },
     initialized() {
       return null;

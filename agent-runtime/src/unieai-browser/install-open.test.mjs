@@ -50,7 +50,12 @@ test("install --open runs the opener after installing, and the next steps say wh
     ["open", summary.extensionDir],
   ]);
   assert.deepEqual(summary.opened, ran);
-  assert.match(formatInstall(summary), /On the extensions page that just opened, turn on Developer mode/);
+  assert.match(formatInstall(summary, { platform: "darwin" }), /On the extensions page that just opened, turn on Developer mode/);
+  // The macOS file picker hides ~/.unieai, so the hint says how to get there; nowhere else.
+  const dotted = { ...summary, extensionDir: "/Users/u/.unieai/browser/extension" };
+  assert.match(formatInstall(dotted, { platform: "darwin" }), /press ⌘⇧G and paste the path/);
+  assert.doesNotMatch(formatInstall(dotted, { platform: "linux" }), /⌘⇧G/);
+  assert.doesNotMatch(formatInstall(summary, { platform: "darwin" }), /⌘⇧G/);
 
   const quiet = install({ home, userHome, env: {}, platform: "darwin", manifestDirs: [manifestDir], runOpen: () => assert.fail("not asked to open") });
   assert.deepEqual(quiet.opened, []);

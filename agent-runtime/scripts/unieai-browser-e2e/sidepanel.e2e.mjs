@@ -484,3 +484,51 @@ test("the side panel without the native host: says what to run, and Retry connec
   const snapshot = await p.ok("snapshot");
   assert.equal(snapshot.host.connected, true);
 });
+
+test("the side panel on a server that cannot keep a watcher from driving: says to update, and never resumes the terminal's session", { skip, timeout: 120_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  const app = await startFakeAppServer({ socketPath, watchOnly: false });
+  t.after(() => app.close());
+  const cwd = realpathSync(path.join(h.home, "..", "e2e-workspace"));
+  const p = panelDriver(h);
+
+  // A terminal's session whose terminal has gone: on this server whoever resumes it next would drive it.
+  const tui = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
+  const terminalId = (await tui.request("thread/start", { cwd })).thread.id;
+  await tui.request("turn/start", { threadId: terminalId, input: [{ type: "text", text: "run the e2e tests", text_elements: [] }] });
+  await until(async () => (app.threads.get(terminalId).turns.at(-1)?.status === "completed" ? {} : null), { what: "the terminal's turn" });
+  tui.close();
+  await until(async () => (app.driverOf(terminalId) ? null : {}), { what: "the terminal to let go" });
+  const terminalBrowser = await h.startMcp({ env: { UNIEAI_BROWSER_THREAD: terminalId } });
+  t.after(() => terminalBrowser.close());
+  assert.equal((await terminalBrowser.call("navigate", { url: h.url("/user-page.html?terminal=1") })).isError, false);
+
+  await p.openPanel();
+  await p.click("#open-sessions");
+  await p.waitUi(`document.body.dataset.view === "sessions"`, "the sessions view");
+  await p.waitUi(`Boolean(document.querySelector('#sessions [data-focus="thread:${terminalId}"]'))`, "the terminal's session in the list");
+  assert.equal(await p.text(`#sessions [data-focus^="stop:"]`), await p.message("panelStop"), "its browser session can be stopped from the list");
+  await p.click(`#sessions [data-focus="thread:${terminalId}"]`);
+  const notice = await p.waitUi(`(() => { const box = document.querySelector("#feed .watch-notice"); return box ? { text: box.querySelector(".subtitle").textContent, command: box.querySelector(".cmdline code").textContent } : null; })()`, "the update notice");
+  assert.deepEqual(notice, { text: await p.message("watchNeedsUpdate"), command: "npm install -g @unieai/code" });
+  assert.equal(await p.pe(`document.querySelectorAll("#feed .turn").length`), 0, "no conversation instead");
+  assert.equal(await p.visible("#composer-wrap"), false);
+  assert.equal(await p.text("#readonly-stop"), await p.message("panelStop"));
+  assert.equal((await p.ok("snapshot")).server.watchSupported, false);
+  assert.equal(app.driverOf(terminalId), null, "the panel did not become its driver");
+  assert.deepEqual(app.subscribersOf(terminalId), []);
+  assert.ok(!app.received.some((entry) => entry.client === "unieai-browser-panel" && entry.method === "thread/resume"));
+
+  // Stop still works: it goes through the browser bridge, not the app server.
+  await p.click("#readonly-stop");
+  await p.waitUi(`document.querySelector("#readonly-stop").textContent === chrome.i18n.getMessage("panelResume")`, "the session to stop");
+  assert.equal((await terminalBrowser.call("navigate", { action: "reload" })).code, "stopped_by_user");
+  assert.equal(app.driverOf(terminalId), null);
+});

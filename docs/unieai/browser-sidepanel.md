@@ -217,10 +217,25 @@ answer a terminal's approval; the first answer wins. The relay also refuses
 connection only ever sends `thread/resume`, `thread/unsubscribe` and
 answers.
 
+A server from before this change ignores the capability, and there a resume
+of a thread nobody drives would make the watch connection its driver. So the
+server confirms the capability in its `initialize` result
+(`unieaiWatchOnly: true` on a watch-only connection, `false` on any other;
+older servers omit the field), and the relay subscribes the watch connection
+to nothing unless it was confirmed: `thread.watch` of a thread the panel did
+not start is refused with `watch_unsupported` and the watch connection is
+closed. Listing sessions, `turns.list` (the server reads history without
+attaching the caller), stopping a browser session (the browser bridge, not
+the app server) and everything on panel threads keep working. The relay's
+`server` state carries `watchSupported` (true, false, or null before a
+connection said), and the panel shows, in place of the conversation, that
+watching terminal sessions needs a newer UnieAI Code, with
+`npm install -g @unieai/code`.
+
 Changes in the app server for this (outside `src/unieai-browser/`):
 
 - `src/app-server/server.mjs`: `initialize` sets `ctx.watchOnly` from
-  `capabilities.unieaiWatchOnly === true`.
+  `capabilities.unieaiWatchOnly === true` and answers `unieaiWatchOnly`.
 - `src/app-server/unieai-thread-clients.mjs`: `attach` drives only when
   `!ctx.remote && !ctx.watchOnly`.
 
@@ -337,7 +352,7 @@ goes away, the server declines it once no subscriber is left (fail closed).
 | Not signed in | `server` event `signedIn: false`; the server's own error on `thread.start` / `model/list` |
 | Socket refused / file missing | `server_not_running`; the relay retries after 1, 2, 5, 10, 30 s while it needs the server |
 | Upgrade refused (Windows token) | `server_unauthorized` |
-| Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server older than the watch-only change ignores `unieaiWatchOnly`, so on it `thread.watch` of an idle terminal thread could take its driver; no minimum version is enforced yet (§12) |
+| Version mismatch | the CLI replaces a server from an older release; the `server` event carries the server's `userAgent`. A server that does not confirm `unieaiWatchOnly` (§4): `watch_unsupported` on `thread.watch` of a terminal thread, and the panel says to update UnieAI Code |
 | A frame over 1 MB | the relay cuts long strings (keeping their start, with "… [n more characters]") and drops the oldest list entries until the frame is under 900 000 bytes, with `truncated: true`; `history.page` is paged (≤ 20 turns). An event that still does not fit is replaced by `{ dropped: true, threadId }`; an answer that does not fit becomes `too_large` |
 | Host restarts mid-turn | the turn goes on in the server. The new host reads `panel-threads.json`, reconnects and resumes running panel threads, so later approvals arrive. An approval sent while no host was connected is declined by the server |
 | Service worker restarts mid-turn | the native port closes, so the host exits and Chrome starts a new one when the worker reconnects: same as a host restart. Queued approvals are dropped and arrive again only if the server re-sends them; activity survives in `chrome.storage.session` |
@@ -407,8 +422,6 @@ the end-to-end tests.
 
 - A Rust `unieai app-server ensure --json` (§3) instead of borrowing
   `remote-control devices`.
-- A minimum server version for watching terminal threads, so an old server
-  that ignores `unieaiWatchOnly` is never watched.
 - Whether `acceptForSession` should be offered from the browser at all.
 - Whether questions (`requestUserInput`) should be answerable in the
   fallback window rather than only in the panel.

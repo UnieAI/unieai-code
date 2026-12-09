@@ -44,6 +44,16 @@ test("initialize reports the platform and codex home", async () => {
   assert.match(res.userAgent, /9\.9\.9/);
 });
 
+test("initialize says whether the connection is watch-only", async () => {
+  const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h", version: "9.9.9" });
+  const plain = {};
+  assert.equal((await h.initialize({}, plain)).unieaiWatchOnly, false);
+  const watcher = {};
+  assert.equal((await h.initialize({ capabilities: { unieaiWatchOnly: true } }, watcher)).unieaiWatchOnly, true);
+  assert.equal(watcher.watchOnly, true);
+  assert.equal((await h.initialize({ capabilities: { unieaiWatchOnly: "yes" } }, {})).unieaiWatchOnly, false);
+});
+
 test("a thread is created and readable here, not in the Rust process", async () => {
   const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h" });
   const started = await h["thread/start"]({ cwd: "/repo" });

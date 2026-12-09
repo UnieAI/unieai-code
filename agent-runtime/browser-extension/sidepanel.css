@@ -170,6 +170,10 @@ svg.i.fill {
   flex-wrap: wrap;
 }
 
+.watch-notice {
+  margin: auto 0;
+}
+
 /* The user's message */
 .you {
   align-self: flex-end;

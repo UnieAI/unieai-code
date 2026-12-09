@@ -82,6 +82,7 @@ const debounce = (fn, ms) => {
   };
 };
 
+const UPDATE_COMMAND = "npm install -g @unieai/code";
 const errorText = (error) => String(error?.message ?? error ?? "");
 
 /** Announce `text` politely, once (not every streamed word). */
@@ -291,29 +292,32 @@ function failureFor(kind, code, message) {
   }
 }
 
+/** A command to run, with a button that copies it. */
+function commandLine(command) {
+  const copy = el("button", {
+    type: "button",
+    class: "icon",
+    "aria-label": t("setupCopy"),
+    title: t("setupCopy"),
+    onclick: async (event) => {
+      const button = event.currentTarget;
+      try {
+        await navigator.clipboard.writeText(command);
+        button.title = t("setupCopied");
+        button.setAttribute("aria-label", t("setupCopied"));
+        button.replaceChildren(icon("check", 14));
+        setTimeout(() => {
+          button.replaceChildren(icon("copy", 14));
+          button.title = t("setupCopy");
+          button.setAttribute("aria-label", t("setupCopy"));
+        }, 1500);
+      } catch {}
+    },
+  }, [icon("copy", 14)]);
+  return el("div", { class: "cmdline" }, [el("code", { text: command }), copy]);
+}
+
 function problemBlock(failure, { big = true } = {}) {
-  const copy = failure.command
-    ? el("button", {
-        type: "button",
-        class: "icon",
-        "aria-label": t("setupCopy"),
-        title: t("setupCopy"),
-        onclick: async (event) => {
-          const button = event.currentTarget;
-          try {
-            await navigator.clipboard.writeText(failure.command);
-            button.title = t("setupCopied");
-            button.setAttribute("aria-label", t("setupCopied"));
-            button.replaceChildren(icon("check", 14));
-            setTimeout(() => {
-              button.replaceChildren(icon("copy", 14));
-              button.title = t("setupCopy");
-              button.setAttribute("aria-label", t("setupCopy"));
-            }, 1500);
-          } catch {}
-        },
-      }, [icon("copy", 14)])
-    : null;
   let busy = false;
   const action = el("button", {
     type: "button",
@@ -336,7 +340,7 @@ function problemBlock(failure, { big = true } = {}) {
     big ? el("img", { class: "logo", src: "icons/icon128.png", alt: "" }) : null,
     el("h2", { id: "setup-title", text: failure.title }),
     el("p", { class: "subtitle", text: failure.body }),
-    failure.command ? el("div", { class: "cmdline" }, [el("code", { text: failure.command }), copy]) : null,
+    failure.command ? commandLine(failure.command) : null,
     action,
     failure.reason ? el("p", { class: "why" }, [document.createTextNode(t("setupReason")), el("code", { text: failure.reason })]) : null,
   ]);
@@ -577,6 +581,12 @@ function renderThread() {
   if (!feed._turns) feed._turns = new Map();
   if (!current.loaded && !current.error) {
     feed.replaceChildren(el("div", { class: "loading-line", role: "status" }, [spinner(), document.createTextNode(t("panelLoading"))]));
+    feed._turns = new Map();
+    return;
+  }
+  if (current.error?.code === "watch_unsupported") {
+    // The server would let watching take the terminal's place as the session's driver, so the relay does not watch.
+    feed.replaceChildren(el("div", { class: "setup inline watch-notice" }, [el("div", { class: "cardless", role: "status" }, [el("p", { class: "subtitle", text: t("watchNeedsUpdate") }), commandLine(UPDATE_COMMAND)])]));
     feed._turns = new Map();
     return;
   }

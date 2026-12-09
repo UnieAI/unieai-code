@@ -337,7 +337,7 @@ export function install({
 }
 
 /** Human-readable lines for an install summary. */
-export function formatInstall(summary) {
+export function formatInstall(summary, { platform = process.platform } = {}) {
   const lines = [`Installed the UnieAI Code browser bridge in ${path.dirname(summary.wrapper)}.`];
   if (summary.manifests.length) {
     lines.push("Native messaging manifest written for:");
@@ -354,6 +354,8 @@ export function formatInstall(summary) {
     lines.push(`  1. Open chrome://extensions, turn on Developer mode, click "Load unpacked" and choose:`);
   }
   lines.push(`       ${summary.extensionDir}`);
+  // The macOS file picker hides dot folders such as ~/.unieai.
+  if (platform === "darwin" && summary.extensionDir.split("/").some((part) => part.startsWith("."))) lines.push("     The file picker hides that folder: press ⌘⇧G and paste the path.");
   lines.push("     Already loaded? Click its reload button so it picks up this version.");
   if (summary.configHint) {
     lines.push("  2. Add the MCP server to config.toml in your UnieAI home:", "", ...summary.configHint.split("\n").map((line) => `       ${line}`), "");

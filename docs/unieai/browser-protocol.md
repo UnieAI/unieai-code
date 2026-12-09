@@ -13,11 +13,17 @@ through a browser extension. Four parts take part:
  native host           agent-runtime/src/unieai-browser/host.mjs   (one per browser profile)
         │  Chrome native messaging on stdio (4-byte length + JSON)
         ▼
- extension             agent-runtime/browser-extension/            (MV3 service worker)
+ extension             agent-runtime/browser-extension/            (MV3 service worker, side panel)
         │  chrome.debugger (CDP), chrome.tabs, chrome.tabGroups
         ▼
  the page
 ```
+
+The toolbar button opens the extension's side panel, where the user starts
+and follows sessions, stops and resumes the ones using the browser, hands a
+tab over and answers the agent's questions. The panel's channel to the app
+server runs through the same native host; it is described in
+`browser-sidepanel.md`.
 
 Chrome starts the native host when the extension connects
 (`chrome.runtime.connectNative`), so nothing listens on a network port and
@@ -44,6 +50,8 @@ dependency, no bundler, no build step.
 | Extension copy to load unpacked | `<home>/browser/extension/` |
 | Live host registry | `<home>/browser/hosts/<pid>.json` |
 | Host socket | `<home>/browser/hosts/<pid>.sock` (see §3 for long paths and Windows) |
+| Install record | `<home>/browser/install.json`: what `install` wrote, and `cliLauncher`, the UnieAI Code CLI the host runs to start the app server for the side panel |
+| Side panel's threads | `<home>/browser/panel-threads.json` (0600): the threads each browser's side panel started |
 
 The extension's `manifest.json` carries the public half of the development
 key in `key`, which fixes the id above for an unpacked load:
@@ -78,6 +86,13 @@ unieai browser mcp` when no such server is configured). Run on its own, the
 Node `install` prints the config lines to add instead; `UNIEAI_BROWSER_VIA_CLI=1`
 (set by the Rust command) leaves that hint out.
 
+Two more variables connect the bridge to the side panel:
+
+| Variable | Meaning |
+|---|---|
+| `UNIEAI_BROWSER_THREAD` | the agent thread an MCP server serves; the uac server sets it in the env of the browser MCP server it starts for each thread, and the MCP server sends it as `thread` in its hello (§4) |
+| `UNIEAI_BROWSER_CLI` | the UnieAI Code CLI the host runs to start the app server for the side panel; `install` records it as `cliLauncher` (default: the npm package's launcher beside this runtime). `none` never starts it |
+
 Manifest directories, user level:
 
 | Browser | macOS (under `~/Library/Application Support/`) | Linux (under `~/.config/`) |
@@ -105,8 +120,11 @@ The host is started by Chrome with the extension's stdio port. It
 
 1. creates `<home>/browser/hosts/` with mode 0700, listens on the socket
    (mode 0600), and writes `<pid>.json`:
-   `{ pid, endpoint, protocol: 1, hostVersion, origin, startedAt }`, extended
-   with `extension: { id, version, browser }` once the extension says hello;
+   `{ pid, endpoint, protocol: 1, hostVersion, origin, startedAt, sessions, threads }`,
+   extended with `extension: { id, version, browser }` once the extension
+   says hello. `sessions` lists the connected clients (`{ id, label, name,
+   pid, thread? }`, `thread` when the client named one); `threads` the
+   threads this browser's side panel started;
 2. relays between socket clients and the extension (§4, §5);
 3. exits when stdin ends (the extension or the browser went away), on
    SIGTERM/SIGINT, and removes its socket and registry file on the way out.
@@ -120,7 +138,10 @@ instead and records that path. On Windows the endpoint is the named pipe
 
 A client finds hosts by reading the registry directory, dropping entries
 whose pid is gone (and deleting their files), and picks the most recently
-started one. `UNIEAI_BROWSER_HOST` (a pid) pins one.
+started one. With several hosts (several browser profiles), an MCP server
+that serves a thread tries first the host whose `threads` lists it
+(`preferThreadHost` in `bridge-client.mjs`), so a session started from a
+side panel works in that browser. `UNIEAI_BROWSER_HOST` (a pid) pins one.
 
 Chrome kills the port when the host writes a message over 1 MB, so the host
 refuses a client request whose frame would exceed 900 000 bytes with an
@@ -132,7 +153,7 @@ error instead of forwarding it. Messages from the extension may be large
 One JSON object per line, UTF-8.
 
 ```
-client → host   { "type": "hello", "protocol": 1, "client": { "name", "version", "pid", "label", "allowOrigins" } }
+client → host   { "type": "hello", "protocol": 1, "client": { "name", "version", "pid", "label", "allowOrigins", "thread"? } }
 host → client   { "type": "hello_ack", "protocol": 1, "sessionId", "host": { "pid", "version" },
                   "extension": { "id", "version", "browser" } | null }
 client → host   { "type": "request", "id": <number>, "method": "<name>", "params": { … } }
@@ -143,6 +164,8 @@ client → host   { "type": "cancel", "id" }
 ```
 
 `label` is what the user sees for the session (the workspace folder's name).
+`thread` is the agent thread the session serves (`UNIEAI_BROWSER_THREAD`), so
+the extension can tie the session to its conversation in the side panel.
 `allowOrigins` are the sites the person who configured the server allowed in
 advance (`unieai browser mcp --allow-origin <pattern>`, repeatable, or
 `UNIEAI_BROWSER_ALLOW_ORIGINS`; see §9). `cancel` gives up on a request: the
@@ -159,15 +182,30 @@ answers requests with `extension_unavailable`.
 Frames are a 4-byte little-endian length followed by UTF-8 JSON.
 
 ```
-ext → host   { "type": "hello", "protocol": 1, "extension": { "id", "version", "browser": { "name", "version" } } }
-host → ext   { "type": "hello_ack", "protocol": 1, "host": { "pid", "version" } }
-host → ext   { "type": "session_open",  "session": "<sessionId>", "client": { "name", "version", "label", "allowOrigins" } }
+ext → host   { "type": "hello", "protocol": 1, "extension": { "id", "version", "browser": { "name", "version" }, "instance" } }
+host → ext   { "type": "hello_ack", "protocol": 1, "host": { "pid", "version" }, "features": ["panel"] }
+host → ext   { "type": "session_open",  "session": "<sessionId>", "client": { "name", "version", "label", "allowOrigins", "thread"? } }
 host → ext   { "type": "session_close", "session": "<sessionId>" }
 host → ext   { "type": "request",  "session", "id", "method", "params" }
 host → ext   { "type": "cancel",   "session", "id" }
 ext → host   { "type": "response", "session", "id", "result" | "error" }
 ext → host   { "type": "event",    "session", "event", "data" }
+ext → host   { "type": "panel_request",  "id", "method", "params" }
+host → ext   { "type": "panel_response", "id", "result" | "error" }
+host → ext   { "type": "panel_event",    "event", "data", "truncated"? }
 ```
+
+`instance` is a random id the extension makes once and keeps in
+`chrome.storage.local`; the host files the threads that browser's side panel
+starts under it. `features` lists what the host offers beyond the bridge
+(`panel`: the side panel's relay); an extension that finds it missing tells
+the user to run `unieai browser install` again. `session_open.client.thread`
+passes on the client's `thread`.
+
+The `panel_*` frames are the side panel's channel to the app server
+(`browser-sidepanel.md`). They travel on this stdio connection only: a
+`panel_request` that arrives on the local socket, where MCP servers connect,
+is ignored.
 
 `protocol` differing on either side is reported by `status` and in the first
 tool error, with the advice to run `unieai browser install` again and reload
@@ -176,16 +214,17 @@ the extension.
 ## 6. Sessions and tabs
 
 A session is one MCP client connection: one agent session. The extension
-keeps, per session, the tabs it may touch, which of them is *current* (the
+keeps, per session, the client it came from (`name`, `label`,
+`allowOrigins`, and `thread` when given), the tabs it may touch, which of them is *current* (the
 default target when a tool gives no `tab_id`), and a tab group named
 `UnieAI · <label>` that holds them, so the user can tell which terminal
 session owns which tabs.
 
 - A session touches only tabs it opened, tabs those opened (a link with
   `target=_blank`, `window.open`: adopted through `openerTabId` and reported
-  in the next action result), and tabs the user handed over from the
-  extension's popup (*Share this tab*). It never lists or reads the user's
-  other tabs.
+  in the next action result), and tabs the user handed over in the side
+  panel's sessions view (*這個分頁* → *交給*). It never lists or reads the
+  user's other tabs.
 - `navigate` with no tab yet opens one; other tools answer `no_tab`.
 - New tabs open in the last focused normal window, in the background (the user
   keeps the tab they are on), inside the group. A tab a session tab opens is
@@ -198,8 +237,8 @@ session owns which tabs.
 - When the user cancels debugging from Chrome's infobar
   (`onDetach` reason `canceled_by_user`) the session is *stopped*: every
   later request answers `stopped_by_user` until the user resumes it from the
-  popup. That is the user's stop button and the model is told to ask before
-  trying again.
+  side panel's sessions view. That is the user's stop button (the panel's
+  Stop does the same) and the model is told to ask before trying again.
 - When the service worker starts it detaches any debugger sessions left from
   a previous run; sessions do not survive it.
 
@@ -462,8 +501,9 @@ banner sits in a closed shadow root under an element marked
 `data-unieai-ui` (snapshots, change detection and settling skip it) and only
 trusted events count, so the page cannot answer for the user.
 
-The same pointing works the other way round: from the popup or the
-extension's keyboard shortcut the user picks an element on a session's tab
+The same pointing works the other way round: from the side panel's
+*指給它看* control or the extension's keyboard shortcut (Alt+Shift+U) the
+user picks an element on a session's tab
 and may add a sentence. That becomes a note,
 `The user pointed at button "Save" [ref=e31] and wrote: "make this red"`,
 delivered in `notes` of the session's next result and listed by `tabs.list`.
@@ -563,6 +603,10 @@ to it or acts on it:
   (the window stays, and the same call works once the user has answered); a
   refusal answers `origin_denied` for the rest of the session without asking
   again.
+  While the side panel is open no window opens: the request is a card in
+  the panel, under the same rule (only a real pointer click counts, and only
+  after a short delay). When the panel closes, requests still waiting open
+  their windows.
 - The options page has one switch for people who do not want to be asked:
   allow every site (the block list still applies).
 
@@ -570,7 +614,8 @@ The check runs when navigating and before every method on a tab, so a click
 that lands on a site not yet allowed is as far as the session gets until the
 user answers.
 
-`tabs.useActive` asks in the same window whether to hand over the tab the
+`tabs.useActive` asks the same way (the window, or a card in an open side
+panel) whether to hand over the tab the
 user is looking at, showing them its title and address; the model learns
 them only after a yes.
 
@@ -582,17 +627,21 @@ agent-runtime/
   src/unieai-browser/
     protocol.mjs  native-messaging.mjs  paths.mjs  host.mjs  bridge-client.mjs
     mcp-server.mjs  install.mjs  tool-format.mjs  source-paths.mjs
+    app-server-client.mjs  app-server-start.mjs  panel-relay.mjs     (the side panel's relay)
     tools/index.mjs  tools/tabs.mjs  tools/read.mjs  tools/act.mjs  tools/devtools.mjs  tools/user.mjs
-    *.test.mjs
+    *.test.mjs  fake-app-server.mjs                                  (tests only)
   browser-extension/
     manifest.json  background.js  _locales/{en,zh_TW}/messages.json  icons/
     src/native-port.js  src/sessions.js  src/cdp.js  src/page-world.js  src/policy.js
-    src/permissions.js  src/errors.js
+    src/permissions.js  src/errors.js  src/panel.js  src/activity.js
     src/handlers/index.js  tabs.js  read.js  act.js  devtools.js  user.js
     page/runtime.js  page/devtools.js  page/user-ui.js     (evaluated in the isolated world)
-    popup.html  popup.js  popup.css  options.html  options.js  permit.html  permit.js
+    ui.css  options.html  options.js  options.css  permit.html  permit.js  permit.css
+    sidepanel.html  sidepanel.js  sidepanel.css
+    sidepanel/channel.js  sidepanel/markdown.js  sidepanel/transcript.js  sidepanel/words.js  sidepanel/icons.js
   scripts/unieai-browser-e2e/
     harness.mjs  fixtures/  spine.e2e.mjs  read.e2e.mjs  act.e2e.mjs  devtools.e2e.mjs  user.e2e.mjs
+    sidepanel.e2e.mjs
 ```
 
 A tool group is three files that change together: `tools/<group>.mjs`
@@ -614,7 +663,9 @@ A tool group is three files that change together: `tools/<group>.mjs`
   server and calls tools over stdio exactly as an engine does. The browser is
   `UNIEAI_BROWSER_E2E_CHROME`, else the newest Chrome for Testing in
   Playwright's cache; with neither the tests skip. Branded Chrome is not
-  used: it ignores `--load-extension`.
+  used: it ignores `--load-extension`. `sidepanel.e2e.mjs` opens the side
+  panel as the toolbar button does and talks to `fake-app-server.mjs`, which
+  speaks the app server's wire format with its real thread-client rules.
 
 ## 12. Later
 

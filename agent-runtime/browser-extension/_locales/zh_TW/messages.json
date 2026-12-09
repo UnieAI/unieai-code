@@ -531,6 +531,10 @@
     "message": "終端機開始的工作階段，請在終端機補充指示。",
     "description": "Replaces the message field for a session started in a terminal."
   },
+  "watchNeedsUpdate": {
+    "message": "要在這裡看終端機開始的工作階段，需要較新版的 UnieAI Code，請先更新：",
+    "description": "Shown instead of a terminal session's conversation when the installed UnieAI Code is too old to watch it safely; the update command follows."
+  },
   "stepOpened": {
     "message": "開啟",
     "description": "Step: opened a page."
