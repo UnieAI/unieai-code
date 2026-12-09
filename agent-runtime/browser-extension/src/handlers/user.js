@@ -2,8 +2,8 @@
 /**
  * handlers/user.js — the person in the loop: `user.ask` (the agent asks
  * them to do something in the page, type an answer or point at an element)
- * and notes (they point at something for the agent from the popup or the
- * keyboard shortcut). MCP side: src/unieai-browser/tools/user.mjs.
+ * and notes (they point at something for the agent from the side panel or
+ * the keyboard shortcut). MCP side: src/unieai-browser/tools/user.mjs.
  *
  * The banner is page/user-ui.js in the isolated world. Its answer comes back
  * through a CDP binding (`Runtime.addBinding` with `executionContextName`
@@ -20,6 +20,12 @@
  * Notes wait per session and are delivered once, in `notes` of the session's
  * next action result (an action hook) or user.ask answer; tabs.list shows
  * them without delivering them.
+ *
+ * The side panel (src/panel.js) mirrors what is asked: `listAsks` and
+ * `onAsks` tell it which questions wait, and `answerAsk` answers one from the
+ * panel exactly as the banner would (the banner then goes away). It is told
+ * of notes as they are added and taken, so it can attach a pick to the next
+ * message the user sends.
  */
 import * as cdp from "../cdp.js";
 import { fail, invalidParams } from "../errors.js";
@@ -57,6 +63,7 @@ const shown = new Map();
 /** sessionId -> notes (rendered text) not delivered yet. */
 const notes = new Map();
 const noteListeners = new Set();
+const askListeners = new Set();
 
 const msg = (key, ...subs) => {
   try {
@@ -109,14 +116,27 @@ const randomId = () => `${Date.now().toString(36)}${Math.random().toString(36).s
 /** The session's notes not delivered yet (not taken). */
 export const pendingNotes = (session) => [...(notes.get(session.id) ?? [])];
 
+function noteChanged(change) {
+  for (const listener of [...noteListeners]) {
+    try {
+      listener(change);
+    } catch {}
+  }
+}
+
 /** Take the session's notes: they are delivered now. */
 export function takeNotes(session) {
   const list = notes.get(session.id) ?? [];
   notes.delete(session.id);
+  if (list.length) noteChanged({ type: "taken", sessionId: session.id });
   return list;
 }
 
-/** Call `listener()` when notes are added. Returns the unsubscribe function. */
+/**
+ * Call `listener(change)` when notes are added (`{ type: "added", sessionId,
+ * tabId, ref, description, text, line }`) or delivered (`{ type: "taken",
+ * sessionId }`). Returns the unsubscribe function.
+ */
 export function onNotes(listener) {
   noteListeners.add(listener);
   return () => noteListeners.delete(listener);
@@ -137,11 +157,48 @@ function addNote(session, tabId, { ref, description, text }) {
   list.push(line);
   if (list.length > MAX_NOTES) list.shift();
   notes.set(session.id, list);
-  for (const listener of [...noteListeners]) {
+  noteChanged({ type: "added", sessionId: session.id, tabId, ref, description: description || "", text: said, line });
+}
+
+// ---------------------------------------------------------------------------
+// What the side panel shows of the questions
+
+const ASK_MODES = new Set(["continue", "text", "element"]);
+
+function askChanged(change) {
+  for (const listener of [...askListeners]) {
     try {
-      listener();
+      listener(change);
     } catch {}
   }
+}
+
+/** Call `listener(change)` when a question is shown (`{ type: "added", ask }`) or settled (`{ type: "resolved", id, outcome }`). */
+export function onAsks(listener) {
+  askListeners.add(listener);
+  return () => askListeners.delete(listener);
+}
+
+const publicAsk = (entry) => ({ id: entry.id, tabId: entry.tabId, sessionId: entry.sessionId, mode: entry.mode, message: entry.message, phase: entry.phase, createdAt: entry.createdAt });
+
+/** The questions the agent is asking now (user.ask), oldest first. Pointing for a note is not one. */
+export const listAsks = () => [...shown.values()].filter((entry) => ASK_MODES.has(entry.mode)).sort((a, b) => a.createdAt - b.createdAt).map(publicAsk);
+
+/**
+ * Answer question `id` from the side panel: `{ kind: "continue" }` (a
+ * continue question), `{ kind: "text", text }` (a text question) or
+ * `{ kind: "cancel" }` (any). Returns false when it no longer waits or the
+ * answer does not fit the question.
+ */
+export function answerAsk(id, answer = {}) {
+  const entry = [...shown.values()].find((candidate) => candidate.id === id && ASK_MODES.has(candidate.mode));
+  if (!entry) return false;
+  const kind = answer?.kind;
+  if (kind === "cancel") entry.onMessage({ kind: "cancel" });
+  else if (kind === "continue" && entry.mode === "continue") entry.onMessage({ kind: "continue" });
+  else if (kind === "text" && entry.mode === "text" && typeof answer.text === "string" && answer.text.trim()) entry.onMessage({ kind: "text", text: answer.text.slice(0, MAX_TEXT) });
+  else return false;
+  return true;
 }
 
 sessions.registerActionHook({
@@ -211,12 +268,13 @@ async function pickedByBrowser(tabId, backendNodeId) {
  * "timeout" }`. Rejects with `cancelled` when `signal` aborts, and with
  * tab_not_found when the tab closes. The banner is removed in every case.
  */
-async function runBanner(tabId, { mode, message, who = "", timeoutMs, signal, onShown }) {
+async function runBanner(tabId, { mode, message, who = "", sessionId = null, timeoutMs, signal, onShown }) {
   if (shown.has(tabId)) throw fail("invalid_params", "The user is already being asked something in this tab. Wait for that answer first.");
-  const entry = { id: randomId(), tabId, mode, phase: mode === "element" || mode === "note" ? "picking" : "input", picker: mode === "element" || mode === "note" ? preferredPicker : "page", picked: null, position: "top" };
+  const entry = { id: randomId(), tabId, sessionId, mode, message, createdAt: Date.now(), phase: mode === "element" || mode === "note" ? "picking" : "input", picker: mode === "element" || mode === "note" ? preferredPicker : "page", picked: null, position: "top" };
   shown.set(tabId, entry);
   let settle;
-  const answered = new Promise((resolve) => (settle = resolve));
+  let outcome = { kind: "gone" };
+  const answered = new Promise((resolve) => (settle = (answer) => resolve((outcome = answer))));
   entry.onMessage = (answer) => {
     // Moving the banner is not an answer: remember it for when the banner is rebuilt.
     if (answer.kind === "position") {
@@ -268,6 +326,7 @@ async function runBanner(tabId, { mode, message, who = "", timeoutMs, signal, on
     await addBinding(tabId);
     await keepShown();
     onShown?.();
+    if (ASK_MODES.has(mode)) askChanged({ type: "added", ask: publicAsk(entry) });
     const stopped = new Promise((resolve, reject) => {
       timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
       onAbort = () => reject(fail("cancelled", "The request was cancelled."));
@@ -294,6 +353,7 @@ async function runBanner(tabId, { mode, message, who = "", timeoutMs, signal, on
     signal?.removeEventListener("abort", onAbort);
     if (onClosed) chrome.tabs.onRemoved.removeListener(onClosed);
     shown.delete(tabId);
+    if (ASK_MODES.has(mode)) askChanged({ type: "resolved", id: entry.id, outcome: { kind: outcome.kind, ...(outcome.kind === "text" ? { text: String(outcome.text ?? "").slice(0, MAX_TEXT) } : {}), ...(outcome.kind === "picked" ? { description: String(outcome.description ?? "") } : {}) } });
     if (entry.picker === "browser") await disarmInspect(tabId);
     await callPage(tabId, "userUi.hide", { id: entry.id }, { timeoutMs: 3000 }).catch(() => {});
   }
@@ -308,7 +368,7 @@ async function bringForward(tabId) {
 }
 
 // ---------------------------------------------------------------------------
-// Pointing from the popup or the shortcut
+// Pointing from the side panel or the shortcut
 
 /** The session the tab belongs to, or null. */
 export function sessionOfTab(tabId) {
@@ -333,7 +393,7 @@ export async function startPointing(tabId) {
   await bringForward(tabId);
   let shownNow;
   const up = new Promise((resolve) => (shownNow = resolve));
-  const run = runBanner(tabId, { mode: "note", message: "", who: whoOf(session), timeoutMs: NOTE_PICK_MS, signal: session.controller.signal, onShown: shownNow });
+  const run = runBanner(tabId, { mode: "note", message: "", who: whoOf(session), sessionId: session.id, timeoutMs: NOTE_PICK_MS, signal: session.controller.signal, onShown: shownNow });
   run.then(
     (answer) => {
       if (answer.kind === "note" && answer.ref) addNote(session, tabId, answer);
@@ -357,7 +417,7 @@ export default {
     const timeout = clampAsk(timeoutMs);
     const tab = await sessions.requireTab(session, tabId, { signal });
     await bringForward(tab.tabId);
-    const answer = await runBanner(tab.tabId, { mode: expect, message: message.trim().slice(0, MAX_TEXT), who: whoOf(session), timeoutMs: timeout, signal });
+    const answer = await runBanner(tab.tabId, { mode: expect, message: message.trim().slice(0, MAX_TEXT), who: whoOf(session), sessionId: session.id, timeoutMs: timeout, signal });
     if (answer.kind === "timeout") {
       throw fail("timeout", `The user did not answer within ${Math.round(timeout / 1000)} s. The question is no longer shown. Ask in the conversation what they want, or ask again with a longer timeout_ms.`);
     }

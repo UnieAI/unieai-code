@@ -10,8 +10,13 @@
  * messaging (background.js routes `permit.*` messages here). A waiting call
  * gives up after 60 s with `permission_pending`, leaving the request and its
  * window in place: the answer is kept and a later call uses it. A closed
- * window does not answer anything; the popup lists the request, and the next
+ * window does not answer anything; the side panel lists the request, and the next
  * call opens the window again.
+ *
+ * While the side panel is open it asks instead (src/panel.js registers
+ * `setPanelRouter`): no window opens and the panel shows the request as a
+ * card. When the last panel closes, the requests still waiting get their
+ * windows (`showWaitingWindows`).
  *
  * Answers: "session" (this session, this origin), "always" (also stored in
  * chrome.storage.local `allowedSites`), "deny" (`origin_denied` for the rest
@@ -42,6 +47,11 @@ const requests = new Map();
 const byKey = new Map();
 const listeners = new Set();
 let nextId = 1;
+/** Whether an open side panel asks instead of a window (src/panel.js sets it). */
+let panelAsks = () => false;
+/** id -> choice of the last answered requests, so a panel can show how one was answered. */
+const answered = new Map();
+const MAX_ANSWERED = 50;
 
 const sessionState = (sessionId) => {
   let state = perSession.get(sessionId);
@@ -98,7 +108,15 @@ const sessionLabel = (session) => {
 
 const hostOf = (origin) => siteOf(origin)?.hostname ?? origin;
 
-/** What the popup and the permit window show of a request. */
+/** Let `isOpen()` decide whether an open side panel asks instead of a window. */
+export function setPanelRouter(isOpen) {
+  panelAsks = typeof isOpen === "function" ? isOpen : () => false;
+}
+
+/** The choice request `id` was answered with, while it is among the last answered; else null. */
+export const answerOf = (id) => answered.get(Number(id)) ?? null;
+
+/** What the side panel and the permit window show of a request. */
 const publicRequest = (request) => ({
   id: request.id,
   kind: request.kind,
@@ -151,6 +169,8 @@ export async function answer(id, choice) {
     if (choice === "yes") grantForSession(request.sessionId, request.origin);
   }
   request.answer = choice;
+  answered.set(request.id, choice);
+  if (answered.size > MAX_ANSWERED) answered.delete(answered.keys().next().value);
   dropRequest(request);
   for (const waiter of [...request.waiters]) waiter(choice);
   return true;
@@ -220,9 +240,15 @@ export async function openPromptWindow(entry, url, isLive) {
   return entry.opening;
 }
 
-/** Open the request's window unless it is open. */
+/** Open the request's window unless it is open, or leave it to an open side panel. */
 function showWindow(request) {
+  if (panelAsks()) return Promise.resolve();
   return openPromptWindow(request, chrome.runtime.getURL(`permit.html?id=${request.id}`), () => requests.has(request.id));
+}
+
+/** The last side panel closed: every request still waiting gets its window. */
+export function showWaitingWindows() {
+  for (const request of requests.values()) showWindow(request).catch((error) => console.warn("permission window did not open:", error?.message ?? error));
 }
 
 if (globalThis.chrome?.windows?.onRemoved) {
@@ -269,7 +295,7 @@ function waitForAnswer(request, { signal }) {
 const pendingError = (what) =>
   fail(
     "permission_pending",
-    `The user has not answered yet whether ${what}. A window from the UnieAI Code extension is asking them in their browser. Tell the user it is waiting for them, and make the same call again after they answer; do not retry in a loop.`,
+    `The user has not answered yet whether ${what}. The UnieAI Code extension is asking them in their browser. Tell the user it is waiting for them, and make the same call again after they answer; do not retry in a loop.`,
   );
 
 const deniedError = (origin) =>

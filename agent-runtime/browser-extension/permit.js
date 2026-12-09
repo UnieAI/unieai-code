@@ -7,9 +7,9 @@
  * It appears while the person may be typing in another window, so nothing
  * here answers from the keyboard: no button has focus, and only a trusted
  * pointer click counts, and not within the first 800 ms (a click that was
- * already on its way when the window appeared). Keyboard users answer from
- * the toolbar popup, which they open themselves; a swallowed Enter or Space
- * makes the hint saying so stand out.
+ * already on its way when the window appeared). The same request can be
+ * answered in the side panel, under the same rule; a swallowed Enter or
+ * Space makes the hint saying so stand out.
  *
  * A page sets its own title, so for a tab the host is the headline and the
  * title only a line under it.

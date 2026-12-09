@@ -20,7 +20,7 @@
  * outlives a service worker restart (sessions do not: a new one starts, and
  * the panel groups both by their thread).
  *
- * Entry: { seq, at, sessionId, threadId, method, kind, text, target?, url?,
+ * Entry: { seq, at, sessionId, threadId, method, kind, text, args, target?, url?,
  *          title?, tabId?, navigated?, issues: { console, exceptions,
  *          requests, other, lines }, status: "running" | "ok" | "error",
  *          error?: { code, message }, durationMs? }
@@ -78,61 +78,68 @@ export function summarizeIssues(lines) {
   return summary;
 }
 
-/** The line for one request: `{ kind, text, target? }`. Never includes what was typed. */
+/**
+ * The line for one request: `{ kind, text, target?, args }`. Never includes
+ * what was typed. `text` is the English line; `args` holds the same facts by
+ * name (`action`, `where`, `verb`, `count`, `submitted`, `key`, `width`,
+ * `height`, `accepted`, `message`), so the side panel can word the line in
+ * the user's language.
+ */
 export function describeAction(method, params = {}, result = {}) {
   const url = result?.url ?? result?.tab?.url ?? params?.url ?? "";
   switch (method) {
     case "page.navigate": {
       const action = params?.action ?? "goto";
-      if (action === "back") return { kind: "navigate", text: "went back" };
-      if (action === "forward") return { kind: "navigate", text: "went forward" };
-      if (action === "reload") return { kind: "navigate", text: "reloaded the page" };
-      return { kind: "navigate", text: `opened ${shortUrl(url)}` };
+      if (action === "back") return { kind: "navigate", text: "went back", args: { action: "back" } };
+      if (action === "forward") return { kind: "navigate", text: "went forward", args: { action: "forward" } };
+      if (action === "reload") return { kind: "navigate", text: "reloaded the page", args: { action: "reload" } };
+      return { kind: "navigate", text: `opened ${shortUrl(url)}`, args: { action: "open", where: shortUrl(url) } };
     }
     case "tabs.new":
-      return { kind: "navigate", text: url ? `opened ${shortUrl(url)} in a new tab` : "opened a new tab" };
+      return { kind: "navigate", text: url ? `opened ${shortUrl(url)} in a new tab` : "opened a new tab", args: { action: "newTab", where: url ? shortUrl(url) : "" } };
     case "tabs.select":
-      return { kind: "tab", text: "switched tabs" };
+      return { kind: "tab", text: "switched tabs", args: { action: "select" } };
     case "tabs.close":
-      return { kind: "tab", text: "closed a tab" };
+      return { kind: "tab", text: "closed a tab", args: { action: "close" } };
     case "tabs.useActive":
-      return { kind: "tab", text: "took over your tab" };
+      return { kind: "tab", text: "took over your tab", args: { action: "useActive" } };
     case "page.click": {
-      const verb = { hover: "hovered over", double: "double-clicked", right: "right-clicked" }[params?.kind] ?? "clicked";
+      const verb = ["hover", "double", "right"].includes(params?.kind) ? params.kind : "click";
+      const words = { hover: "hovered over", double: "double-clicked", right: "right-clicked", click: "clicked" }[verb];
       const target = result?.target ? targetName(result.target) : params?.text ? `"${cut(params.text, 80)}"` : params?.ref ? params.ref : params?.x !== undefined ? `at ${params.x},${params.y}` : "";
-      return { kind: "click", text: target ? `${verb} ${target}` : verb, ...(result?.target ? { target: targetName(result.target) } : {}) };
+      return { kind: "click", text: target ? `${words} ${target}` : words, ...(result?.target ? { target: targetName(result.target) } : {}), args: { verb, where: target } };
     }
     case "page.fill": {
       const count = Array.isArray(params?.fields) ? params.fields.length : 0;
-      return { kind: "fill", text: `filled ${count} field${count === 1 ? "" : "s"}${params?.submit ? " and submitted" : ""}` };
+      return { kind: "fill", text: `filled ${count} field${count === 1 ? "" : "s"}${params?.submit ? " and submitted" : ""}`, args: { count, submitted: Boolean(params?.submit) } };
     }
     case "page.keyboard":
-      return { kind: "keyboard", text: params?.press ? `pressed ${cut(params.press, 40)}` : "typed text" };
+      return params?.press ? { kind: "keyboard", text: `pressed ${cut(params.press, 40)}`, args: { key: cut(params.press, 40) } } : { kind: "keyboard", text: "typed text", args: {} };
     case "page.scroll":
-      return { kind: "scroll", text: "scrolled" };
+      return { kind: "scroll", text: "scrolled", args: {} };
     case "page.waitFor":
-      return { kind: "wait", text: "waited for the page" };
+      return { kind: "wait", text: "waited for the page", args: {} };
     case "page.snapshot":
     case "page.text":
-      return { kind: "read", text: "read the page" };
+      return { kind: "read", text: "read the page", args: { action: "read" } };
     case "page.screenshot":
-      return { kind: "read", text: "took a screenshot" };
+      return { kind: "read", text: "took a screenshot", args: { action: "screenshot" } };
     case "page.inspect":
-      return { kind: "read", text: "inspected an element" };
+      return { kind: "read", text: "inspected an element", args: { action: "inspect" } };
     case "page.evaluate":
-      return { kind: "script", text: "ran a script in the page" };
+      return { kind: "script", text: "ran a script in the page", args: {} };
     case "page.console":
-      return { kind: "read", text: "read the console" };
+      return { kind: "read", text: "read the console", args: { action: "console" } };
     case "page.network":
-      return { kind: "read", text: "read the network requests" };
+      return { kind: "read", text: "read the network requests", args: { action: "network" } };
     case "page.handleDialog":
-      return { kind: "dialog", text: params?.accept ? "accepted a dialog" : "dismissed a dialog" };
+      return { kind: "dialog", text: params?.accept ? "accepted a dialog" : "dismissed a dialog", args: { accepted: Boolean(params?.accept) } };
     case "page.setViewport":
-      return { kind: "viewport", text: params?.reset ? "reset the window size" : `set the window to ${params?.width ?? "?"}×${params?.height ?? "?"}` };
+      return params?.reset ? { kind: "viewport", text: "reset the window size", args: { action: "reset" } } : { kind: "viewport", text: `set the window to ${params?.width ?? "?"}×${params?.height ?? "?"}`, args: { action: "set", width: params?.width ?? null, height: params?.height ?? null } };
     case "user.ask":
-      return { kind: "ask", text: `asked you: ${cut(params?.message, 120)}` };
+      return { kind: "ask", text: `asked you: ${cut(params?.message, 120)}`, args: { message: cut(params?.message, 120) } };
     default:
-      return { kind: "other", text: method };
+      return { kind: "other", text: method, args: {} };
   }
 }
 

@@ -85,13 +85,16 @@ const invalid = (message) => new PanelError("invalid_params", message);
 // Checks and shapes (exported for tests)
 
 /**
- * A folder the user chose, checked: absolute, exists, a directory, neither
- * the filesystem root nor the home directory itself. Returns its real path.
+ * A folder the user chose, checked: absolute (or under `~`, the user's home),
+ * exists, a directory, neither the filesystem root nor the home directory
+ * itself. Returns its real path.
  */
 export function checkFolder(input, { userHome = homedir(), platform = process.platform } = {}) {
   const p = platform === "win32" ? path.win32 : path.posix;
   if (typeof input !== "string" || !input.trim()) throw invalid("Choose a folder.");
-  const given = input.trim();
+  let given = input.trim();
+  // The panel shows folders as ~/…, and people type them that way.
+  if (given === "~" || /^~[\\/]/.test(given)) given = p.join(userHome, given.slice(1));
   if (given.length > 4096 || given.includes("\0")) throw invalid("That is not a folder path.");
   if (!p.isAbsolute(given)) throw invalid("Give the folder's full path (it must start at the root of the disk).");
   let real;

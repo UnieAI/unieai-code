@@ -57,3 +57,24 @@ test("every source file starts with the copyright line", () => {
     assert.ok(readFileSync(file, "utf8").startsWith("// Copyright (c) 2026 UnieAI. All rights reserved."), file);
   }
 });
+
+test("the side panel replaces the popup; every message the pages use exists in both locales, and the locales have the same keys", () => {
+  for (const gone of ["popup.html", "popup.js", "popup.css"]) assert.equal(existsSync(path.join(EXTENSION_SOURCE, gone)), false, `${gone} is gone`);
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]));
+  const files = walk(EXTENSION_SOURCE).filter((name) => /\.(js|html)$/.test(name) && !name.includes(`${path.sep}page${path.sep}`));
+  const used = new Set();
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(/\bt\("(\w+)"/g)) used.add(match[1]);
+    for (const match of text.matchAll(/data-i18n(?:-label)?="(\w+)"/g)) used.add(match[1]);
+  }
+  assert.ok(used.has("panelSessions") && used.has("cardMouseOnly"), "the side panel's messages are found");
+  const en = JSON.parse(read("_locales/en/messages.json"));
+  const zh = JSON.parse(read("_locales/zh_TW/messages.json"));
+  for (const key of used) {
+    assert.ok(en[key]?.message, `en has ${key}`);
+    assert.ok(zh[key]?.message, `zh_TW has ${key}`);
+  }
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  assert.equal(Object.keys(en).some((key) => key.startsWith("popup")), false, "no popup messages are left");
+});

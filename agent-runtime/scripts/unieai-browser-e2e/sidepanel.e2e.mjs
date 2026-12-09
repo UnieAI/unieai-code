@@ -1,22 +1,26 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * sidepanel.e2e.mjs — the side panel driving an agent session, end to end:
- * the real extension in Chrome for Testing, its side panel page (the
- * development scaffold, sidepanel.html), the real native host and relay, and
- * a fake app server that speaks the real wire format (a WebSocket on the
- * uac socket of the temporary home) with the real thread-client rules.
+ * the real extension in Chrome for Testing, its side panel (sidepanel.html),
+ * the real native host and relay, and a fake app server that speaks the
+ * real wire format (a WebSocket on the uac socket of the temporary home) with
+ * the real thread-client rules.
  *
- * Browser tool calls in a turn go through a real MCP server started with the
- * thread's id, as the uac server starts it, so the panel's activity lines
- * come from real tool calls.
+ * The panel is used as a person uses it: text goes into its message field
+ * through DevTools input events, buttons get real mouse clicks (the cards
+ * that decide what the agent may do take nothing else). Browser tool calls in
+ * a turn go through a real MCP server started with the thread's id, as the
+ * uac server starts it, so the panel's step lines come from real tool calls.
  *
  * The panel is opened as the toolbar button opens it (Extensions.
  * triggerAction, which needs --enable-unsafe-extension-debugging) and closed
- * by closing its target.
+ * by closing its target. Sites named *.test resolve to the fixture server,
+ * so they are "other sites" that need the user's permission.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connectAppServer, uacSocketPath } from "../../src/unieai-browser/app-server-client.mjs";
 import { startFakeAppServer } from "../../src/unieai-browser/fake-app-server.mjs";
@@ -25,6 +29,10 @@ import { EXTENSION_ID, findChrome, startHarness } from "./harness.mjs";
 const chrome = findChrome();
 const skip = !chrome ? "no Chrome for Testing" : process.platform === "win32" ? "the fake app server listens on a unix socket here" : false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const PANEL = "sidepanel.html";
+const started = Date.now();
+/** Progress on stdout, so a slow or stuck step is easy to find. */
+const progress = (what) => console.log(`[${((Date.now() - started) / 1000).toFixed(1)} s] ${what}`);
 
 async function until(fn, { timeoutMs = 10_000, what = "condition" } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -37,14 +45,87 @@ async function until(fn, { timeoutMs = 10_000, what = "condition" } = {}) {
   throw new Error(`${what} not met within ${timeoutMs} ms; last: ${JSON.stringify(last)?.slice(0, 500)}`);
 }
 
-test("the side panel starts, streams, approves, stops, survives being closed, and only watches a terminal's session", { skip, timeout: 180_000 }, async (t) => {
-  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+/** The panel's helpers on harness `h`. */
+function panelDriver(h) {
+  const panelTarget = async () => (await h.targets()).find((target) => target.type === "page" && target.url === `chrome-extension://${EXTENSION_ID}/${PANEL}`) ?? null;
+  const pe = (expression) => h.extensionPageEval(PANEL, expression);
+  const message = (key, ...subs) => pe(`chrome.i18n.getMessage(${JSON.stringify(key)}, ${JSON.stringify(subs.map(String))})`);
+  const waitUi = (expression, what, timeoutMs = 20_000) => until(async () => (await pe(expression)) || null, { what, timeoutMs });
+
+  const openPanel = async () => {
+    const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
+    await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
+    await until(async () => ((await panelTarget()) ? {} : null), { what: "the side panel page" });
+    await until(() => pe(`Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup"`).then((ready) => (ready ? {} : null)), { what: "the panel to connect", timeoutMs: 20_000 });
+  };
+  const closePanel = async () => {
+    const target = await panelTarget();
+    await h.devtools.send("Target.closeTarget", { targetId: target.targetId });
+    await until(async () => ((await panelTarget()) ? null : {}), { what: "the side panel to close" });
+  };
+  const call = (op, params = {}) => pe(`panelApi.call(${JSON.stringify(op)}, ${JSON.stringify(params)}).then((value) => ({ value }), (error) => ({ error: { code: error.code, message: error.message } }))`);
+  const ok = async (op, params) => {
+    const reply = await call(op, params);
+    if (reply.error) throw new Error(`${op}: ${reply.error.code}: ${reply.error.message}`);
+    return reply.value;
+  };
+  const events = (from = 0) => pe(`panelApi.events.slice(${from})`);
+  const waitEvent = (predicateSource, what) => until(async () => (await pe(`panelApi.events.find(${predicateSource}) ?? null`)) ?? null, { what, timeoutMs: 20_000 });
+
+  /** Where `selector` is, scrolled into view; null when it is not there or not shown. */
+  const where = (selector) => `(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node || !node.getClientRects().length) return null; node.scrollIntoView({ block: "center" }); const r = node.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
+  const mouse = async (send, { x, y }) => {
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  };
+  /** A real mouse click on `selector` in the panel. */
+  const click = async (selector) => {
+    const point = await waitUi(where(selector), `${selector} to click`);
+    await h.inPage(PANEL, (send) => mouse(send, point));
+  };
+  /** Wait for `selector` inside the page and click it in the same moment it shows (for the arm delay). */
+  const clickAsSoonAsShown = (selector) =>
+    h.inPage(PANEL, async (send) => {
+      const { result } = await send("Runtime.evaluate", {
+        expression: `new Promise((resolve, reject) => { const look = () => { const point = ${where(selector)}; if (point) { observer.disconnect(); resolve(point); } }; const observer = new MutationObserver(look); observer.observe(document.body, { subtree: true, childList: true, attributes: true }); look(); setTimeout(() => { observer.disconnect(); reject(new Error("${selector.replace(/"/g, "'")} did not show")); }, 20000); })`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (!result.value) throw new Error(`${selector} did not show`);
+      const armedBefore = (await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)}).closest(".card").classList.contains("armed")`, returnByValue: true })).result.value;
+      await mouse(send, result.value);
+      return { armedBefore };
+    });
+  const key = (send, keyName, extra = {}) => {
+    const codes = { Enter: 13, " ": 32, Escape: 27 };
+    const base = { key: keyName, code: keyName === " " ? "Space" : keyName, windowsVirtualKeyCode: codes[keyName], nativeVirtualKeyCode: codes[keyName], ...extra };
+    return send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: keyName === "Enter" ? "\r" : keyName === " " ? " " : undefined }).then(() => send("Input.dispatchKeyEvent", { type: "keyUp", ...base }));
+  };
+  /** Type `text` into `selector` (focused first), then optionally press Enter. */
+  const type = async (selector, text, { enter = false } = {}) => {
+    await waitUi(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node || !node.getClientRects().length) return false; node.focus(); return document.activeElement === node; })()`, `${selector} to focus`);
+    await h.inPage(PANEL, async (send) => {
+      await send("Input.insertText", { text });
+      if (enter) await key(send, "Enter");
+    });
+  };
+  const press = (keyName, extra) => h.inPage(PANEL, (send) => key(send, keyName, extra));
+  const visible = (selector) => pe(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); return Boolean(node) && node.getClientRects().length > 0; })()`);
+  const text = (selector) => pe(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`);
+  return { panelTarget, pe, message, waitUi, openPanel, closePanel, call, ok, events, waitEvent, click, clickAsSoonAsShown, type, press, visible, text };
+}
+
+test("the side panel: start, follow, answer, stop, steer, survive restarts, page back, and only watch a terminal's session", { skip, timeout: 300_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging", "--host-resolver-rules=MAP *.test 127.0.0.1"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
   t.after(async () => {
     const leftovers = await h.close();
     assert.deepEqual(leftovers, [], "no process outlived the run");
   });
   const socketPath = uacSocketPath(h.home);
   mkdirSync(path.dirname(socketPath), { recursive: true });
+  // Signed in, as far as the host can tell (it only looks for the file).
+  writeFileSync(path.join(h.home, "unieai.json"), "{}");
   const browsers = [];
   const app = await startFakeAppServer({
     socketPath,
@@ -59,152 +140,347 @@ test("the side panel starts, streams, approves, stops, survives being closed, an
     },
   });
   t.after(() => app.close());
-  const work = path.join(h.home, "..", "e2e-workspace");
-  const cwd = realpathSync(work);
-
-  const panelTarget = async () => (await h.targets()).find((target) => target.type === "page" && target.url === `chrome-extension://${EXTENSION_ID}/sidepanel.html`) ?? null;
-  const openPanel = async () => {
-    const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
-    await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
-    await until(async () => ((await panelTarget()) ? {} : null), { what: "the side panel page" });
-    await until(() => h.extensionPageEval("sidepanel.html", "Boolean(globalThis.panelApi)").then((ready) => (ready ? {} : null)), { what: "the scaffold" });
-  };
-  const closePanel = async () => {
-    const target = await panelTarget();
-    await h.devtools.send("Target.closeTarget", { targetId: target.targetId });
-    await until(async () => ((await panelTarget()) ? null : {}), { what: "the side panel to close" });
-  };
-  const panel = (op, params = {}) => h.extensionPageEval("sidepanel.html", `panelApi.call(${JSON.stringify(op)}, ${JSON.stringify(params)}).then((value) => ({ value }), (error) => ({ error: { code: error.code, message: error.message } }))`);
-  const ok = async (op, params) => {
-    const reply = await panel(op, params);
-    if (reply.error) throw new Error(`${op}: ${reply.error.code}: ${reply.error.message}`);
-    return reply.value;
-  };
-  /** Events the page received since `from`, as { event, data }. */
-  const events = (from = 0) => h.extensionPageEval("sidepanel.html", `panelApi.events.slice(${from})`);
-  const waitEvent = (predicateSource, what) =>
-    until(async () => {
-      const found = await h.extensionPageEval("sidepanel.html", `panelApi.events.find(${predicateSource}) ?? null`);
-      return found ?? null;
-    }, { what, timeoutMs: 20_000 });
+  const cwd = realpathSync(path.join(h.home, "..", "e2e-workspace"));
+  const p = panelDriver(h);
   const worker = (expression) => h.extensionEval(expression);
+  const turnsOf = (threadId) => app.threads.get(threadId)?.turns ?? [];
+  const lastTurnDone = (threadId) => until(async () => (turnsOf(threadId).at(-1)?.status === "completed" ? {} : null), { what: "the turn to finish", timeoutMs: 20_000 });
+  /** Type `text` and send it with Enter; resolves when the panel has shown the end of that turn. */
+  const sendAndWait = async (threadId, text) => {
+    const before = threadId ? turnsOf(threadId).length : 0;
+    await p.type("#input", text, { enter: true });
+    const id = threadId ?? (await p.waitUi(`panelApi.state.current?.threadId`, "the new session"));
+    const turn = await until(async () => (turnsOf(id).length > before && turnsOf(id).at(-1).status === "completed" ? turnsOf(id).at(-1) : null), { what: `the turn "${text.slice(0, 40)}" to finish`, timeoutMs: 30_000 });
+    await p.waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.turn.id === ${JSON.stringify(turn.id)}`, "the panel to see it finish");
+    await sleep(150);
+    return turn;
+  };
+  const idle = () => p.waitUi(`!document.querySelector("#send").classList.contains("hidden") && document.querySelector("#stop").classList.contains("hidden")`, "the composer to be idle");
 
-  await openPanel();
-  const snapshot = await ok("snapshot");
+  await p.openPanel();
+  const snapshot = await p.ok("snapshot");
   assert.equal(snapshot.host.connected, true);
   assert.equal(snapshot.host.panel, true);
+  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector(".empty .lead")?.textContent === chrome.i18n.getMessage("panelLead")`, "the ready view");
 
   // A page that is not the side panel is refused a port.
   const refused = await worker(`new Promise((resolve) => { const p = chrome.runtime.connect({ name: "unieai-panel" }); p.onDisconnect.addListener(() => resolve("disconnected")); setTimeout(() => resolve("open"), 1000); })`);
   assert.equal(refused, "disconnected", "the worker's own connect is not a side panel");
 
-  // Start from the scaffold: folder check, then thread.start with the fixed policy.
-  const checked = await ok("folder.check", { path: cwd });
-  assert.equal(checked.path, cwd);
-  assert.equal((await panel("folder.check", { path: "/" })).error.code, "folder_refused");
-  const started = await ok("thread.start", { cwd });
-  assert.equal(started.sandbox, "workspace-write");
-  assert.equal(started.approvalPolicy, "on-request");
-  const threadId = started.thread.id;
+  // --- The folder: chosen in the menu by a typed path the host checks; Esc closes the menu.
+  progress("The folder: chosen in the menu by a typed path the host checks; Esc closes the menu.");
+  await p.click("#folder");
+  await p.waitUi(`!document.querySelector("#folder-menu").classList.contains("hidden")`, "the folder menu");
+  await p.type("#folder-path", "/", { enter: true });
+  assert.equal(await p.waitUi(`document.querySelector("#folder-error:not(.hidden)")?.textContent`, "the refusal"), await p.message("folderRefused"));
+  await p.pe(`document.querySelector("#folder-path").value = "", true`);
+  await p.type("#folder-path", cwd, { enter: true });
+  await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden")`, "the menu to close on a valid folder");
+  assert.equal(await p.text("#folder-label"), "e2e-workspace");
+  await p.click("#folder");
+  await p.waitUi(`!document.querySelector("#folder-menu").classList.contains("hidden")`, "the folder menu again");
+  assert.equal(await p.pe(`document.querySelectorAll("#folder-menu .item").length`), 1, "the chosen folder is listed");
+  await p.press("Escape");
+  await p.waitUi(`document.querySelector("#folder-menu").classList.contains("hidden") && document.activeElement?.id === "folder"`, "Esc to close the menu and return focus");
+
+  // --- Enter sends: a new session in that folder, with the fixed policy; the first-run note shows.
+  progress("Enter sends: a new session in that folder, with the fixed policy; the first-run note shows.");
+  await p.type("#input", "hello panel", { enter: true });
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello panel"))`, "the streamed answer");
+  const threadId = await p.pe(`panelApi.state.current.threadId`);
+  const thread = app.threads.get(threadId);
+  assert.equal(thread.cwd, cwd);
+  assert.equal(thread.sandbox, "workspace-write");
+  assert.equal(thread.approvalPolicy, "on-request");
   assert.equal(app.driverOf(threadId), "unieai-browser-panel");
+  assert.equal(await p.pe(`document.querySelector(".you-text").textContent`), "hello panel");
+  const keepGoing = await p.message("panelKeepGoing");
+  assert.equal(await p.pe(`[...document.querySelectorAll(".meta-line")].filter((n) => n.textContent === ${JSON.stringify(keepGoing)}).length`), 1, "the first-run note");
+  assert.equal(await p.pe(`chrome.storage.local.get("panelKeepGoingShown").then((s) => s.panelKeepGoingShown)`), true);
+  assert.equal(await p.pe(`document.querySelector("#input").value`), "");
+  await idle();
 
-  // Stream text, typed into the scaffold's textarea and sent with its button.
-  await h.extensionPageEval("sidepanel.html", `(() => { const s = document.querySelector("#thread"); s.append(Object.assign(document.createElement("option"), { value: ${JSON.stringify(threadId)} })); s.value = ${JSON.stringify(threadId)}; document.querySelector("#text").value = "hello panel"; document.querySelector("#send").click(); })()`);
-  await waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.threadId === ${JSON.stringify(threadId)}`, "the first turn to complete");
-  const streamed = (await events()).filter((e) => e.event === "notification" && e.data.method === "item/agentMessage/delta").map((e) => e.data.params.delta).join("");
-  assert.match(streamed, /hello panel/);
-  assert.match(await h.extensionPageEval("sidepanel.html", `document.querySelector("#log").textContent`), /hello panel/);
+  // --- An input method's Enter commits its text and does not send.
+  progress("An input method's Enter commits its text and does not send.");
+  const turnsBefore = turnsOf(threadId).length;
+  await p.pe(`document.querySelector("#input").focus(), true`);
+  await h.inPage(PANEL, async (send) => {
+    await send("Input.imeSetComposition", { text: "ㄋㄧˇ", selectionStart: 3, selectionEnd: 3 });
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 });
+    await send("Input.insertText", { text: "你" });
+  });
+  await sleep(500);
+  assert.equal(turnsOf(threadId).length, turnsBefore, "no turn was sent");
+  assert.equal(await p.pe(`document.querySelector("#input").value`), "你");
+  await p.pe(`document.querySelector("#input").value = "", true`);
 
-  // A real browser tool call: activity lines for this thread.
+  // --- The agent's Markdown, commands and a file change; model text never becomes markup.
+  progress("The agent's Markdown, commands and a file change; model text never becomes markup.");
+  await sendAndWait(threadId, "SAY Login **API** returns `500` <img src=x onerror=alert(1)>.\\n\\n```ts\\nconst a = 1;\\n```\\n\\n- one\\n- [docs](https://docs.example/) THEN RUN npm test => 3 passed THEN FAILRUN npm run lint => 2 errors THEN EDIT src/auth/session.ts +4 -1");
+  const rendered = await p.waitUi(
+    `(() => { const agent = [...document.querySelectorAll(".agent")].find((n) => n.textContent.includes("Login API returns")); if (!agent) return null; return { strong: agent.querySelector("strong")?.textContent, code: agent.querySelector("p code")?.textContent, fence: agent.querySelector("pre code")?.textContent, link: agent.querySelector("a")?.getAttribute("href"), target: agent.querySelector("a")?.target, img: agent.querySelectorAll("img").length, raw: agent.textContent.includes("<img src=x") }; })()`,
+    "the Markdown",
+  );
+  assert.deepEqual(rendered, { strong: "API", code: "500", fence: "const a = 1;", link: "https://docs.example/", target: "_blank", img: 0, raw: true });
+  const steps = await p.pe(`[...document.querySelectorAll(".turn:last-of-type .step")].map((n) => n.textContent)`);
+  assert.ok(steps.some((line) => line.includes("npm test")), steps);
+  assert.ok(steps.some((line) => line.includes("npm run lint") && line.includes(" 1")), steps);
+  assert.ok(steps.some((line) => line.includes("src/auth/session.ts") && line.includes("+4") && line.includes("−1")), steps);
+  assert.equal(await p.pe(`document.querySelectorAll(".turn:last-of-type .step.running").length`), 0, "nothing still shows as running");
+  await p.click(`.turn:last-of-type button.step[data-focus^="step:f:"]`);
+  assert.equal(await p.waitUi(`document.querySelectorAll(".turn:last-of-type .output .add").length || null`, "the diff"), 4);
+  assert.equal(await p.pe(`document.querySelectorAll(".turn:last-of-type .output .del").length`), 1);
+
+  // --- A real browser tool call: its steps come from the activity record, the tool call itself is not a row.
+  progress("A real browser tool call: its steps come from the activity record, the tool call itself is not a row.");
   const login = h.url("/act-login.html");
-  const mark = (await events()).length;
-  await ok("turn.send", { threadId, text: `BROWSE ${login}` });
-  await waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.threadId === ${JSON.stringify(threadId)} && panelApi.events.indexOf(e) >= ${mark}`, "the browsing turn");
-  const lines = await ok("activity", { threadId });
+  const mark = (await p.events()).length;
+  await sendAndWait(threadId, `BROWSE ${login}`);
+  const lines = await p.ok("activity", { threadId });
   assert.ok(lines.some((line) => line.method === "page.navigate" && line.text.startsWith("opened 127.0.0.1") && line.status === "ok"), JSON.stringify(lines));
   assert.ok(lines.every((line) => line.threadId === threadId));
-  const pushed = (await events(mark)).filter((e) => e.event === "activity");
-  assert.ok(pushed.some((e) => e.data.method === "page.navigate" && e.data.status === "ok"));
+  assert.ok((await p.events(mark)).some((e) => e.event === "activity" && e.data.method === "page.navigate" && e.data.status === "ok"));
+  const browseSteps = await p.waitUi(`(() => { const s = [...document.querySelectorAll(".turn:last-of-type .step")].map((n) => n.textContent); return s.some((l) => l.includes("127.0.0.1")) && s.some((l) => l.includes("「Sign in」")) ? s : null; })()`, "the browser's steps");
+  const opened = await p.message("stepOpened");
+  assert.ok(browseSteps.some((line) => line.startsWith(`${opened} 127.0.0.1`)), browseSteps);
+  assert.ok(!browseSteps.some((line) => line.includes("unieai_browser")), browseSteps);
 
-  // Answer an approval from the panel.
-  const approved = await ok("turn.send", { threadId, text: "APPROVE touch made.txt" });
-  const asked = await waitEvent(`(e) => e.event === "approval" && e.data.action === "added"`, "an approval");
-  assert.equal(asked.data.approval.command, "touch made.txt");
+  // --- A command approval: a card in the conversation that only a real click, after a moment, answers.
+  progress("A command approval: a card in the conversation that only a real click, after a moment, answers.");
+  await p.type("#input", "APPROVE touch made.txt", { enter: true });
+  const card = `[data-card^="approval:"]:not(.settled)`;
+  const early = await p.clickAsSoonAsShown(`${card} [data-choice="accept"]`);
+  assert.equal(early.armedBefore, false, "the click came before the card armed");
   assert.equal(await worker(`chrome.action.getBadgeText({})`), "1");
-  assert.equal(await ok("approval.answer", { requestId: asked.data.approval.requestId, decision: "accept" }), true);
-  await waitEvent(`(e) => e.event === "approval" && e.data.action === "resolved"`, "the approval to resolve");
-  await waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.turn.id === ${JSON.stringify(approved.turnId)}`, "the approved turn");
-  assert.equal(app.threads.get(threadId).turns.at(-1).decisions[0], "accept");
+  assert.equal(await p.text("#pending-count"), "1", "the header counts it");
+  assert.equal(await p.pe(`document.querySelector(${JSON.stringify(`${card}`)}).textContent.includes("$ touch made.txt")`), true);
+  await p.waitUi(`document.querySelector(${JSON.stringify(`${card}`)})?.classList.contains("armed")`, "the card to arm");
+  await p.pe(`document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).click(), document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })), true`);
+  await p.pe(`document.querySelector(${JSON.stringify(`${card} [data-choice="accept"]`)}).focus(), true`);
+  assert.equal(await p.pe(`getComputedStyle(document.querySelector(${JSON.stringify(`${card} .key-hint`)})).display !== "none"`), true, "keyboard focus shows the hint");
+  await p.press("Enter");
+  await p.press(" ");
+  await sleep(400);
+  assert.deepEqual(turnsOf(threadId).at(-1).decisions, [], "a script's click, an early click and keys did not answer");
+  assert.equal(await p.pe(`document.querySelector(${JSON.stringify(`${card} .key-hint`)}).classList.contains("alert")`), true, "the hint is stressed after a key");
+  await p.click(`${card} [data-choice="accept"]`);
+  await p.waitUi(`document.querySelector('[data-card^="approval:"].settled .done')?.textContent.includes(chrome.i18n.getMessage("cardRun"))`, "the card to settle in place");
+  await lastTurnDone(threadId);
+  assert.equal(turnsOf(threadId).at(-1).decisions[0], "accept");
   assert.equal(await worker(`chrome.action.getBadgeText({})`), "");
+  assert.equal(await p.visible("#pending-count"), false);
 
-  // Stop a running turn.
-  const slow = await ok("turn.send", { threadId, text: "SLOW 10000" });
-  await waitEvent(`(e) => e.event === "notification" && e.data.method === "item/agentMessage/delta" && e.data.params.turnId === ${JSON.stringify(slow.turnId)}`, "the slow turn to stream");
-  await ok("turn.stop", { threadId });
-  const stopped = await waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.turn.id === ${JSON.stringify(slow.turnId)}`, "the stopped turn");
-  assert.equal(stopped.data.stoppedByUser, true);
+  // --- Another site: the permission is asked in the panel, no window opens.
+  progress("Another site: the permission is asked in the panel, no window opens.");
+  const permSite = `http://perm.test:${h.server.port}/act-login.html`;
+  await p.type("#input", `BROWSE ${permSite}`, { enter: true });
+  const site = `[data-card^="permit:"]:not(.settled)`;
+  await p.waitUi(`document.querySelector(${JSON.stringify(`${site}`)})?.classList.contains("armed")`, "the site card");
+  assert.match(await p.text(`${site} .detail`), /perm\.test/);
+  assert.equal((await h.targets()).filter((target) => target.url.includes("permit.html")).length, 0, "no permission window");
+  await p.pe(`document.querySelector(${JSON.stringify(`${site} [data-choice="session"]`)}).click(), true`);
+  await sleep(300);
+  assert.equal((await worker("globalThis.unieai.permissions.listPending()")).length, 1, "a script's click did not answer");
+  await p.click(`${site} [data-choice="session"]`);
+  await lastTurnDone(threadId);
+  await p.waitUi(`document.querySelector('[data-card^="permit:"].settled .done')?.textContent.includes("perm.test")`, "the site card's outcome");
+  assert.match(app.threads.get(threadId).turns.at(-1).items.at(-1).text, /clicked/);
+  assert.equal((await h.targets()).filter((target) => target.url.includes("permit.html")).length, 0);
 
-  // Close the panel mid-turn: the turn goes on, and its later approval opens the prompt window.
-  const late = await ok("turn.send", { threadId, text: "SLOW 1500 THEN APPROVE touch late.txt" });
-  await closePanel();
+  // --- ask_user: the question shows in the panel too and is answered there.
+  progress("ask_user: the question shows in the panel too and is answered there.");
+  const asker = await h.startMcp({ env: { UNIEAI_BROWSER_THREAD: threadId } });
+  browsers.push(asker);
+  assert.equal((await asker.call("navigate", { url: h.url("/user-page.html") })).isError, false);
+  const asking = asker.call("ask_user", { message: "Please sign in, then continue." });
+  await p.waitUi(`document.querySelector('[data-card^="ask:"]:not(.settled)')?.textContent.includes("Please sign in")`, "the ask card");
+  assert.match(await p.text(`[data-card^="ask:"] .tabref`), /User page/);
+  await p.click(`[data-card^="ask:"]:not(.settled) button.primary`);
+  assert.match((await asking).text, /pressed Continue/);
+  await p.waitUi(`document.querySelector('[data-card^="ask:"].settled .done')?.textContent === chrome.i18n.getMessage("bannerContinue")`, "the ask card's outcome");
+
+  // --- Stop a running turn from the composer.
+  progress("Stop a running turn from the composer.");
+  await p.type("#input", "SLOW 10000", { enter: true });
+  await p.waitUi(`!document.querySelector("#stop").classList.contains("hidden")`, "the stop button");
+  await p.waitUi(`document.querySelector(".turn:last-of-type .agent")?.textContent.length > 2`, "the slow turn to stream");
+  await p.click("#stop");
+  await lastTurnDone(threadId);
+  await p.waitUi(`document.querySelector(".turn:last-of-type .meta-line")?.textContent === chrome.i18n.getMessage("turnStopped")`, "the stopped line");
+  await idle();
+
+  // --- Interject while it works.
+  progress("Interject while it works.");
+  await p.type("#input", "SLOW 2500", { enter: true });
+  await p.waitUi(`!document.querySelector("#steer").classList.contains("hidden")`, "the interject button");
+  await p.type("#input", "more please");
+  await p.click("#steer");
+  await until(async () => ((app.threads.get(threadId).steers ?? []).includes("more please") ? {} : null), { what: "the steer to arrive" });
+  await lastTurnDone(threadId);
+  await idle();
+
+  // --- The service worker restarts mid-turn: the transcript stays, the panel reconnects and catches up.
+  progress("The service worker restarts mid-turn: the transcript stays, the panel reconnects and catches up.");
+  await p.type("#input", "SLOW 3000 THEN SAY after the restart", { enter: true });
+  await p.waitUi(`document.querySelector(".turn:last-of-type .agent")?.textContent.length > 2`, "the turn to stream");
+  const sectionsBefore = await p.pe(`document.querySelectorAll(".turn").length`);
+  const sw = (await h.targets()).find((target) => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${EXTENSION_ID}/`));
+  await h.devtools.send("Target.closeTarget", { targetId: sw.targetId });
+  await until(async () => ((await h.targets()).some((target) => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${EXTENSION_ID}/`) && target.targetId !== sw.targetId) ? {} : null), { what: "a new service worker" });
+  assert.ok((await p.pe(`document.querySelectorAll(".turn").length`)) >= sectionsBefore, "nothing shown was lost");
+  assert.equal(await p.pe(`document.querySelector(".you-text").textContent`), "hello panel");
+  await lastTurnDone(threadId);
+  await p.waitUi(`[...document.querySelectorAll(".agent")].some((n) => n.textContent === "after the restart")`, "the rest of the turn after the restart", 30_000);
+  await idle();
+  assert.equal(await p.visible("#reconnecting"), false);
+
+  // --- Closed mid-turn: the turn goes on, and its later approval opens the prompt window.
+  progress("Closed mid-turn: the turn goes on, and its later approval opens the prompt window.");
+  for (const word of ["one", "two", "three"]) {
+    await p.ok("turn.send", { threadId, text: word });
+    await lastTurnDone(threadId);
+  }
+  const late = await p.ok("turn.send", { threadId, text: "SLOW 1500 THEN APPROVE touch late.txt" });
+  await p.closePanel();
   const waiting = await until(async () => {
     const state = await worker("unieai.panel.debugState()");
     return state.ports === 0 && state.approvals.length === 1 && state.approvals[0].windowOpen ? state : null;
   }, { what: "the approval's prompt window", timeoutMs: 20_000 });
   assert.equal(waiting.approvals[0].owned, true);
-  assert.equal(await worker(`chrome.action.getBadgeText({})`), "1");
-  const prompt = await until(async () => (await h.targets()).find((target) => target.type === "page" && target.url.includes("permit.html?approval=")) ?? null, { what: "permit.html" });
-  assert.ok(prompt);
-  await until(() => h.extensionPageEval("permit.html?approval=", `document.querySelector("#approval-command").textContent`).then((text) => (text === "touch late.txt" ? {} : null)), { what: "the prompt's command" });
+  await until(() => h.extensionPageEval("permit.html?approval=", `document.querySelector("#approval-command").textContent`).then((value) => (value === "touch late.txt" ? {} : null)), { what: "the prompt's command" });
   await sleep(900); // The prompt ignores clicks for its first 800 ms.
   await h.clickInPage("permit.html?approval=", 'button[data-decision="accept"]');
-  await until(async () => (app.threads.get(threadId).turns.find((turn) => turn.id === late.turnId)?.status === "completed" ? {} : null), { what: "the late turn to finish", timeoutMs: 20_000 });
-  assert.equal(app.threads.get(threadId).turns.find((turn) => turn.id === late.turnId).decisions[0], "accept");
-  assert.equal(await worker(`chrome.action.getBadgeText({})`), "");
+  await until(async () => (turnsOf(threadId).find((turn) => turn.id === late.turnId)?.status === "completed" ? {} : null), { what: "the late turn to finish", timeoutMs: 20_000 });
+  assert.equal(turnsOf(threadId).find((turn) => turn.id === late.turnId).decisions[0], "accept");
   assert.equal(app.driverOf(threadId), "unieai-browser-panel", "the host stayed connected while the panel was closed");
 
-  // Reopen and resume: the history pages back, the thread is still the panel's.
-  await openPanel();
-  const listed = await ok("threads.list", {});
-  assert.ok(listed.data.some((thread) => thread.id === threadId && thread.owned));
-  assert.ok(listed.recentCwds.includes(cwd));
-  const resumed = await ok("thread.watch", { threadId });
-  assert.equal(resumed.owned, true);
-  const history = await ok("history.page", { threadId, limit: 10 });
-  assert.ok(history.data.length >= 5);
-  assert.ok(history.data.some((turn) => turn.id === late.turnId));
-  const again = await ok("turn.send", { threadId, text: "after reopening" });
-  await waitEvent(`(e) => e.event === "notification" && e.data.method === "turn/completed" && e.data.params.turn.id === ${JSON.stringify(again.turnId)}`, "a turn after reopening");
-  const againText = (await events()).filter((e) => e.event === "notification" && e.data.method === "item/agentMessage/delta" && e.data.params.turnId === again.turnId).map((e) => e.data.params.delta).join("");
-  assert.match(againText, /after reopening/);
+  // --- Reopened: the same conversation, its last page of history; earlier turns page in.
+  progress("Reopened: the same conversation, its last page of history; earlier turns page in.");
+  assert.ok(turnsOf(threadId).length > 10, `${turnsOf(threadId).length} turns`);
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view === "thread" && panelApi.state.current?.threadId === ${JSON.stringify(threadId)} && document.querySelectorAll(".turn").length === 10`, "the conversation again");
+  assert.equal(await p.visible("#older"), true);
+  await p.click("#older");
+  await p.waitUi(`document.querySelectorAll(".turn").length === ${turnsOf(threadId).length}`, "the earlier turns");
+  assert.equal(await p.visible("#older"), false);
+  assert.equal(await p.pe(`document.querySelector(".turn .you-text").textContent`), "hello panel", "the first turn is first");
 
-  // A terminal's session: watched, its approval answered, never driven by the panel.
+  // --- A second task from the panel: no first-run note any more. Long content stays inside the panel.
+  progress("A second task from the panel: no first-run note any more. Long content stays inside the panel.");
+  await p.click("#new");
+  await p.waitUi(`document.body.dataset.view === "ready"`, "the ready view");
+  const longWord = "x".repeat(400);
+  const longUrl = `https://example.com/${"segment/".repeat(40)}end?query=${"v".repeat(80)}`;
+  const longTitle = `季度營運報告 ${"很長的標題".repeat(30)}`;
+  await p.type("#input", `SAY ${longTitle} ${longWord} ${longUrl}\\n\\n\`\`\`\\n${"const value = 'a very long line of code that never wraps';".repeat(6)}\\n\`\`\` THEN RUN ${"npm run something-long ".repeat(8)} => ${"out ".repeat(200)}`, { enter: true });
+  await p.waitUi(`document.body.dataset.view === "thread" && panelApi.state.current.threadId !== ${JSON.stringify(threadId)} && document.querySelector(".agent pre")`, "the second task");
+  const secondId = await p.pe(`panelApi.state.current.threadId`);
+  await lastTurnDone(secondId);
+  assert.equal(await p.pe(`[...document.querySelectorAll(".meta-line")].some((n) => n.textContent === ${JSON.stringify(keepGoing)})`), false, "the first-run note shows only once");
+  await p.click(`.turn:last-of-type button.step[data-focus^="step:c:"]`);
+  for (const width of [320, 400, 600]) {
+    const fits = await h.inPage(PANEL, async (send) => {
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await sleep(200);
+      const { result } = await send("Runtime.evaluate", {
+        expression: `(() => { const root = document.documentElement; const over = [...document.querySelectorAll("body, .bar, #feed, .composer, .turn, .agent, .steps, .you")].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.className || n.id || n.tagName); const pre = document.querySelector(".agent pre"); return { page: root.scrollWidth <= root.clientWidth, over, preScrolls: pre.scrollWidth > pre.clientWidth, titleClipped: document.querySelector("#title").scrollWidth > document.querySelector("#title").clientWidth }; })()`,
+        returnByValue: true,
+      });
+      await send("Emulation.clearDeviceMetricsOverride");
+      return result.value;
+    });
+    assert.deepEqual(fits, { page: true, over: [], preScrolls: true, titleClipped: true }, `at ${width}px`);
+  }
+
+  // --- A terminal's session: listed as such, watched, its cards answered, its browser use stopped; never typed into.
+  progress("A terminal's session: listed as such, watched, its cards answered, its browser use stopped; never typed into.");
   const tui = await connectAppServer({ target: { path: socketPath }, clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
   const terminal = await tui.request("thread/start", { cwd });
   const terminalId = terminal.thread.id;
-  const watched = await ok("thread.watch", { threadId: terminalId });
-  assert.equal(watched.owned, false);
-  assert.equal(app.driverOf(terminalId), "codex-tui");
+  await tui.request("turn/start", { threadId: terminalId, input: [{ type: "text", text: "run the e2e tests", text_elements: [] }] });
+  await lastTurnDone(terminalId);
+  const terminalBrowser = await h.startMcp({ env: { UNIEAI_BROWSER_THREAD: terminalId } });
+  browsers.push(terminalBrowser);
+  assert.equal((await terminalBrowser.call("navigate", { url: h.url("/user-page.html?terminal=1") })).isError, false);
+  await p.click("#open-sessions");
+  await p.waitUi(`document.body.dataset.view === "sessions"`, "the sessions view");
+  // Opening the view loads the list again, so a session started in a terminal since shows up.
+  await p.waitUi(`[...document.querySelectorAll('#sessions [data-focus="thread:${terminalId}"]')].some((n) => n.textContent.includes(chrome.i18n.getMessage("panelSourceTerminal")))`, "the terminal's session, labelled");
+  await p.click(`#sessions [data-focus="thread:${terminalId}"]`);
+  await p.waitUi(`document.body.dataset.view === "thread" && panelApi.state.current?.threadId === ${JSON.stringify(terminalId)} && panelApi.state.current.loaded`, "the terminal's conversation");
+  assert.equal(await p.visible("#composer-wrap"), false, "no message field");
+  assert.equal(await p.visible("#readonly"), true);
+  assert.equal(await p.text("#readonly .readonly-text"), await p.message("terminalNote"));
+  assert.equal(await p.text("#readonly-stop"), await p.message("panelStop"));
   for (const op of ["turn.send", "turn.steer", "turn.stop"]) {
-    const reply = await panel(op, { threadId: terminalId, text: "x" });
+    const reply = await p.call(op, { threadId: terminalId, text: "x" });
     assert.equal(reply.error?.code, "not_panel_thread", op);
   }
   await tui.request("turn/start", { threadId: terminalId, input: [{ type: "text", text: "APPROVE make test", text_elements: [] }] });
-  const terminalAsk = await waitEvent(`(e) => e.event === "approval" && e.data.action === "added" && e.data.approval.threadId === ${JSON.stringify(terminalId)}`, "the terminal's approval");
-  assert.equal(terminalAsk.data.approval.owned, false);
-  await ok("approval.answer", { requestId: terminalAsk.data.approval.requestId, decision: "decline" });
-  await until(async () => (app.threads.get(terminalId).turns[0]?.status === "completed" ? {} : null), { what: "the terminal's turn" });
-  assert.equal(app.threads.get(terminalId).turns[0].decisions[0], "decline");
+  const terminalCard = `[data-card^="approval:"]:not(.settled)`;
+  await p.waitUi(`document.querySelector(${JSON.stringify(`${terminalCard}`)})?.classList.contains("armed") && document.querySelector(${JSON.stringify(`${terminalCard}`)}).textContent.includes("make test")`, "the terminal's approval card");
+  await p.click(`${terminalCard} [data-choice="decline"]`);
+  await lastTurnDone(terminalId);
+  assert.equal(turnsOf(terminalId).at(-1).decisions[0], "decline");
   assert.equal(app.driverOf(terminalId), "codex-tui");
+  await p.click("#readonly-stop");
+  await p.waitUi(`document.querySelector("#readonly-stop").textContent === chrome.i18n.getMessage("panelResume")`, "the session to stop");
+  assert.equal((await terminalBrowser.call("navigate", { action: "reload" })).code, "stopped_by_user");
+  await p.click("#readonly-stop");
+  await p.waitUi(`document.querySelector("#readonly-stop").textContent === chrome.i18n.getMessage("panelStop")`, "the session to resume");
+  assert.equal((await terminalBrowser.call("navigate", { action: "reload" })).isError, false);
   assert.ok(!app.received.some((entry) => entry.client === "unieai-browser-panel" && entry.params?.threadId === terminalId && ["turn/start", "turn/steer", "turn/interrupt"].includes(entry.method)));
-  const watchResume = app.received.find((entry) => entry.method === "thread/resume" && entry.params.threadId === terminalId);
-  assert.equal(watchResume.watchOnly, true);
+  assert.equal(app.received.find((entry) => entry.method === "thread/resume" && entry.params.threadId === terminalId).watchOnly, true);
 
-  // A terminal's approval with no panel open stays in the queue: no window for it.
-  await closePanel();
+  // --- A terminal's approval with no panel open stays in the queue: no window for it.
+  progress("A terminal's approval with no panel open stays in the queue: no window for it.");
+  await p.closePanel();
   await until(async () => (app.subscribersOf(terminalId).includes("unieai-browser-panel") ? null : {}), { what: "the watch connection to close" });
-  const windows = (await h.targets()).filter((target) => target.url.includes("permit.html?approval="));
-  assert.deepEqual(windows, []);
+  assert.deepEqual((await h.targets()).filter((target) => target.url.includes("permit.html?approval=")), []);
   for (const mcp of browsers) await mcp.close();
+});
+
+test("the side panel without the native host: says what to run, and Retry connects once it is there", { skip, timeout: 120_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), "{}");
+  const app = await startFakeAppServer({ socketPath });
+  t.after(() => app.close());
+  const p = panelDriver(h);
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view === "ready"`, "the ready view");
+
+  // Take the host away: its manifest from the profile, and the running host (this run's own process).
+  const hosts = path.join(h.profile, "NativeMessagingHosts");
+  const manifest = readdirSync(hosts).find((name) => name.endsWith(".json"));
+  assert.ok(manifest, "the profile has the host manifest");
+  renameSync(path.join(hosts, manifest), path.join(hosts, `${manifest}.away`));
+  t.after(() => existsSync(path.join(hosts, `${manifest}.away`)) && renameSync(path.join(hosts, `${manifest}.away`), path.join(hosts, manifest)));
+  const pids = execFileSync("pgrep", ["-f", `native-host --home ${h.home}`], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map(Number);
+  assert.ok(pids.length > 0, "the host runs");
+  for (const pid of pids) process.kill(pid, "SIGTERM");
+
+  const setupView = `(() => { if (document.body.dataset.view !== "setup") return null; const box = document.querySelector("#setup"); if (!box.querySelector("#setup-action")) return null; return { title: box.querySelector("h2").textContent, command: box.querySelector(".cmdline code")?.textContent ?? null, action: box.querySelector("#setup-action").textContent, composer: document.querySelector("#composer-wrap").getClientRects().length > 0, sessions: document.querySelector("#open-sessions").getClientRects().length > 0 }; })()`;
+  // The host went away: the connection closed, Retry is the one thing to do.
+  const lost = await p.waitUi(setupView, "the not-connected view", 20_000);
+  assert.deepEqual(lost, { title: await p.message("setupDisconnectedTitle"), command: null, action: await p.message("setupRetry"), composer: false, sessions: false });
+
+  // Retry while the host is not installed: what to run, and Retry again.
+  await p.click("#setup-action");
+  const missing = await p.waitUi(`(() => { const shown = ${setupView}; return shown?.command ? shown : null; })()`, "the install advice", 20_000);
+  assert.deepEqual(missing, { title: await p.message("setupHostMissingTitle"), command: "unieai browser install", action: await p.message("setupRetry"), composer: false, sessions: false });
+
+  // Put it back; one Retry connects and the panel is usable again.
+  renameSync(path.join(hosts, `${manifest}.away`), path.join(hosts, manifest));
+  await p.click("#setup-action");
+  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector("#composer-wrap").getClientRects().length > 0`, "the ready view after Retry", 20_000);
+  const snapshot = await p.ok("snapshot");
+  assert.equal(snapshot.host.connected, true);
 });

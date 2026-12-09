@@ -1,116 +1,1997 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
- * sidepanel.js — a development scaffold that drives the side panel's data
- * API (src/panel.js) end to end: connect, list sessions and recent folders,
- * start a session, send, steer, stop, answer approvals, page history, show
- * activity and events. Deliberately bare; the designed panel replaces it.
- * `globalThis.panelApi.call(op, params)` is the same API for the console and
- * the end-to-end tests.
+ * sidepanel.js — the side panel: start a task in a project folder, follow it
+ * (the agent's text, the browser's own record of what it did, commands and
+ * file changes), steer or stop it, answer what it asks, and see and run
+ * every session that uses this browser.
+ *
+ * Everything goes through one port to the service worker (src/panel.js);
+ * sidepanel/channel.js keeps it open across worker restarts and the page
+ * fetches what it missed when it comes back. Views:
+ *
+ *   ready     a new conversation: recent sessions and the composer
+ *   thread    one session's conversation; a terminal's session is view-only
+ *             (its cards are answered here, it can be stopped from using the
+ *             browser, it is never typed into)
+ *   sessions  what waits for an answer, the sessions using the browser,
+ *             recent sessions, and the tab the user is on
+ *   setup     not connected, or UnieAI Code cannot be reached: what to do
+ *
+ * Questions that decide what the agent may do (a site or a tab, a command, a
+ * file change) are cards that take only a pointer click, and only once they
+ * have been on screen for a moment; keys never answer them, as in the
+ * extension's prompt window (permit.js). Questions the agent asks in a page
+ * (sign in and continue, type an answer, point at something) are answered
+ * here or in the page.
+ *
+ * Nothing from a page or from the model is inserted as markup: text goes in
+ * with textContent, the agent's Markdown is built node by node
+ * (sidepanel/markdown.js).
  */
-const $ = (selector) => document.querySelector(selector);
-const port = chrome.runtime.connect({ name: "unieai-panel" });
-const waiting = new Map();
-let nextId = 0;
-const running = new Map();
+import { $, applyI18n, el, siteExtras, t } from "./ui-common.js";
+import { createChannel } from "./sidepanel/channel.js";
+import { icon } from "./sidepanel/icons.js";
+import { parseMarkdown, renderMarkdown } from "./sidepanel/markdown.js";
+import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, splitPointed, turnFromHistory, turnRows, toMs } from "./sidepanel/transcript.js";
+import { activityStep, browserCallStep, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, threadName, tildePath } from "./sidepanel/words.js";
 
-function log(line) {
-  const text = typeof line === "string" ? line : JSON.stringify(line);
-  $("#log").textContent = `${text}\n${$("#log").textContent}`.slice(0, 50_000);
+const ARM_DELAY_MS = 800;
+const HISTORY_PAGE = 10;
+const RECENT_ON_READY = 5;
+const STICK_PX = 48;
+const KEEP_GOING_KEY = "panelKeepGoingShown";
+const FOLDER_KEY = "panelFolder";
+const VIEW_KEY = "panelThread";
+
+const channel = createChannel();
+const call = channel.call;
+
+const state = {
+  host: null,
+  server: null,
+  /** The last failure of `connect` (the app server), `{ code, message }`. */
+  serverError: null,
+  view: "ready",
+  /** Where Back from the sessions view goes. */
+  back: "ready",
+  threads: { list: [], loaded: false, loading: false, error: null, recentCwds: [] },
+  /** threadId -> active turn id (null once it ended). */
+  running: new Map(),
+  browserSessions: [],
+  /** key -> card; waiting and answered cards of this page's life. */
+  cards: new Map(),
+  /** threadId -> [{ sessionId, description, url, line }] picked in a page and not sent yet. */
+  notes: new Map(),
+  folder: null,
+  activeTab: null,
+  current: null,
+  pointing: false,
+  reconnecting: false,
+  /** Keys of the cards the sessions view has shown since it opened. */
+  shownCards: new Set(),
+};
+
+// ---------------------------------------------------------------------------
+// Small helpers
+
+const debounce = (fn, ms) => {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+};
+
+const errorText = (error) => String(error?.message ?? error ?? "");
+
+/** Announce `text` politely, once (not every streamed word). */
+let lastAnnounced = "";
+function announce(text) {
+  if (!text || text === lastAnnounced) return;
+  lastAnnounced = text;
+  $("#live").textContent = text;
+  setTimeout(() => {
+    if (lastAnnounced === text) lastAnnounced = "";
+  }, 3000);
 }
 
-function call(op, params = {}) {
-  const id = ++nextId;
-  return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject });
-    port.postMessage({ id, op, params });
+const threadById = (threadId) => state.threads.list.find((thread) => thread.id === threadId) ?? null;
+const isRunning = (threadId) => Boolean(state.running.get(threadId));
+const sessionsOfThread = (threadId) => state.browserSessions.filter((session) => session.thread && session.thread === threadId);
+
+function sessionName(session) {
+  const thread = session.thread ? threadById(session.thread) : null;
+  if (thread) return threadName(thread);
+  return String(session.label ?? "").trim() || t("panelUntitled");
+}
+
+/** Put a stored value; errors (no storage in tests) are ignored. */
+const store = (area, values) => chrome.storage[area].set(values).catch(() => {});
+
+// ---------------------------------------------------------------------------
+// Focus kept across re-renders of lists
+
+function focusKey() {
+  const node = document.activeElement;
+  if (!node || node === document.body) return null;
+  if (node.id) return `#${CSS.escape(node.id)}`;
+  if (node.dataset.focus) return `[data-focus="${CSS.escape(node.dataset.focus)}"]`;
+  return null;
+}
+
+function restoreFocus(key) {
+  if (!key || document.activeElement?.matches?.(key)) return;
+  const node = document.querySelector(key);
+  if (node && !node.closest(".hidden")) node.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------
+// Header
+
+function renderHeader() {
+  const view = state.view;
+  const current = state.current;
+  const titled = view === "thread" && current;
+  const back = view === "sessions" || (view === "thread" && current && !current.owned);
+  $("#back").classList.toggle("hidden", !back);
+  $("#mark").classList.toggle("hidden", back || titled);
+  const title = view === "sessions" ? t("panelSessions") : titled ? threadName(current.thread ?? threadById(current.threadId)) : t("extensionName");
+  $("#title").textContent = title;
+  $("#title").title = title;
+  const setup = view === "setup";
+  const hostDown = setup && state.setupKind === "host";
+  $("#open-sessions").classList.toggle("hidden", view === "sessions" || hostDown || (view === "thread" && current && !current.owned));
+  $("#new").classList.toggle("hidden", hostDown || view === "ready");
+  const waiting = [...state.cards.values()].filter((card) => !card.settled).length;
+  $("#pending-count").textContent = waiting ? String(waiting) : "";
+  $("#pending-count").classList.toggle("hidden", !waiting);
+  $("#open-sessions").setAttribute("aria-label", waiting ? t("panelSessionsWaiting", waiting) : t("panelSessions"));
+  document.title = titled ? `${title} · ${t("extensionName")}` : t("extensionName");
+}
+
+// ---------------------------------------------------------------------------
+// Views
+
+function setView(view) {
+  if (view !== "sessions" || state.view !== "sessions") state.shownCards = new Set();
+  if (state.view !== view && view === "sessions") state.back = state.view === "sessions" ? state.back : state.view;
+  state.view = view;
+  document.body.dataset.view = view;
+  closeFolderMenu();
+  render();
+}
+
+function render() {
+  renderHeader();
+  const view = state.view;
+  $("#feed").classList.toggle("hidden", view !== "ready" && view !== "thread");
+  $("#sessions").classList.toggle("hidden", view !== "sessions");
+  $("#setup").classList.toggle("hidden", view !== "setup");
+  $("#this-tab").classList.toggle("hidden", view !== "sessions");
+  const readonly = view === "thread" && state.current && !state.current.owned;
+  $("#composer-wrap").classList.toggle("hidden", !(view === "ready" || (view === "thread" && !readonly)));
+  $("#readonly").classList.toggle("hidden", !readonly);
+  if (view === "ready") renderReady();
+  if (view === "thread") renderThread();
+  if (view === "sessions") renderSessions();
+  if (view === "setup") renderSetup();
+  renderComposer();
+  renderReadonly();
+}
+
+// --- ready ------------------------------------------------------------------
+
+function sourceLabel(owned) {
+  return el("span", { class: "src" }, [icon(owned ? "panel" : "terminal", 12), document.createTextNode(t(owned ? "panelSourcePanel" : "panelSourceTerminal"))]);
+}
+
+function subLine(parts) {
+  const out = [];
+  parts.filter(Boolean).forEach((part, index) => {
+    if (index) out.push(el("span", { class: "sep", "aria-hidden": "true" }));
+    out.push(typeof part === "string" ? el("span", { text: part }) : part);
+  });
+  return el("div", { class: "sub" }, out);
+}
+
+function spinner() {
+  return el("span", { class: "spinner", "aria-hidden": "true" });
+}
+
+function threadRow(thread, { lead = true } = {}) {
+  const running = isRunning(thread.id) || thread.status?.type === "active";
+  const name = threadName(thread);
+  const when = running ? t("panelRunning") : relativeTime(toMs(thread.updatedAt));
+  return el(
+    "button",
+    { type: "button", class: "row row-button", "data-focus": `thread:${thread.id}`, "aria-label": t("panelOpenLabel", name), onclick: () => openThread(thread.id) },
+    [
+      lead ? el("span", { class: "lead-slot" }, [running ? spinner() : null]) : null,
+      el("div", { class: "grow" }, [el("div", { class: "name ellipsis", text: name, title: name }), subLine([thread.cwd ? folderName(thread.cwd) : null, sourceLabel(thread.owned), when])]),
+    ],
+  );
+}
+
+function skeletonRows(count = 2) {
+  return el(
+    "div",
+    { class: "list", "aria-busy": "true", "aria-label": t("panelLoading") },
+    Array.from({ length: count }, () => el("div", { class: "row skeleton" }, [el("span", { class: "lead-slot" }), el("div", { class: "grow" }, [el("div", { class: "sk w60" }), el("div", { class: "sk w40" })])])),
+  );
+}
+
+function listError(error, retry) {
+  return el("div", { class: "list-error" }, [el("p", { class: "error", text: t("panelListFailed", errorText(error)) }), el("button", { type: "button", text: t("panelRetry"), onclick: retry })]);
+}
+
+function renderReady() {
+  const feed = $("#feed");
+  const focus = focusKey();
+  feed.classList.add("ready");
+  const recent = state.threads.list.slice(0, RECENT_ON_READY);
+  let group = null;
+  if (state.serverError) {
+    group = null;
+  } else if (!state.threads.loaded && state.threads.loading) {
+    group = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), skeletonRows(2)]);
+  } else if (state.threads.error) {
+    group = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), listError(state.threads.error, () => loadThreads())]);
+  } else if (recent.length) {
+    group = el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
+  }
+  const empty = el("div", { class: "empty" }, [el("h2", { class: "lead", text: t("panelLead") }), el("p", { class: "sub", text: t("panelLeadSub") })]);
+  const blocks = [empty];
+  if (state.serverError) blocks.push(serverProblem());
+  else if (group) blocks.push(group);
+  feed.replaceChildren(...blocks);
+  restoreFocus(focus);
+}
+
+// --- setup (not connected) ----------------------------------------------------
+
+/** What a failure means and the one thing that helps: `{ title, body, command?, action, reason? }`. */
+function failureFor(kind, code, message) {
+  const retryHost = { label: t("setupRetry"), run: () => reconnectHost() };
+  const retryServer = { label: t("setupRetry"), run: () => connectServer() };
+  const reload = { label: t("setupReload"), run: () => chrome.runtime.reload() };
+  const install = "unieai browser install";
+  if (kind === "host") {
+    switch (code) {
+      case "host_missing":
+        return { title: t("setupHostMissingTitle"), body: t("setupRunThenRetry"), command: install, action: retryHost, reason: message };
+      case "forbidden":
+        return { title: t("setupForbiddenTitle"), body: t("setupRunThenReload"), command: install, action: reload, reason: message };
+      case "mismatch":
+        return { title: t("setupMismatchTitle"), body: t("setupRunThenReloadHere"), command: install, action: reload, reason: message };
+      case "host_too_old":
+        return { title: t("setupHostOldTitle"), body: t("setupRunThenRetry"), command: install, action: retryHost };
+      default:
+        return { title: t("setupDisconnectedTitle"), body: t("setupPressRetry"), action: retryHost, reason: message };
+    }
+  }
+  switch (code) {
+    case "server_not_running":
+      return { title: t("setupServerOffTitle"), body: t("setupRunOnceThenRetry"), command: "unieai", action: retryServer };
+    case "engine_not_uac":
+      return { title: t("setupEngineTitle"), body: t("setupEngineBody"), command: "/engine", action: retryServer };
+    case "server_start_failed":
+      return { title: t("setupStartFailedTitle"), body: t("setupPressRetry"), action: retryServer, reason: message };
+    case "server_unauthorized":
+      return { title: t("setupUnauthorizedTitle"), body: t("setupRestartThenRetry"), action: retryServer };
+    case "not_signed_in":
+      return { title: t("setupSignInTitle"), body: t("setupSignInBody"), command: "unieai login", action: retryServer };
+    case "extension_too_old":
+      return { title: t("setupExtensionOldTitle"), body: t("setupExtensionOldBody"), action: reload };
+    case "timeout":
+      return { title: t("setupTimeoutTitle"), body: t("setupPressRetry"), action: retryServer };
+    case "host_too_old":
+      return failureFor("host", "host_too_old", message);
+    default:
+      return { title: t("setupDisconnectedTitle"), body: t("setupPressRetry"), action: retryServer, reason: message };
+  }
+}
+
+function problemBlock(failure, { big = true } = {}) {
+  const copy = failure.command
+    ? el("button", {
+        type: "button",
+        class: "icon",
+        "aria-label": t("setupCopy"),
+        title: t("setupCopy"),
+        onclick: async (event) => {
+          const button = event.currentTarget;
+          try {
+            await navigator.clipboard.writeText(failure.command);
+            button.title = t("setupCopied");
+            button.setAttribute("aria-label", t("setupCopied"));
+            button.replaceChildren(icon("check", 14));
+            setTimeout(() => {
+              button.replaceChildren(icon("copy", 14));
+              button.title = t("setupCopy");
+              button.setAttribute("aria-label", t("setupCopy"));
+            }, 1500);
+          } catch {}
+        },
+      }, [icon("copy", 14)])
+    : null;
+  let busy = false;
+  const action = el("button", {
+    type: "button",
+    id: "setup-action",
+    class: `primary${big ? " big" : ""}`,
+    text: failure.action.label,
+    onclick: async (event) => {
+      if (busy) return;
+      busy = true;
+      event.currentTarget.disabled = true;
+      try {
+        await failure.action.run();
+      } finally {
+        busy = false;
+        if (event.target.isConnected) event.target.disabled = false;
+      }
+    },
+  });
+  return el("div", { class: "cardless", role: "group", "aria-labelledby": "setup-title" }, [
+    big ? el("img", { class: "logo", src: "icons/icon128.png", alt: "" }) : null,
+    el("h2", { id: "setup-title", text: failure.title }),
+    el("p", { class: "subtitle", text: failure.body }),
+    failure.command ? el("div", { class: "cmdline" }, [el("code", { text: failure.command }), copy]) : null,
+    action,
+    failure.reason ? el("p", { class: "why" }, [document.createTextNode(t("setupReason")), el("code", { text: failure.reason })]) : null,
+  ]);
+}
+
+function serverProblem() {
+  const { code, message } = state.serverError;
+  return el("div", { class: "setup inline" }, [problemBlock(failureFor("server", code, message), { big: false })]);
+}
+
+function renderSetup() {
+  const box = $("#setup");
+  if (state.setupKind === "connecting") {
+    box.replaceChildren(el("div", { class: "cardless", role: "status" }, [el("img", { class: "logo", src: "icons/icon128.png", alt: "" }), el("p", { class: "subtitle connecting" }, [spinner(), document.createTextNode(t("setupConnecting"))])]));
+    return;
+  }
+  const host = state.host ?? {};
+  const code = state.setupCode ?? host.state;
+  box.replaceChildren(problemBlock(failureFor("host", code, host.error)));
+}
+
+// --- sessions -----------------------------------------------------------------
+
+function browserRow(session) {
+  const name = sessionName(session);
+  const thread = session.thread ? threadById(session.thread) : null;
+  const running = !session.stopped && (session.thread ? isRunning(session.thread) || thread?.status?.type === "active" : true);
+  const tabs = session.tabIds.length === 1 ? t("panelTabOne") : t("panelTabMany", session.tabIds.length);
+  const action = session.stopped ? ["resume", "panelResume", "panelResumeLabel"] : ["stop", "panelStop", "panelStopLabel"];
+  const open = thread
+    ? el("button", { type: "button", class: "row-open", "data-focus": `open:${session.id}`, "aria-label": t("panelOpenLabel", name), onclick: () => openThread(thread.id) }, [el("div", { class: "name ellipsis", text: name, title: name })])
+    : el("div", { class: "name ellipsis", text: name, title: name });
+  return el("div", { class: "row", role: "listitem", "data-session": session.id }, [
+    el("span", { class: "lead-slot" }, [running ? spinner() : null]),
+    el("div", { class: "grow" }, [open, subLine([thread?.cwd ? folderName(thread.cwd) : null, thread ? sourceLabel(thread.owned) : null, session.stopped ? t("panelStopped") : tabs])]),
+    el("button", {
+      type: "button",
+      "data-focus": `${action[0]}:${session.id}`,
+      "data-action": action[0],
+      text: t(action[1]),
+      "aria-label": t(action[2], name),
+      onclick: (event) => runButton(event.currentTarget, () => call(session.stopped ? "browser.resume" : "browser.stop", { sessionId: session.id })),
+    }),
+  ]);
+}
+
+/** The sessions view's card elements, kept across redraws so a card keeps its armed state. */
+const sessionCardNodes = new Map();
+
+function renderSessions() {
+  const box = $("#sessions");
+  const focus = focusKey();
+  // Cards answered while this view is up stay in place with their outcome until the view is left.
+  const waiting = [...state.cards.values()].filter((card) => !card.settled || state.shownCards.has(card.key)).sort((a, b) => a.at - b.at);
+  for (const card of waiting) state.shownCards.add(card.key);
+  const groups = [];
+  if (waiting.length) {
+    groups.push(el("section", { class: "group" }, [el("h3", { text: t("sessionsWaiting") }), el("div", { class: "cards" }, waiting.map((card) => {
+      const node = cardBlock(card, sessionCardNodes.get(card.key), { outside: true });
+      sessionCardNodes.set(card.key, node);
+      return node;
+    }))]));
+  }
+  const browser = state.browserSessions;
+  groups.push(
+    el("section", { class: "group" }, [
+      el("h3", { id: "browser-heading", text: t("sessionsBrowser") }),
+      browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading" }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
+    ]),
+  );
+  let recent;
+  if (state.serverError) recent = el("p", { class: "empty-line", text: failureFor("server", state.serverError.code, state.serverError.message).title });
+  else if (!state.threads.loaded && state.threads.loading) recent = skeletonRows(3);
+  else if (state.threads.error) recent = listError(state.threads.error, () => loadThreads());
+  else if (!state.threads.list.length) recent = el("p", { class: "empty-line", text: t("sessionsNoRecent") });
+  else recent = el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading-s" }, state.threads.list.map((thread) => el("div", { role: "listitem" }, [threadRow(thread, { lead: false })])));
+  groups.push(el("section", { class: "group" }, [el("h3", { id: "recent-heading-s", text: t("panelRecent") }), recent]));
+  box.replaceChildren(...groups);
+  renderThisTab();
+  restoreFocus(focus);
+}
+
+let pickerKey = "";
+function renderThisTab() {
+  const section = $("#this-tab");
+  const tab = state.activeTab;
+  if (!tab || (tab.blocked && !tab.sessionId)) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.toggle("hidden", state.view !== "sessions");
+  $("#tab-title").textContent = tab.title || tab.url;
+  $("#tab-title").title = tab.title || tab.url;
+  $("#tab-host").textContent = tab.host || shortUrl(tab.url);
+  const owner = state.browserSessions.find((session) => session.id === tab.sessionId) ?? null;
+  const live = state.browserSessions.filter((session) => !session.stopped);
+  let note = "";
+  if (tab.blocked) note = t("thisTabBlocked");
+  else if (tab.pointing) note = t("thisTabPointing");
+  else if (owner) note = t("thisTabUsedBy", sessionName(owner));
+  else if (!state.browserSessions.length) note = t("thisTabNoSession");
+  else if (!live.length) note = t("thisTabAllStopped");
+  $("#tab-note").textContent = note;
+  $("#tab-note").classList.toggle("hidden", !note);
+  const canGive = !tab.blocked && !owner && live.length > 0;
+  $("#hand").classList.toggle("hidden", !canGive);
+  $("#take-back").classList.toggle("hidden", !owner || tab.pointing);
+  const picker = $("#hand-session");
+  const key = JSON.stringify(live.map((session) => [session.id, sessionName(session)]));
+  // Rebuilding the options closes an open <select>: only when they changed.
+  if (key !== pickerKey) {
+    pickerKey = key;
+    const chosen = picker.value;
+    picker.replaceChildren(...live.map((session) => el("option", { value: session.id, text: sessionName(session) })));
+    if (live.some((session) => session.id === chosen)) picker.value = chosen;
+  }
+  $("#tab-error").classList.add("hidden");
+}
+
+const refreshActiveTab = debounce(async () => {
+  try {
+    state.activeTab = await call("tab.active");
+  } catch {
+    state.activeTab = null;
+  }
+  if (state.view === "sessions") renderThisTab();
+}, 120);
+
+// --- thread -------------------------------------------------------------------
+
+/** One session's conversation, as shown. */
+function newCurrent(threadId, { owned = true, thread = null } = {}) {
+  return { threadId, owned, thread, turns: [], cursor: null, more: false, loadingOlder: false, loaded: false, error: null, entries: new Map(), expanded: new Set(), keepGoingTurn: null, pending: null };
+}
+
+async function openThread(threadId) {
+  if (state.current?.threadId === threadId && state.view === "thread") return;
+  const previous = state.current;
+  const summary = threadById(threadId);
+  state.current = newCurrent(threadId, { owned: summary?.owned ?? true, thread: summary });
+  store("session", { [VIEW_KEY]: threadId });
+  resetFeed();
+  setView("thread");
+  if (previous && previous.threadId !== threadId && !isRunning(previous.threadId)) call("thread.unwatch", { threadId: previous.threadId }).catch(() => {});
+  await loadThread(state.current);
+}
+
+async function loadThread(current, { refresh = false } = {}) {
+  try {
+    const watched = await call("thread.watch", { threadId: current.threadId });
+    if (state.current !== current) return;
+    current.owned = Boolean(watched.owned);
+    current.thread = watched.thread ?? current.thread;
+    if (watched.activeTurnId) state.running.set(current.threadId, watched.activeTurnId);
+    const [page, entries] = await Promise.all([call("history.page", { threadId: current.threadId, limit: refresh ? 5 : HISTORY_PAGE }), call("activity", { threadId: current.threadId }).catch(() => [])]);
+    if (state.current !== current) return;
+    const turns = page.data.map(turnFromHistory).reverse();
+    for (const entry of entries) current.entries.set(entry.seq, entry);
+    if (refresh) {
+      // Back after a restart: what the server has now replaces the turns it returned; older ones stay as shown.
+      for (const turn of turns) {
+        const index = current.turns.findIndex((existing) => existing.id === turn.id);
+        if (index >= 0) current.turns[index] = { ...turn, startedAt: turn.startedAt ?? current.turns[index].startedAt };
+        else current.turns.push(turn);
+        markDirty(turn.id);
+      }
+      current.turns = current.turns.filter((turn) => !turn.local);
+    } else {
+      current.turns = turns;
+      current.cursor = page.nextCursor;
+      current.more = Boolean(page.nextCursor);
+    }
+    const last = current.turns.at(-1);
+    if (!current.owned && last?.status === "inProgress") state.running.set(current.threadId, last.id);
+    if (!refresh && !last?.status?.startsWith?.("inProgress") && current.owned && !watched.activeTurnId) state.running.delete(current.threadId);
+    current.loaded = true;
+    current.error = null;
+  } catch (error) {
+    if (state.current !== current) return;
+    current.error = error;
+  }
+  if (state.current === current && state.view === "thread") {
+    if (refresh) flush();
+    else render();
+    if (!refresh) scrollToBottom();
+  }
+}
+
+async function loadOlder() {
+  const current = state.current;
+  if (!current?.more || current.loadingOlder) return;
+  current.loadingOlder = true;
+  renderOlderButton();
+  const feed = $("#feed");
+  const before = feed.scrollHeight - feed.scrollTop;
+  try {
+    const page = await call("history.page", { threadId: current.threadId, cursor: current.cursor, limit: HISTORY_PAGE });
+    if (state.current !== current) return;
+    const older = page.data.map(turnFromHistory).reverse().filter((turn) => !current.turns.some((existing) => existing.id === turn.id));
+    current.turns = [...older, ...current.turns];
+    current.cursor = page.nextCursor;
+    current.more = Boolean(page.nextCursor);
+    for (const turn of older) markDirty(turn.id);
+  } catch (error) {
+    current.error = error;
+  } finally {
+    current.loadingOlder = false;
+  }
+  flush();
+  // Keep what the user was looking at in place.
+  feed.scrollTop = feed.scrollHeight - before;
+}
+
+// --- transcript rendering ----------------------------------------------------
+
+const dirty = new Set();
+let frame = 0;
+let stick = true;
+
+function markDirty(turnId) {
+  if (turnId) dirty.add(turnId);
+  if (!frame) frame = requestAnimationFrame(flush);
+}
+
+function resetFeed() {
+  const feed = $("#feed");
+  feed.replaceChildren();
+  feed._turns = new Map();
+  feed.classList.remove("ready");
+  dirty.clear();
+  stick = true;
+}
+
+function renderThread() {
+  const current = state.current;
+  const feed = $("#feed");
+  feed.classList.remove("ready");
+  if (!feed._turns) feed._turns = new Map();
+  if (!current.loaded && !current.error) {
+    feed.replaceChildren(el("div", { class: "loading-line", role: "status" }, [spinner(), document.createTextNode(t("panelLoading"))]));
+    feed._turns = new Map();
+    return;
+  }
+  if (current.error && !current.turns.length) {
+    feed.replaceChildren(listError(current.error, () => loadThread(current)));
+    feed._turns = new Map();
+    return;
+  }
+  feed.querySelector(".loading-line")?.remove();
+  feed.querySelector(".list-error")?.remove();
+  for (const turn of current.turns) dirty.add(turn.id);
+  flush();
+}
+
+function renderOlderButton() {
+  const feed = $("#feed");
+  const current = state.current;
+  let button = feed.querySelector("#older");
+  if (!current?.more) {
+    button?.remove();
+    return;
+  }
+  if (!button) {
+    button = el("button", { type: "button", id: "older", class: "ghost older", onclick: () => loadOlder() });
+    feed.prepend(button);
+    olderObserver.observe(button);
+  }
+  button.textContent = current.loadingOlder ? t("panelLoading") : t("panelLoadOlder");
+  button.disabled = current.loadingOlder;
+}
+
+const olderObserver = new IntersectionObserver((entries) => {
+  if (entries.some((entry) => entry.isIntersecting) && state.current?.loaded && !stick) loadOlder();
+});
+
+/** Activity entries and cards of the current thread, split among its turns. */
+function placeForTurns(current) {
+  const turns = current.turns;
+  const perTurn = new Map(turns.map((turn) => [turn.id, { entries: [], cards: [] }]));
+  if (!turns.length) return perTurn;
+  const starts = turns.map((turn) => turn.startedAt);
+  const timed = starts.every((value) => value != null);
+  const ownerOf = (at) => {
+    if (!timed) return turns.at(-1).id;
+    let owner = null;
+    for (const turn of turns) if (turn.startedAt <= at) owner = turn.id;
+    return owner;
+  };
+  const entries = [...current.entries.values()];
+  if (timed) {
+    for (const entry of entries) {
+      const owner = ownerOf(entry.at);
+      if (owner) perTurn.get(owner).entries.push(entry);
+    }
+  } else {
+    // History without times: the transcript module spreads them by browser calls.
+    const split = assignWithoutTimes(turns, entries);
+    for (const [turnId, list] of split) perTurn.get(turnId).entries.push(...list);
+  }
+  for (const card of state.cards.values()) {
+    if (card.threadId !== current.threadId) continue;
+    const owner = ownerOf(card.at) ?? turns.at(-1).id;
+    perTurn.get(owner).cards.push(card);
+  }
+  return perTurn;
+}
+
+
+function flush() {
+  frame = 0;
+  const current = state.current;
+  if (state.view !== "thread" || !current?.loaded) {
+    dirty.clear();
+    return;
+  }
+  const feed = $("#feed");
+  const nearBottom = stick;
+  renderOlderButton();
+  const placed = placeForTurns(current);
+  const sections = feed._turns;
+  // Turns in order; a section is only rebuilt when its turn is dirty.
+  let anchor = feed.querySelector("#older");
+  for (const turn of current.turns) {
+    let section = sections.get(turn.id);
+    if (!section) {
+      section = el("section", { class: "turn", "data-turn": turn.id });
+      section._nodes = new Map();
+      sections.set(turn.id, section);
+      dirty.add(turn.id);
+    }
+    const expectedPrev = anchor;
+    if (section.previousElementSibling !== expectedPrev || section.parentNode !== feed) {
+      if (expectedPrev) expectedPrev.after(section);
+      else feed.prepend(section);
+    }
+    anchor = section;
+    if (dirty.has(turn.id)) {
+      // One turn that cannot be drawn must not stop the others from updating.
+      try {
+        renderTurn(section, turn, placed.get(turn.id) ?? { entries: [], cards: [] });
+      } catch (error) {
+        console.error("turn not drawn", turn.id, error);
+      }
+    }
+  }
+  for (const [id, section] of sections) {
+    if (!current.turns.some((turn) => turn.id === id)) {
+      section.remove();
+      sections.delete(id);
+    }
+  }
+  dirty.clear();
+  renderHeader();
+  renderComposer();
+  if (nearBottom) scrollToBottom();
+}
+
+function scrollToBottom() {
+  const feed = $("#feed");
+  feed.scrollTop = feed.scrollHeight;
+  stick = true;
+}
+
+function renderTurn(section, turn, { entries, cards }) {
+  const current = state.current;
+  const rows = turnRows(turn, entries, { cards });
+  const blocks = groupRows(rows);
+  // The one-time line under the first task started here.
+  if (current.keepGoingTurn === turn.id) {
+    const index = blocks.findIndex((block) => block.kind === "user");
+    blocks.splice(index + 1, 0, { kind: "meta", key: "keep-going", text: t("panelKeepGoing") });
+  }
+  if (turn.status !== "inProgress" && turn.stoppedByUser) blocks.push({ kind: "meta", key: "stopped", text: t("turnStopped") });
+  if (turn.error) blocks.push({ kind: "turn-error", key: "error", text: t("turnFailed", turn.error) });
+  reconcile(section, blocks, renderBlock);
+}
+
+/** Make `container`'s children the elements for `blocks`, reusing those whose key and content did not change. */
+function reconcile(container, blocks, build) {
+  const nodes = container._nodes ?? (container._nodes = new Map());
+  const seen = new Set();
+  let previous = null;
+  for (const block of blocks) {
+    seen.add(block.key);
+    const old = nodes.get(block.key);
+    const node = build(block, old);
+    if (old && old !== node) old.remove();
+    nodes.set(block.key, node);
+    const expected = previous ? previous.nextSibling : container.firstChild;
+    if (expected !== node) {
+      if (previous) previous.after(node);
+      else container.prepend(node);
+    }
+    previous = node;
+  }
+  for (const [key, node] of nodes) {
+    if (!seen.has(key)) {
+      node.remove();
+      nodes.delete(key);
+    }
+  }
+}
+
+function renderBlock(block, node) {
+  switch (block.kind) {
+    case "user":
+      return userBlock(block, node);
+    case "agent":
+      return agentBlock(block, node);
+    case "steps": {
+      if (!node) node = el("div", { class: "steps" });
+      reconcile(node, block.rows.flatMap(stepRowsFor), renderStepRow);
+      return node;
+    }
+    case "card":
+      return cardBlock(block.card, node);
+    case "meta": {
+      const sig = block.text;
+      if (node?._sig === sig) return node;
+      const fresh = el("p", { class: "meta-line", text: block.text });
+      fresh._sig = sig;
+      return fresh;
+    }
+    case "turn-error": {
+      if (node?._sig === block.text) return node;
+      const fresh = el("p", { class: "turn-error error", text: block.text });
+      fresh._sig = block.text;
+      return fresh;
+    }
+    default:
+      return node ?? el("div");
+  }
+}
+
+function userBlock(block, node) {
+  const sig = `${block.text}`;
+  if (node?._sig === sig) return node;
+  const { refs, text } = splitPointed(block.text);
+  const fresh = el("div", { class: "you" }, [
+    ...refs.map((ref) => el("div", { class: "ref" }, [icon("point", 12), el("span", { class: "ellipsis", text: ref.said ? `${ref.description} · ${ref.said}` : ref.description })])),
+    el("div", { class: "you-text", text }),
+  ]);
+  fresh._sig = sig;
+  return fresh;
+}
+
+function agentBlock(block, node) {
+  const text = block.item.text ?? "";
+  const sig = `${text.length}:${text.slice(-64)}`;
+  if (node?._sig === sig) return node;
+  if (!node) node = el("div", { class: "agent md" });
+  node.replaceChildren(renderMarkdown(parseMarkdown(text)));
+  node._sig = sig;
+  return node;
+}
+
+/** A step row, and its output box under it when expanded. */
+function stepRowsFor(row) {
+  let step;
+  if (row.kind === "activity") step = activityStep(row.entry);
+  else if (row.kind === "issue") step = issueStep(row.entry, row.count);
+  else if (row.kind === "command") step = commandStep(row.item);
+  else if (row.kind === "file") step = fileStep(row.item, row.change);
+  else if (row.kind === "browser") step = browserCallStep(row.item);
+  else if (row.kind === "working") step = { icon: null, verb: t("stepWorking"), target: "", running: true, since: row.since };
+  else return [];
+  const expandable = Boolean(step.details && (step.details.text || step.details.lines?.length || step.details.diff));
+  const open = expandable && state.current.expanded.has(row.key);
+  const out = [{ key: row.key, step, expandable, open }];
+  if (open) out.push({ key: `${row.key}:out`, output: step.details, failed: step.failed });
+  return out;
+}
+
+function renderStepRow(row, node) {
+  if (row.output) {
+    const sig = JSON.stringify(row.output);
+    if (node?._sig === sig) return node;
+    const box = el("div", { class: "output", id: `out-${cssId(row.key)}` });
+    if (row.output.lines) box.append(...row.output.lines.map((line) => el("div", { text: line })));
+    else if (row.output.diff) box.append(...diffLines(row.output.diff));
+    else box.textContent = row.output.text;
+    box._sig = sig;
+    return box;
+  }
+  const { step } = row;
+  const sig = JSON.stringify([step.icon, step.verb, step.target, step.mono, step.running, step.failed, step.badge, step.delta, row.expandable, row.open, step.running ? step.since : 0]);
+  if (node?._sig === sig) return node;
+  const lead = step.running ? spinner() : icon(step.icon ?? "globe", 14);
+  const what = el("span", { class: "what" }, [document.createTextNode(step.verb), step.target ? el("span", { class: `t${step.mono ? " mono" : ""}`, text: `${/^「/.test(step.target) ? "" : " "}${step.target}` }) : null]);
+  what.title = `${step.verb}${step.target ? ` ${step.target}` : ""}`;
+  const parts = [lead, what];
+  if (step.badge) parts.push(el("span", { class: `badge${step.badge.bad ? " bad" : ""}`, text: step.badge.text }));
+  if (step.delta) parts.push(el("span", { class: "delta", "aria-label": `+${step.delta.added} −${step.delta.removed}` }, [el("span", { class: "add", text: `+${step.delta.added}` }), document.createTextNode(" "), el("span", { class: "del", text: `−${step.delta.removed}` })]));
+  if (step.running && step.since) parts.push(el("span", { class: "time", "data-since": String(step.since), text: elapsed(Date.now() - step.since) }));
+  let fresh;
+  if (row.expandable) {
+    parts.push(icon("right", 12, `chev${row.open ? " open" : ""}`));
+    fresh = el("button", {
+      type: "button",
+      class: `step expandable${step.running ? " running" : ""}${step.failed ? " failed" : ""}`,
+      "aria-expanded": row.open ? "true" : "false",
+      "aria-controls": row.open ? `out-${cssId(row.key)}` : null,
+      "data-focus": `step:${row.key}`,
+      title: t("stepDetails"),
+      onclick: () => {
+        const expanded = state.current.expanded;
+        if (expanded.has(row.key)) expanded.delete(row.key);
+        else expanded.add(row.key);
+        const turnId = fresh.closest(".turn")?.dataset.turn;
+        markDirty(turnId);
+      },
+    }, parts);
+  } else {
+    fresh = el("div", { class: `step${step.running ? " running" : ""}${step.failed ? " failed" : ""}` }, parts);
+  }
+  fresh._sig = sig;
+  if (node && document.activeElement === node) queueMicrotask(() => fresh.focus({ preventScroll: true }));
+  return fresh;
+}
+
+const cssId = (key) => key.replace(/[^\w-]/g, "_");
+
+function diffLines(diff) {
+  return String(diff)
+    .split("\n")
+    .filter((line) => !line.startsWith("+++") && !line.startsWith("---"))
+    .slice(0, 400)
+    .map((line) => el("div", { class: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "dim" : null, text: line || " " }));
+}
+
+// Elapsed time of running steps, once a second.
+setInterval(() => {
+  const now = Date.now();
+  for (const node of document.querySelectorAll("[data-since]")) node.textContent = elapsed(now - Number(node.dataset.since));
+}, 1000);
+
+// ---------------------------------------------------------------------------
+// Cards
+
+/**
+ * A card for a site or tab request (`permit`), an app-server approval or
+ * question (`approval`) or a question in a page (`ask`).
+ */
+function addCard(kind, id, data, threadId) {
+  const key = `${kind}:${id}`;
+  const existing = state.cards.get(key);
+  if (existing) {
+    existing.data = data;
+    existing.threadId = threadId ?? existing.threadId;
+    existing.version++;
+    return existing;
+  }
+  const card = { key, kind, id, data, threadId: threadId ?? null, at: Date.now(), settled: false, outcome: null, busy: false, error: null, version: 0 };
+  state.cards.set(key, card);
+  announce(t("statusWaiting"));
+  return card;
+}
+
+/** Settle a card from outside (an event); `own` when this page's answer settles it. */
+function settleCard(key, outcome, { own = false } = {}) {
+  const card = state.cards.get(key);
+  if (!card || card.settled) return;
+  // This page is answering it: its own reply says how, which the event may beat.
+  if (card.busy && !own) return;
+  card.settled = true;
+  card.outcome = outcome;
+  card.busy = false;
+  card.version++;
+  cardsChanged(card);
+}
+
+function cardsChanged(card) {
+  renderHeader();
+  if (state.view === "sessions") renderSessions();
+  if (state.view === "thread" && card?.threadId && card.threadId === state.current?.threadId) {
+    for (const turn of state.current.turns) markDirty(turn.id);
+  }
+}
+
+const threadOfSession = (sessionId) => state.browserSessions.find((session) => session.id === sessionId)?.thread ?? null;
+
+function cardBlock(card, node, { outside = false } = {}) {
+  const sig = `${card.version}:${card.settled}:${card.busy}:${card.error ?? ""}`;
+  if (node?._sig === sig && node._card === card) return node;
+  const fresh = cardElement(card, { outside });
+  fresh._sig = sig;
+  fresh._card = card;
+  // A card that was already on screen keeps its armed state.
+  if (node?._armedAt) {
+    fresh._armedAt = node._armedAt;
+    if (node.classList.contains("armed")) fresh.classList.add("armed");
+  }
+  if (node && node.contains(document.activeElement)) {
+    const focusKeyInside = document.activeElement.dataset.focus;
+    if (focusKeyInside) queueMicrotask(() => fresh.querySelector(`[data-focus="${CSS.escape(focusKeyInside)}"]`)?.focus({ preventScroll: true }));
+  }
+  return fresh;
+}
+
+/** Arm a card's guarded buttons ARM_DELAY_MS after it appears. */
+function arm(node) {
+  node._armedAt ??= performance.now() + ARM_DELAY_MS;
+  const left = node._armedAt - performance.now();
+  if (left <= 0) node.classList.add("armed");
+  else setTimeout(() => node.classList.add("armed"), left);
+}
+
+const outcomeLine = (ok, text) => el("div", { class: "done" }, [icon(ok ? "check" : "x", 14), el("span", { class: "ellipsis", text, title: text })]);
+
+function choiceButton(card, { label, choice, primary = false, push = false, guarded = true, run }) {
+  return el("button", {
+    type: "button",
+    class: [primary ? "primary" : "", push ? "push" : ""].filter(Boolean).join(" ") || null,
+    text: label,
+    disabled: card.busy || null,
+    "data-guarded": guarded ? "" : null,
+    "data-choice": choice,
+    "data-focus": `${card.key}:${choice}`,
+    "aria-describedby": guarded ? `hint-${cssId(card.key)}` : null,
+    onclick: () => answerCard(card, run),
   });
 }
 
-const events = [];
-port.onMessage.addListener((message) => {
-  if (message.id !== undefined) {
-    const waiter = waiting.get(message.id);
-    if (!waiter) return;
-    waiting.delete(message.id);
-    if (message.ok) waiter.resolve(message.value);
-    else waiter.reject(Object.assign(new Error(message.message), { code: message.code }));
+async function answerCard(card, run) {
+  if (card.busy || card.settled) return;
+  card.busy = true;
+  card.error = null;
+  card.version++;
+  cardsChanged(card);
+  try {
+    const outcome = await run();
+    if (outcome === false) throw new Error(t("outcomeGone"));
+    settleCard(card.key, outcome, { own: true });
+  } catch (error) {
+    card.busy = false;
+    card.error = errorText(error);
+    card.version++;
+    cardsChanged(card);
+  }
+}
+
+function tabRef(card, tab) {
+  if (!tab) return null;
+  const title = tab.title || tab.url;
+  return el("div", { class: "tabref" }, [
+    el("span", { class: "fav" }, [icon("globe", 12)]),
+    el("span", { class: "grow ellipsis", title: tab.url }, [document.createTextNode(title), tab.host ? el("span", { class: "muted", text: ` ${tab.host}` }) : null]),
+    el("button", { type: "button", class: "ghost", text: t("cardSwitchTab"), "data-focus": `${card.key}:tab`, onclick: () => call("tab.focus", { tabId: card.data.tabId }).catch(() => {}) }),
+  ]);
+}
+
+function cardElement(card, { outside = false } = {}) {
+  const { kind, data } = card;
+  const titleId = `title-${cssId(card.key)}${outside ? "-o" : ""}`;
+  const parts = [];
+  let title;
+  let guarded = false;
+  const from = outside ? sessionNameOfCard(card) : null;
+  if (kind === "permit" && data.kind === "site") {
+    title = outside ? t("permitSiteHeading", from) : t("cardSiteTitle");
+  } else if (kind === "permit") {
+    title = outside ? t("permitTabHeading", from) : t("cardTabTitle");
+  } else if (kind === "approval" && data.method === "item/commandExecution/requestApproval") {
+    title = t("cardCommandTitle");
+  } else if (kind === "approval" && data.method === "item/fileChange/requestApproval") {
+    title = t("cardFileTitle");
+  } else if (kind === "approval") {
+    title = data.questions?.[0]?.question || data.questions?.[0]?.header || t("cardQuestionTitle");
+  } else {
+    title = data.message;
+  }
+  parts.push(el("div", { class: "title", id: titleId, text: title }));
+  if (outside && from && kind !== "permit") parts.push(el("p", { class: "from", text: t("cardFrom", from) }));
+
+  if (card.settled) {
+    parts.push(outcomeLine(card.outcome?.ok !== false, card.outcome?.text ?? t("outcomeElsewhere")));
+    const node = el("div", { class: "card settled", role: "group", "aria-labelledby": titleId, "data-card": card.key }, parts);
+    return node;
+  }
+
+  if (kind === "permit" && data.kind === "site") {
+    guarded = true;
+    const extras = siteExtras(data.origin ?? "");
+    parts.push(el("div", { class: "detail host" }, [el("div", { text: data.host ?? data.origin }), extras.text ? el("div", { class: extras.insecure ? "extra warn" : "extra muted", text: extras.text }) : null]));
+    parts.push(el("p", { class: "reason", text: t("permitSiteBody") }));
+    const answer = (choice, label) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice !== "deny", text: `${label} · ${data.host ?? data.origin}` });
+    parts.push(
+      el("div", { class: "actions" }, [
+        choiceButton(card, { label: t("permitAllowSession"), choice: "session", primary: true, run: answer("session", t("permitAllowSession")) }),
+        choiceButton(card, { label: t("permitAllowAlways"), choice: "always", run: answer("always", t("permitAllowAlways")) }),
+        choiceButton(card, { label: t("permitDeny"), choice: "deny", push: true, run: answer("deny", t("permitDeny")) }),
+      ]),
+    );
+  } else if (kind === "permit") {
+    guarded = true;
+    const url = data.tab?.url ?? "";
+    const extras = siteExtras(url);
+    let path = "";
+    try {
+      const parsed = new URL(url);
+      path = `${parsed.pathname}${parsed.search}`.replace(/^\/$/, "");
+    } catch {}
+    parts.push(
+      el("div", { class: "detail host" }, [
+        el("div", { text: data.host || shortUrl(url) || url }),
+        data.tab?.title ? el("div", { class: "page", text: data.tab.title }) : null,
+        extras.text || path ? el("div", { class: "extra" }, [extras.text ? el("span", { class: extras.insecure ? "warn" : "muted", text: extras.text }) : null, extras.text && path ? document.createTextNode(" · ") : null, path ? el("span", { class: "muted", text: path }) : null]) : null,
+      ]),
+    );
+    parts.push(el("p", { class: "reason", text: t("permitTabBody") }));
+    const answer = (choice) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice === "yes", text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") });
+    parts.push(el("div", { class: "actions" }, [choiceButton(card, { label: t("permitTabYes"), choice: "yes", primary: true, run: answer("yes") }), choiceButton(card, { label: t("permitTabNo"), choice: "no", push: true, run: answer("no") })]));
+  } else if (kind === "approval" && data.method !== "item/tool/requestUserInput") {
+    guarded = true;
+    const command = data.method === "item/commandExecution/requestApproval";
+    const subject = command ? data.command ?? "" : tildePath(data.grantRoot ?? "");
+    const folder = data.cwd ? tildePath(data.cwd) : "";
+    parts.push(el("div", { class: "detail" }, [el("div", { text: command ? `$ ${subject}` : subject }), command && folder ? el("div", { class: "dim", text: t("cardCommandIn", folder) }) : null]));
+    if (data.reason && data.reason !== "needs your approval") parts.push(el("p", { class: "reason", text: data.reason }));
+    const decide = (decision, label) => () => call("approval.answer", { requestId: data.requestId, decision }).then((ok) => ok && { ok: decision !== "decline", text: `${label}${subject ? ` · ${command ? subject : subject}` : ""}` });
+    const yes = command ? t("cardRun") : t("cardAllow");
+    parts.push(
+      el("div", { class: "actions" }, [
+        choiceButton(card, { label: yes, choice: "accept", primary: true, run: decide("accept", yes) }),
+        choiceButton(card, { label: t("cardAllowSession"), choice: "acceptForSession", run: decide("acceptForSession", t("cardAllowSession")) }),
+        choiceButton(card, { label: t("cardDont"), choice: "decline", push: true, run: decide("decline", t("cardDont")) }),
+      ]),
+    );
+  } else if (kind === "approval") {
+    parts.push(...questionParts(card));
+  } else {
+    parts.push(...askParts(card));
+  }
+  if (card.error) parts.push(el("p", { class: "error", role: "alert", text: t("cardFailed", card.error) }));
+  if (guarded) parts.push(el("p", { class: "key-hint hint", id: `hint-${cssId(card.key)}`, role: "status", text: t("cardMouseOnly") }));
+  const node = el("div", { class: `card${guarded ? " guarded" : ""}`, role: "group", "aria-labelledby": titleId, "data-card": card.key }, parts);
+  if (guarded) arm(node);
+  return node;
+}
+
+function sessionNameOfCard(card) {
+  if (card.kind === "permit") return card.data.label || t("sessionUnnamed");
+  const thread = card.threadId ? threadById(card.threadId) : null;
+  if (thread) return threadName(thread);
+  const session = card.data.sessionId ? state.browserSessions.find((entry) => entry.id === card.data.sessionId) : null;
+  return session ? sessionName(session) : t("sessionUnnamed");
+}
+
+function questionParts(card) {
+  const questions = card.data.questions ?? [];
+  const answers = {};
+  const parts = [];
+  const send = () => call("approval.answer", { requestId: card.data.requestId, answers }).then((ok) => ok && { ok: true, text: t("outcomeAnswered", Object.values(answers).map((entry) => entry.answers.join(", ")).join(" · ")) });
+  questions.forEach((question, index) => {
+    if (index > 0 || (question.header && question.question)) parts.push(el("p", { class: "reason", text: index > 0 ? question.question : question.header }));
+    const options = (question.options ?? []).filter((option) => option.label);
+    if (options.length) {
+      parts.push(
+        el(
+          "div",
+          { class: "actions options" },
+          options.map((option) =>
+            el("button", {
+              type: "button",
+              text: option.label,
+              title: option.description ?? null,
+              "data-focus": `${card.key}:opt:${index}:${option.label}`,
+              disabled: card.busy || null,
+              onclick: () => {
+                answers[question.id] = { answers: [option.label] };
+                if (questions.length === 1) answerCard(card, send);
+              },
+            }),
+          ),
+        ),
+      );
+    }
+    if (question.isOther || !options.length) {
+      const input = el("input", { type: "text", class: "answer", placeholder: t("bannerTextPlaceholder"), "aria-label": question.question || t("bannerTextPlaceholder"), "data-focus": `${card.key}:text:${index}` });
+      input.addEventListener("input", () => (answers[question.id] = { answers: input.value.trim() ? [input.value.trim()] : [] }));
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229 && input.value.trim()) {
+          event.preventDefault();
+          answerCard(card, send);
+        }
+      });
+      parts.push(el("div", { class: "answer-row" }, [input]));
+    }
+  });
+  parts.push(
+    el("div", { class: "actions" }, [
+      el("button", { type: "button", class: "primary", text: t("bannerSend"), "data-focus": `${card.key}:send`, disabled: card.busy || null, onclick: () => answerCard(card, send) }),
+      el("button", { type: "button", class: "push", text: t("cardSkip"), "data-focus": `${card.key}:skip`, disabled: card.busy || null, onclick: () => answerCard(card, () => call("approval.answer", { requestId: card.data.requestId, answers: {} }).then((ok) => ok && { ok: false, text: t("cardSkip") })) }),
+    ]),
+  );
+  return parts;
+}
+
+function askParts(card) {
+  const { data } = card;
+  const parts = [];
+  const answer = (payload, text, ok = true) => () => call("ask.answer", { id: data.id, ...payload }).then((done) => done && { ok, text });
+  if (data.mode === "element") parts.push(el("p", { class: "reason", text: t("cardPickInPage") }));
+  parts.push(tabRef(card, data.tab));
+  const cannot = el("button", { type: "button", class: "push", text: t("bannerCannot"), "data-focus": `${card.key}:cancel`, disabled: card.busy || null, onclick: () => answerCard(card, answer({ kind: "cancel" }, t("bannerCannot"), false)) });
+  if (data.mode === "continue") {
+    parts.push(el("div", { class: "actions" }, [el("button", { type: "button", class: "primary", text: t("bannerContinue"), "data-focus": `${card.key}:continue`, disabled: card.busy || null, onclick: () => answerCard(card, answer({ kind: "continue" }, t("bannerContinue"))) }), cannot]));
+  } else if (data.mode === "text") {
+    const input = el("input", { type: "text", class: "answer", placeholder: t("bannerTextPlaceholder"), "aria-label": data.message, "data-focus": `${card.key}:text` });
+    const send = () => {
+      const text = input.value.trim();
+      if (!text) return input.focus();
+      answerCard(card, answer({ kind: "text", text }, t("outcomeAnswered", text)));
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        send();
+      }
+    });
+    parts.push(el("div", { class: "answer-row" }, [input]));
+    parts.push(el("div", { class: "actions" }, [el("button", { type: "button", class: "primary", text: t("bannerSend"), "data-focus": `${card.key}:send`, disabled: card.busy || null, onclick: send }), cannot]));
+  } else {
+    parts.push(el("div", { class: "actions" }, [cannot]));
+  }
+  return parts;
+}
+
+/** A click from a pointing device the person moved: not a script's, not the keyboard's. */
+const pointerClick = (event) => event.isTrusted && (event.pointerType === "mouse" || event.pointerType === "pen" || event.pointerType === "touch" || event.detail > 0);
+
+// Guarded buttons: a pointer click after the card armed, nothing else.
+document.addEventListener(
+  "click",
+  (event) => {
+    const button = event.target.closest?.("button[data-guarded]");
+    if (!button) return;
+    const card = button.closest(".card");
+    const armed = card?._armedAt != null && performance.now() >= card._armedAt;
+    if (pointerClick(event) && armed) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!pointerClick(event)) emphasiseHint(card);
+  },
+  true,
+);
+
+// Keys never answer a guarded card: Enter or Space on a focused button would otherwise click it.
+for (const type of ["keydown", "keypress", "keyup"]) {
+  document.addEventListener(
+    type,
+    (event) => {
+      if (!event.target.closest?.("button[data-guarded]")) return;
+      if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+        event.preventDefault();
+        if (type === "keydown") emphasiseHint(event.target.closest(".card"));
+      }
+    },
+    true,
+  );
+}
+
+function emphasiseHint(card) {
+  const hint = card?.querySelector(".key-hint");
+  if (!hint) return;
+  card.classList.add("hinted");
+  hint.classList.add("alert");
+  // Setting the text again makes screen readers announce it once more.
+  hint.textContent = t("cardMouseOnly");
+}
+
+// ---------------------------------------------------------------------------
+// Composer
+
+const input = () => $("#input");
+
+function composerMode() {
+  const current = state.view === "thread" ? state.current : null;
+  if (!current) return "new";
+  if (!current.owned) return "readonly";
+  return isRunning(current.threadId) ? "running" : "idle";
+}
+
+function renderComposer() {
+  const mode = composerMode();
+  if (mode === "readonly") return;
+  const field = input();
+  const running = mode === "running";
+  field.placeholder = running ? t("composerMore") : t("composerAsk");
+  field.setAttribute("aria-label", field.placeholder);
+  $("#send").classList.toggle("hidden", running);
+  $("#stop").classList.toggle("hidden", !running);
+  $("#steer").classList.toggle("hidden", !running);
+  // The folder: a menu before the session starts, its name after.
+  const cwd = mode === "new" ? state.folder : state.current?.thread?.cwd ?? threadById(state.current?.threadId)?.cwd ?? null;
+  $("#folder").classList.toggle("hidden", mode !== "new");
+  $("#folder-static").classList.toggle("hidden", mode === "new" || !cwd);
+  $("#folder-label").textContent = cwd ? folderName(cwd) : t("composerChooseFolder");
+  $("#folder").title = cwd ? tildePath(cwd) : t("composerChooseFolder");
+  $("#folder").setAttribute("aria-label", cwd ? t("composerFolderLabel", tildePath(cwd)) : t("composerChooseFolder"));
+  $("#folder-static-label").textContent = cwd ? folderName(cwd) : "";
+  $("#folder-static").title = cwd ? tildePath(cwd) : "";
+  // Pointing needs a browser session of this conversation.
+  const canPoint = mode !== "new" && sessionsOfThread(state.current.threadId).some((session) => !session.stopped);
+  const point = $("#point");
+  point.setAttribute("aria-disabled", canPoint ? "false" : "true");
+  point.title = canPoint ? (state.pointing ? t("composerPointing") : "") : t("composerPointUnavailable");
+  point.classList.toggle("on", state.pointing);
+  renderAttachments();
+}
+
+function renderAttachments() {
+  const box = $("#attachments");
+  const notes = state.view === "thread" && state.current ? state.notes.get(state.current.threadId) ?? [] : [];
+  box.replaceChildren(
+    ...notes.map((note, index) =>
+      el("div", { class: "attach" }, [
+        icon("point", 14),
+        el("div", { class: "grow" }, [el("div", { class: "t ellipsis", text: note.description || note.line, title: note.description }), note.url ? el("div", { class: "muted ellipsis", text: shortUrl(note.url), title: note.url }) : null, note.text ? el("div", { class: "ellipsis", text: note.text }) : null]),
+        el("button", {
+          type: "button",
+          class: "icon",
+          title: t("composerRemoveAttachment"),
+          "aria-label": t("composerRemoveAttachment"),
+          onclick: () => {
+            const list = state.notes.get(state.current.threadId) ?? [];
+            list.splice(index, 1);
+            call("notes.take", { sessionId: note.sessionId }).catch(() => {});
+            renderAttachments();
+            input().focus();
+          },
+        }, [icon("x", 14)]),
+      ]),
+    ),
+  );
+  box.classList.toggle("hidden", !notes.length);
+}
+
+function renderReadonly() {
+  const bar = $("#readonly");
+  const current = state.current;
+  if (state.view !== "thread" || !current || current.owned) return;
+  const sessions = sessionsOfThread(current.threadId);
+  const button = $("#readonly-stop");
+  const anyLive = sessions.some((session) => !session.stopped);
+  button.classList.toggle("hidden", !sessions.length);
+  button.textContent = anyLive ? t("panelStop") : t("panelResume");
+  button.dataset.action = anyLive ? "stop" : "resume";
+  const name = threadName(current.thread ?? threadById(current.threadId));
+  button.setAttribute("aria-label", t(anyLive ? "panelStopLabel" : "panelResumeLabel", name));
+  bar.querySelector(".readonly-text").textContent = t("terminalNote");
+}
+
+function autosize() {
+  const field = input();
+  field.style.height = "auto";
+  field.style.height = `${Math.min(field.scrollHeight, 220)}px`;
+}
+
+function showComposerError(error) {
+  const node = $("#composer-error");
+  node.textContent = error ? folderError(error) ?? t("errorLine", errorText(error)) : "";
+  node.classList.toggle("hidden", !error);
+}
+
+function folderError(error) {
+  return { folder_not_found: t("folderNotFound"), not_a_folder: t("folderNotAFolder"), folder_refused: t("folderRefused") }[error?.code] ?? null;
+}
+
+/** Codes that mean the app server cannot be used at all (failureFor has their fix). */
+const SERVER_FAILURES = new Set(["server_not_running", "engine_not_uac", "server_start_failed", "server_unauthorized", "not_signed_in", "extension_too_old", "timeout"]);
+
+let sending = false;
+async function submit() {
+  if (sending) return;
+  const field = input();
+  const typed = field.value.replace(/\s+$/, "");
+  const mode = composerMode();
+  const current = state.current;
+  const notes = mode !== "new" ? state.notes.get(current.threadId) ?? [] : [];
+  if (!typed.trim() && !notes.length) return;
+  sending = true;
+  showComposerError(null);
+  try {
+    if (mode === "new") {
+      if (!state.folder) {
+        showComposerError({ message: t("composerNeedsFolder") });
+        openFolderMenu();
+        return;
+      }
+      const checked = await call("folder.check", { path: state.folder });
+      const started = await call("thread.start", { cwd: checked.path });
+      const thread = { ...started.thread, cwd: started.cwd ?? checked.path, owned: true, preview: started.thread?.preview || typed.slice(0, 200) };
+      state.threads.list = [thread, ...state.threads.list.filter((entry) => entry.id !== thread.id)];
+      const fresh = newCurrent(thread.id, { owned: true, thread });
+      fresh.loaded = true;
+      state.current = fresh;
+      store("session", { [VIEW_KEY]: thread.id });
+      resetFeed();
+      setView("thread");
+      await sendTurn(fresh, typed, [], { first: true });
+    } else if (mode === "running") {
+      const text = withNotes(notes, typed);
+      await takeNotes(current, notes);
+      addLocalUser(current, text, state.running.get(current.threadId));
+      field.value = "";
+      autosize();
+      await call("turn.steer", { threadId: current.threadId, text, expectedTurnId: state.running.get(current.threadId) ?? undefined });
+    } else {
+      await sendTurn(current, typed, notes);
+    }
+  } catch (error) {
+    // A server that is gone is shown once, with its fix, where the lists are; not again under the box.
+    if (SERVER_FAILURES.has(error.code)) state.serverError = { code: error.code, message: errorText(error) };
+    else showComposerError(error);
+    if (error.code === "folder_not_found" || error.code === "folder_refused" || error.code === "not_a_folder") openFolderMenu();
+    else if (state.view === "thread" && current) dropLocal(state.current);
+    if (!input().value) input().value = typed;
+  } finally {
+    sending = false;
+    autosize();
+  }
+}
+
+const withNotes = (notes, text) => (notes.length ? `${notes.map((note) => note.line).join("\n")}\n\n${text}` : text);
+
+async function takeNotes(current, notes) {
+  if (!notes.length) return;
+  state.notes.delete(current.threadId);
+  for (const sessionId of new Set(notes.map((note) => note.sessionId))) await call("notes.take", { sessionId }).catch(() => {});
+  renderAttachments();
+}
+
+async function sendTurn(current, typed, notes, { first = false } = {}) {
+  const text = withNotes(notes, typed);
+  await takeNotes(current, notes);
+  const local = addLocalUser(current, text, null);
+  input().value = "";
+  autosize();
+  stick = true;
+  const { turnId } = await call("turn.send", { threadId: current.threadId, text });
+  if (turnId) {
+    if (!state.running.get(current.threadId)) state.running.set(current.threadId, turnId);
+    // The local turn becomes the real one unless the server's notifications already made it.
+    const real = current.turns.find((turn) => turn.id === turnId);
+    if (real) {
+      current.turns = current.turns.filter((turn) => turn !== local);
+      const user = local.items[0];
+      if (!real.items.some((item) => item.type === "userMessage")) real.items.unshift(user);
+    } else {
+      local.id = turnId;
+      local.local = false;
+      const section = $("#feed")._turns.get(local.key);
+      if (section) {
+        $("#feed")._turns.delete(local.key);
+        $("#feed")._turns.set(turnId, section);
+        section.dataset.turn = turnId;
+      }
+    }
+    if (first) await showKeepGoing(current, turnId);
+    markDirty(turnId);
+  }
+  renderComposer();
+  announce(t("statusWorking"));
+}
+
+async function showKeepGoing(current, turnId) {
+  try {
+    const stored = await chrome.storage.local.get(KEEP_GOING_KEY);
+    if (stored[KEEP_GOING_KEY]) return;
+    await chrome.storage.local.set({ [KEEP_GOING_KEY]: true });
+  } catch {
     return;
   }
-  events.push(message);
-  const { event, data } = message;
-  if (event === "notification") {
-    const threadId = data.params?.threadId;
-    if (data.method === "item/agentMessage/delta") log(`[${threadId?.slice(0, 8)}] ${data.params.delta}`);
-    else if (data.method === "turn/started") running.set(threadId, data.params.turn?.id ?? data.params.turnId);
-    else if (data.method === "turn/completed") {
-      running.delete(threadId);
-      log(`[${threadId?.slice(0, 8)}] turn ${data.stoppedByUser ? "stopped" : data.params.turn?.status}`);
-    } else if (data.method === "item/completed") log(`[${threadId?.slice(0, 8)}] ${data.params.item?.type} ${data.params.item?.command ?? data.params.item?.text ?? ""}`.slice(0, 300));
-  } else if (event === "activity") {
-    log(`browser: ${data.text}${data.status === "error" ? ` (failed: ${data.error?.message})` : ""}${data.issues?.console ? ` · ${data.issues.console} console error(s)` : ""}`);
-  } else if (event === "approval") {
-    renderApprovals();
-  } else {
-    log(`${event}: ${JSON.stringify(data).slice(0, 300)}`);
-  }
-});
+  current.keepGoingTurn = turnId;
+}
 
-async function renderApprovals() {
-  const { approvals } = await call("snapshot");
-  const box = $("#approvals");
-  box.replaceChildren();
-  for (const approval of approvals) {
-    const row = document.createElement("p");
-    row.textContent = `${approval.method}: ${approval.command ?? approval.questions?.[0]?.question ?? ""} `;
-    for (const decision of ["accept", "decline"]) {
-      const button = document.createElement("button");
-      button.textContent = decision;
-      button.dataset.request = approval.requestId;
-      button.dataset.decision = decision;
-      button.onclick = () => call("approval.answer", { requestId: approval.requestId, decision }).then(renderApprovals, (error) => log(`answer failed: ${error.message}`));
-      row.append(button);
+let localSeq = 0;
+/** The user's message at once, before the server echoes it. */
+function addLocalUser(current, text, turnId) {
+  const now = Date.now();
+  const item = { type: "userMessage", id: `local-${++localSeq}`, content: [{ type: "text", text }], at: now, done: true, local: true };
+  if (turnId) {
+    const turn = current.turns.find((entry) => entry.id === turnId);
+    if (turn) {
+      turn.items.push(item);
+      markDirty(turn.id);
+      return turn;
     }
-    box.append(row);
+  }
+  const key = `local-turn-${localSeq}`;
+  const turn = { id: key, key, local: true, status: "inProgress", startedAt: now, completedAt: null, items: [item], stoppedByUser: false };
+  current.turns.push(turn);
+  markDirty(key);
+  return turn;
+}
+
+function dropLocal(current) {
+  if (!current) return;
+  // A message that did not go out leaves the conversation (its text goes back into the field).
+  current.turns = current.turns.filter((turn) => !turn.local);
+  for (const turn of current.turns) {
+    const kept = turn.items.filter((item) => !item.local);
+    if (kept.length !== turn.items.length) {
+      turn.items = kept;
+      dirty.add(turn.id);
+    }
+  }
+  flush();
+}
+
+async function stopTurn(button) {
+  const current = state.current;
+  if (!current) return;
+  await runButton(button, () => call("turn.stop", { threadId: current.threadId, turnId: state.running.get(current.threadId) ?? undefined }));
+}
+
+/** Run `fn` from `button`: disabled until it settles, one press is one action; a failure shows by the composer or the tab section. */
+async function runButton(button, fn, { where = "#composer-error" } = {}) {
+  if (button?.disabled) return null;
+  if (button) button.disabled = true;
+  try {
+    return await fn();
+  } catch (error) {
+    const node = state.view === "sessions" ? $("#tab-error") : $(where);
+    node.textContent = t("errorLine", errorText(error));
+    node.classList.remove("hidden");
+    return null;
+  } finally {
+    if (button?.isConnected) button.disabled = false;
   }
 }
 
-async function refreshThreads() {
-  const listed = await call("threads.list", {});
-  $("#recent").replaceChildren(...listed.recentCwds.map((cwd) => Object.assign(document.createElement("option"), { value: cwd })));
-  const selected = $("#thread").value;
-  $("#thread").replaceChildren(...listed.data.map((thread) => Object.assign(document.createElement("option"), { value: thread.id, textContent: `${thread.owned ? "panel" : "terminal"} · ${thread.preview || thread.id.slice(0, 8)} · ${thread.cwd}` })));
-  if (selected) $("#thread").value = selected;
+// --- folder menu --------------------------------------------------------------
+
+function folderChoices() {
+  const list = [...state.threads.recentCwds];
+  if (state.folder && !list.includes(state.folder)) list.unshift(state.folder);
+  return list.slice(0, 8);
 }
 
-const guard = (fn) => () => fn().catch((error) => log(`error ${error.code}: ${error.message}`));
+function openFolderMenu() {
+  const menu = $("#folder-menu");
+  const choices = folderChoices();
+  const items = choices.map((path) =>
+    el(
+      "button",
+      {
+        type: "button",
+        class: `item${path === state.folder ? " on" : ""}`,
+        role: "menuitemradio",
+        "aria-checked": path === state.folder ? "true" : "false",
+        "data-path": path,
+        onclick: () => chooseFolder(path),
+      },
+      [icon("folder", 14), el("div", { class: "grow" }, [el("div", { class: "ellipsis", text: folderName(path) }), el("div", { class: "path ellipsis", text: tildePath(path), title: path })]), path === state.folder ? icon("check", 14, "tick") : null],
+    ),
+  );
+  const field = el("input", { type: "text", id: "folder-path", class: "field", placeholder: t("folderPathPlaceholder"), "aria-label": t("folderPathPlaceholder"), spellcheck: "false", autocomplete: "off" });
+  field.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    const typed = field.value.trim();
+    if (!typed) return;
+    const error = $("#folder-error");
+    error.classList.add("hidden");
+    try {
+      const { path } = await call("folder.check", { path: typed });
+      chooseFolder(path);
+    } catch (failure) {
+      error.textContent = folderError(failure) ?? (failure.code === "invalid_params" ? t("folderNotAbsolute") : t("errorLine", errorText(failure)));
+      error.classList.remove("hidden");
+    }
+  });
+  menu.replaceChildren(
+    el("div", { class: "label", id: "folder-menu-label", text: t("folderMenuLabel") }),
+    choices.length ? el("div", { class: "items", role: "menu", "aria-labelledby": "folder-menu-label" }, items) : el("p", { class: "note", text: t("folderNoRecent") }),
+    el("div", { class: "sep" }),
+    el("div", { class: "pathbox" }, [field, el("p", { id: "folder-error", class: "error hidden", role: "alert" })]),
+    el("p", { class: "note", text: t("folderNote") }),
+  );
+  menu.classList.remove("hidden");
+  $("#folder").setAttribute("aria-expanded", "true");
+  $("#folder").classList.add("on");
+  (menu.querySelector(".item.on") ?? menu.querySelector(".item") ?? field).focus();
+}
 
-$("#start").onclick = guard(async () => {
-  const { path } = await call("folder.check", { path: $("#cwd").value });
-  const started = await call("thread.start", { cwd: path });
-  await refreshThreads();
-  $("#thread").value = started.thread.id;
-  log(`started ${started.thread.id} in ${started.cwd} (${started.model})`);
-});
-$("#send").onclick = guard(async () => {
-  const threadId = $("#thread").value;
-  const text = $("#text").value;
-  if (running.has(threadId)) await call("turn.steer", { threadId, text });
-  else await call("turn.send", { threadId, text });
-  $("#text").value = "";
-});
-$("#stop").onclick = guard(() => call("turn.stop", { threadId: $("#thread").value }));
-$("#watch").onclick = guard(async () => log(await call("thread.watch", { threadId: $("#thread").value })));
-$("#history").onclick = guard(async () => {
-  const page = await call("history.page", { threadId: $("#thread").value, limit: 5 });
-  for (const turn of page.data) log(`turn ${turn.id.slice(0, 8)}: ${turn.items.map((item) => item.text ?? item.command ?? item.type).join(" | ").slice(0, 300)}`);
+function closeFolderMenu({ focus = false } = {}) {
+  const menu = $("#folder-menu");
+  if (menu.classList.contains("hidden")) return;
+  menu.classList.add("hidden");
+  $("#folder").setAttribute("aria-expanded", "false");
+  $("#folder").classList.remove("on");
+  if (focus) $("#folder").focus();
+}
+
+function chooseFolder(path) {
+  state.folder = path;
+  store("local", { [FOLDER_KEY]: path });
+  closeFolderMenu();
+  showComposerError(null);
+  renderComposer();
+  input().focus();
+}
+
+// ---------------------------------------------------------------------------
+// Events from the worker
+
+function onNotification(data) {
+  const params = data?.params ?? {};
+  const threadId = params.threadId;
+  if (!threadId) return;
+  if (data.method === "turn/started") {
+    state.running.set(threadId, params.turn?.id ?? params.turnId ?? true);
+    listsChanged();
+  } else if (data.method === "turn/completed") {
+    state.running.delete(threadId);
+    const thread = threadById(threadId);
+    if (thread) thread.updatedAt = Math.floor(Date.now() / 1000);
+    listsChanged();
+  } else if (data.method === "thread/name/updated" && threadById(threadId)) {
+    threadById(threadId).name = params.name ?? params.threadName ?? null;
+    listsChanged();
+  }
+  const current = state.current;
+  if (!current || current.threadId !== threadId) return;
+  if (data.method === "item/started" || data.method === "item/completed") {
+    // The server's echo of a message shown at once replaces it.
+    const item = params.item;
+    if (item?.type === "userMessage") {
+      for (const turn of current.turns) {
+        const before = turn.items.length;
+        turn.items = turn.items.filter((existing) => !(existing.local && existing.type === "userMessage" && splitPointed(existing.content?.[0]?.text).text.trim() === splitPointed(item.content?.map((part) => part.text ?? "").join("\n")).text.trim()));
+        if (turn.local && turn.items.length < before) {
+          current.turns = current.turns.filter((entry) => entry !== turn);
+          const feed = $("#feed");
+          feed._turns.get(turn.id)?.remove();
+          feed._turns.delete(turn.id);
+        }
+      }
+    }
+  }
+  const changed = applyNotification(current.turns, data.method, params, { stoppedByUser: Boolean(data.stoppedByUser) });
+  if (data.method === "turn/started" && current.turns.at(-1)?.id === changed.turnId) {
+    // A turn the panel started shows the message it sent until the server echoes it.
+    const local = current.turns.find((turn) => turn.local);
+    if (local) {
+      const real = current.turns.find((turn) => turn.id === changed.turnId);
+      real.items.unshift(...local.items);
+      real.startedAt = Math.min(real.startedAt ?? Infinity, local.startedAt);
+      current.turns = current.turns.filter((turn) => turn !== local);
+      const feed = $("#feed");
+      feed._turns.get(local.id)?.remove();
+      feed._turns.delete(local.id);
+    }
+  }
+  if (data.method === "turn/completed") announce(data.stoppedByUser ? t("statusStopped") : t("statusDone"));
+  if (data.method === "turn/started" && !current.owned) announce(t("statusWorking"));
+  if (changed.turnId) markDirty(changed.turnId);
+  if (data.method === "turn/started" || data.method === "turn/completed") renderComposer();
+}
+
+const listsChanged = debounce(() => {
+  if (state.view === "ready") renderReady();
+  if (state.view === "sessions") renderSessions();
+  if (state.view === "thread") {
+    renderComposer();
+    renderReadonly();
+  }
+}, 80);
+
+function onActivity(entry) {
+  const current = state.current;
+  if (!current || !entry?.threadId || entry.threadId !== current.threadId) return;
+  current.entries.set(entry.seq, entry);
+  // Lines go to the turn that was running when they happened.
+  const owner = [...current.turns].reverse().find((turn) => turn.startedAt != null && turn.startedAt <= entry.at) ?? current.turns.at(-1);
+  if (owner) markDirty(owner.id);
+}
+
+function onApproval(data) {
+  if (data.action === "added") {
+    const approval = data.approval;
+    const card = addCard("approval", approval.requestId, approval, approval.threadId);
+    cardsChanged(card);
+  } else if (data.action === "resolved") {
+    const key = `approval:${data.requestId}`;
+    const card = state.cards.get(key);
+    if (!card || card.settled) return;
+    if (data.reason === "answered" && data.answer?.decision) {
+      const decision = data.answer.decision;
+      const label = { accept: card.data.method === "item/commandExecution/requestApproval" ? t("cardRun") : t("cardAllow"), acceptForSession: t("cardAllowSession"), decline: t("cardDont"), cancel: t("cardDont") }[decision];
+      settleCard(key, { ok: decision.startsWith("accept"), text: label });
+    } else if (data.reason === "answered" && data.answer?.answers) settleCard(key, { ok: true, text: t("outcomeElsewhere") });
+    else settleCard(key, { ok: data.reason === "answered", text: data.reason === "answered" ? t("outcomeElsewhere") : t("outcomeGone") });
+  }
+}
+
+function permitChoiceText(request, choice) {
+  if (request.kind === "tab") return { ok: choice === "yes", text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") };
+  const label = { session: t("permitAllowSession"), always: t("permitAllowAlways"), deny: t("permitDeny") }[choice] ?? t("outcomeElsewhere");
+  return { ok: choice !== "deny", text: `${label} · ${request.host ?? request.origin}` };
+}
+
+function syncPermits(pending, answered = []) {
+  const live = new Set();
+  for (const request of pending) {
+    live.add(`permit:${request.id}`);
+    const card = addCard("permit", request.id, request, threadOfSession(request.sessionId));
+    cardsChanged(card);
+  }
+  for (const card of state.cards.values()) {
+    if (card.kind !== "permit" || card.settled || live.has(card.key)) continue;
+    const choice = answered.find((entry) => entry.id === card.id)?.choice;
+    settleCard(card.key, choice ? permitChoiceText(card.data, choice) : { ok: false, text: t("outcomeGone") });
+  }
+}
+
+function onAsks(data) {
+  if (data.action === "added") {
+    const card = addCard("ask", data.ask.id, data.ask, data.ask.threadId ?? threadOfSession(data.ask.sessionId));
+    cardsChanged(card);
+  } else if (data.action === "resolved") {
+    const key = `ask:${data.id}`;
+    const card = state.cards.get(key);
+    if (!card || card.settled) return;
+    const outcome = data.outcome ?? {};
+    const text =
+      outcome.kind === "continue" ? t("bannerContinue") : outcome.kind === "text" ? t("outcomeAnswered", outcome.text ?? "") : outcome.kind === "picked" ? t("outcomePicked", outcome.description ?? "") : outcome.kind === "cancel" ? t("bannerCannot") : t("outcomeGone");
+    settleCard(key, { ok: ["continue", "text", "picked"].includes(outcome.kind), text });
+  }
+}
+
+function syncAsks(asks) {
+  const live = new Set(asks.map((ask) => `ask:${ask.id}`));
+  for (const ask of asks) addCard("ask", ask.id, ask, ask.threadId ?? threadOfSession(ask.sessionId));
+  for (const card of state.cards.values()) if (card.kind === "ask" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, text: t("outcomeGone") });
+}
+
+function syncApprovals(approvals) {
+  const live = new Set(approvals.map((approval) => `approval:${approval.requestId}`));
+  for (const approval of approvals) addCard("approval", approval.requestId, approval, approval.threadId);
+  for (const card of state.cards.values()) if (card.kind === "approval" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, text: t("outcomeGone") });
+}
+
+function onNote(data) {
+  if (data.action === "added") {
+    if (!data.threadId) return;
+    const list = state.notes.get(data.threadId) ?? [];
+    list.push(data);
+    state.notes.set(data.threadId, list);
+    state.pointing = false;
+  } else if (data.action === "taken" && data.threadId) {
+    // Delivered with the agent's next action: no longer the user's to send.
+    state.notes.set(data.threadId, (state.notes.get(data.threadId) ?? []).filter((note) => note.sessionId !== data.sessionId));
+  }
+  if (state.view === "thread") renderComposer();
+}
+
+channel.onEvent((event, data) => {
+  switch (event) {
+    case "notification":
+      onNotification(data);
+      return;
+    case "activity":
+      onActivity(data);
+      return;
+    case "approval":
+      onApproval(data);
+      return;
+    case "permits":
+      syncPermits(data.pending ?? [], data.answered ?? []);
+      renderHeader();
+      if (state.view === "sessions") renderSessions();
+      return;
+    case "asks":
+      onAsks(data);
+      return;
+    case "note":
+      onNote(data);
+      return;
+    case "sessions":
+      state.browserSessions = Array.isArray(data) ? data : [];
+      for (const card of state.cards.values()) if (card.kind === "permit" && !card.threadId) card.threadId = threadOfSession(card.data.sessionId);
+      listsChanged();
+      refreshActiveTab();
+      return;
+    case "server":
+      onServer(data);
+      return;
+    case "host":
+      onHost(data);
+      return;
+  }
 });
 
-globalThis.panelApi = { call, events, renderApprovals, refreshThreads };
+function onServer(server) {
+  state.server = server;
+  if (server?.state === "connected") {
+    if (state.serverError) {
+      state.serverError = null;
+      loadThreads();
+      if (state.view === "ready") renderReady();
+    }
+  } else if (server?.state === "error" && server.error) {
+    state.serverError = server.error;
+    if (state.view === "ready") renderReady();
+  }
+}
 
-guard(async () => {
-  const snapshot = await call("hello");
-  log(`host ${snapshot.host.connected ? "connected" : "not connected"}; ${snapshot.approvals.length} approval(s) waiting`);
-  await call("connect");
-  await refreshThreads();
-  await renderApprovals();
-})();
+function onHost(host) {
+  const wasUp = state.host?.connected && state.host?.panel;
+  state.host = host;
+  const up = host?.connected && host?.panel;
+  if (up && !wasUp) {
+    // The host came (back): fetch everything again.
+    resync();
+  } else if (!up && wasUp) {
+    showHostProblem();
+  }
+}
+
+function showHostProblem() {
+  const host = state.host ?? {};
+  state.setupKind = "host";
+  state.setupCode = host.connected && !host.panel ? "host_too_old" : host.state;
+  if (host.state === "connecting" && !host.error) state.setupKind = "connecting";
+  setView("setup");
+}
+
+// ---------------------------------------------------------------------------
+// Starting, and coming back after the worker or the host restarted
+
+async function loadThreads() {
+  state.threads.loading = true;
+  try {
+    const listed = await call("threads.list", { limit: 30 });
+    state.threads = { list: listed.data ?? [], loaded: true, loading: false, error: null, recentCwds: listed.recentCwds ?? [] };
+    for (const thread of state.threads.list) if (thread.status?.type === "active" && !state.running.has(thread.id)) state.running.set(thread.id, true);
+    if (!state.folder && state.threads.recentCwds.length) state.folder = state.threads.recentCwds[0];
+  } catch (error) {
+    state.threads.loading = false;
+    state.threads.error = error;
+  }
+  if (state.current) state.current.thread = threadById(state.current.threadId) ?? state.current.thread;
+  listsChanged();
+  if (state.view === "thread") renderHeader();
+}
+
+async function connectServer() {
+  try {
+    const relay = await call("connect");
+    state.serverError = null;
+    if (relay?.server?.signedIn === false) state.serverError = { code: "not_signed_in", message: "" };
+    for (const thread of relay?.threads ?? []) if (thread.activeTurnId) state.running.set(thread.id, thread.activeTurnId);
+  } catch (error) {
+    state.serverError = { code: error.code ?? "server_error", message: errorText(error) };
+    if (error.code === "host_too_old" || error.code === "host_unavailable") {
+      showHostProblem();
+      return;
+    }
+  }
+  if (!state.serverError) await loadThreads();
+  else listsChanged();
+}
+
+let syncing = null;
+function resync() {
+  syncing ??= (async () => {
+    try {
+      const snapshot = await call("hello");
+      state.host = snapshot.host;
+      state.server = snapshot.server;
+      state.browserSessions = snapshot.browserSessions ?? [];
+      syncApprovals(snapshot.approvals ?? []);
+      syncPermits(snapshot.permits ?? []);
+      syncAsks(snapshot.asks ?? []);
+      for (const [threadId, info] of Object.entries(snapshot.threads ?? {})) if (info?.activeTurnId) state.running.set(threadId, info.activeTurnId);
+      if (!(state.host?.connected && state.host?.panel)) {
+        showHostProblem();
+        return;
+      }
+      if (state.view === "setup") setView(state.current ? "thread" : "ready");
+      refreshActiveTab();
+      await connectServer();
+      if (state.current?.loaded) await loadThread(state.current, { refresh: true });
+      render();
+    } catch (error) {
+      console.warn("panel resync failed", error);
+    } finally {
+      syncing = null;
+    }
+  })();
+  return syncing;
+}
+
+async function reconnectHost() {
+  const host = await call("host.connect").catch(() => null);
+  if (host) state.host = host;
+  // The host answers its hello within a moment; the `host` event brings it.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const snapshot = await call("snapshot").catch(() => null);
+  if (snapshot?.host?.connected && snapshot.host.panel) {
+    state.host = snapshot.host;
+    await resync();
+  } else if (snapshot) {
+    state.host = snapshot.host;
+    showHostProblem();
+  }
+}
+
+channel.onState((status) => {
+  state.reconnecting = status === "reconnecting";
+  $("#reconnecting").classList.toggle("hidden", !state.reconnecting);
+  if (status === "reconnected") resync();
+});
+
+// ---------------------------------------------------------------------------
+// Wiring
+
+function wire() {
+  for (const node of document.querySelectorAll("[data-i18n-label]")) {
+    node.setAttribute("aria-label", t(node.dataset.i18nLabel));
+    node.title = t(node.dataset.i18nLabel);
+  }
+  for (const node of document.querySelectorAll("[data-icon]")) node.replaceWith(icon(node.dataset.icon, Number(node.dataset.size ?? 16), node.className));
+  $("#back").addEventListener("click", () => {
+    if (state.view === "sessions") {
+      const back = state.back === "thread" && state.current ? "thread" : "ready";
+      setView(back);
+      if (back === "thread") renderThread();
+    } else {
+      newConversation();
+    }
+  });
+  $("#open-sessions").addEventListener("click", () => {
+    refreshActiveTab();
+    // Sessions started elsewhere (a terminal) since the list was loaded show up.
+    if (!state.serverError) loadThreads();
+    setView("sessions");
+    $("#back").focus();
+  });
+  $("#new").addEventListener("click", () => newConversation());
+  $("#settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
+  $("#send").addEventListener("click", () => submit());
+  $("#steer").addEventListener("click", () => submit());
+  $("#stop").addEventListener("click", (event) => stopTurn(event.currentTarget));
+  $("#folder").addEventListener("click", () => ($("#folder-menu").classList.contains("hidden") ? openFolderMenu() : closeFolderMenu({ focus: true })));
+  $("#point").addEventListener("click", async (event) => {
+    if (event.currentTarget.getAttribute("aria-disabled") === "true" || !state.current) return;
+    state.pointing = true;
+    renderComposer();
+    const ok = await runButton(event.currentTarget, () => call("point.start", { threadId: state.current.threadId }));
+    if (!ok) state.pointing = false;
+    renderComposer();
+  });
+  $("#readonly-stop").addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const sessions = sessionsOfThread(state.current?.threadId);
+    const stop = button.dataset.action === "stop";
+    runButton(button, () => Promise.all(sessions.filter((session) => session.stopped !== stop).map((session) => call(stop ? "browser.stop" : "browser.resume", { sessionId: session.id }))), { where: "#readonly-error" });
+  });
+  $("#hand-over").addEventListener("click", (event) => {
+    const tab = state.activeTab;
+    if (!tab) return;
+    const sessionId = $("#hand-session").value || state.browserSessions.find((session) => !session.stopped)?.id;
+    runButton(event.currentTarget, () => call("tab.share", { sessionId, tabId: tab.tabId })).then(refreshActiveTab);
+  });
+  $("#take-back").addEventListener("click", (event) => {
+    const tab = state.activeTab;
+    if (!tab) return;
+    runButton(event.currentTarget, () => call("tab.release", { tabId: tab.tabId })).then(refreshActiveTab);
+  });
+
+  const field = input();
+  let composing = false;
+  field.addEventListener("compositionstart", () => (composing = true));
+  field.addEventListener("compositionend", () => setTimeout(() => (composing = false), 0));
+  field.addEventListener("input", () => {
+    autosize();
+    if ($("#composer-error").textContent) showComposerError(null);
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    // Enter that commits an input method's text (Chinese, Japanese, …) is not a send.
+    if (event.isComposing || composing || event.keyCode === 229) return;
+    event.preventDefault();
+    submit();
+  });
+
+  const feed = $("#feed");
+  feed.addEventListener("scroll", () => {
+    stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < STICK_PX;
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("#folder-menu").classList.contains("hidden")) {
+      event.preventDefault();
+      closeFolderMenu({ focus: true });
+    }
+  });
+  // Arrow keys move through the folder menu's items.
+  $("#folder-menu").addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = [...$("#folder-menu").querySelectorAll(".item, #folder-path")];
+    const index = items.indexOf(document.activeElement);
+    if (index < 0) return;
+    event.preventDefault();
+    items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if ($("#folder-menu").classList.contains("hidden")) return;
+    if (!event.target.closest("#folder-menu, #folder")) closeFolderMenu();
+  });
+
+  // The user's tab, for the sessions view.
+  chrome.tabs.onActivated.addListener(() => refreshActiveTab());
+  chrome.tabs.onUpdated.addListener((_id, change) => {
+    if (change.url || change.title || change.status === "complete") refreshActiveTab();
+  });
+  chrome.windows.onFocusChanged.addListener(() => refreshActiveTab());
+}
+
+function newConversation() {
+  if (!state.serverError) loadThreads();
+  if (state.current && !isRunning(state.current.threadId)) call("thread.unwatch", { threadId: state.current.threadId }).catch(() => {});
+  state.current = null;
+  store("session", { [VIEW_KEY]: null });
+  resetFeed();
+  showComposerError(null);
+  setView("ready");
+  input().focus();
+}
+
+async function start() {
+  applyI18n();
+  wire();
+  try {
+    const stored = await chrome.storage.local.get(FOLDER_KEY);
+    if (typeof stored[FOLDER_KEY] === "string") state.folder = stored[FOLDER_KEY];
+  } catch {}
+  state.setupKind = "connecting";
+  setView("setup");
+  await resync();
+  let resumeId = null;
+  try {
+    resumeId = (await chrome.storage.session.get(VIEW_KEY))[VIEW_KEY] ?? null;
+  } catch {}
+  if (state.view === "setup") return;
+  if (resumeId && threadById(resumeId)) await openThread(resumeId);
+  else setView("ready");
+}
+
+// For the console and the end-to-end tests: the same calls the page makes, and what it received.
+globalThis.panelApi = { call, events: channel.events, state };
+
+start();

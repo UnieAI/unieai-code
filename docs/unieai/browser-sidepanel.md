@@ -1,11 +1,14 @@
 # UnieAI Code in the browser — the side panel
 
 The extension's side panel lets the user start and steer a UnieAI Code
-session from Chrome, and watch the ones they started in a terminal. This
-note covers the channel under the panel: the messages, who starts what,
-how a session is tied to this browser, approvals, security, and failures.
-The panel's look is designed separately; `sidepanel.html` in the extension
-is a bare development scaffold that drives the same API.
+session from Chrome, and watch the ones they started in a terminal. It also
+does what the toolbar popup used to do (there is no popup any more): the
+sessions using the browser with Stop and Resume, the questions waiting for
+an answer, handing the current tab to a session or taking it back, the
+settings link, and what to do when UnieAI Code cannot be reached. This note
+covers the channel under the panel (the messages, who starts what, how a
+session is tied to this browser, approvals, security, failures) and the
+page itself (§11).
 
 Only the uac engine is supported. A session the panel starts belongs to the
 panel: it may send turns to it, steer it and stop it. A session started in a
@@ -42,7 +45,8 @@ bridge.
 | Worker side: port, calls, approvals, badge | `agent-runtime/browser-extension/src/panel.js` |
 | Activity record | `agent-runtime/browser-extension/src/activity.js` |
 | Approval fallback window | `permit.html` / `permit.js` with `?approval=<id>` |
-| Scaffold page | `agent-runtime/browser-extension/sidepanel.html`, `sidepanel.js` |
+| Panel page | `agent-runtime/browser-extension/sidepanel.html`, `sidepanel.js`, `sidepanel.css` |
+| Panel modules: port, Markdown, transcript model, wording, icons | `agent-runtime/browser-extension/sidepanel/channel.js`, `markdown.js`, `transcript.js`, `words.js`, `icons.js` |
 | Owned threads | `<home>/browser/panel-threads.json` (0600) |
 | Fake app server for tests (real wire, real thread-client rules) | `agent-runtime/src/unieai-browser/fake-app-server.mjs` |
 
@@ -64,11 +68,13 @@ worker → page   { event, data }
 
 | op | params | value |
 |---|---|---|
-| `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions }` |
+| `ping` | — | `true` (the page checks that its port still works) |
+| `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions, permits, asks }` |
+| `host.connect` | — | connects the native port again; the host summary (`state`: connected, connecting, host_missing, forbidden, mismatch, disconnected) |
 | `connect` | — | the relay's server state; starts the app server if needed (§3) |
 | `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
-| `folder.check` | `path` | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
+| `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
 | `thread.start` | `cwd, model?, effort?` | `{ thread, model, effort, sandbox, approvalPolicy, cwd }` |
 | `turn.send` | `threadId, text` | `{ turnId }` |
 | `turn.steer` | `threadId, text, expectedTurnId?` | `{ turnId }` |
@@ -78,14 +84,26 @@ worker → page   { event, data }
 | `history.page` | `threadId, cursor?, limit? (≤ 20)` | `{ data: [turn with items], nextCursor }`, newest first |
 | `approval.answer` | `requestId, decision? \| answers?` | `true` when the answer reached the server |
 | `activity` | `threadId? \| sessionId?, sinceSeq?, limit?` | activity entries (§6) |
+| `permit.answer` | `id, choice` (session, always, deny; yes, no for a tab) | `true` when the request was still waiting |
+| `ask.answer` | `id, kind` (continue, text, cancel)`, text?` | `true` when the question was still open |
+| `browser.stop`, `browser.resume` | `sessionId` | `true` |
+| `tab.active` | — | the user's tab: `{ tabId, title, url, host, sessionId, blocked, pointing }` |
+| `tab.share`, `tab.release` | `sessionId, tabId` / `tabId` | hands the tab to a session, or takes it back |
+| `tab.focus` | `tabId` | brings a tab forward (a question's tab) |
+| `point.start` | `threadId` | starts pointing in the session's tab (the user's tab when the session has it) |
+| `notes.take` | `sessionId` | the notes from pointing that were not yet delivered, now taken by the panel |
 
 Events: `host` (native host connected or gone), `server` (app server
 `connecting`/`connected`/`disconnected`/`error`, with `signedIn` and the
 server's `userAgent`), `notification` (an app-server notification:
 `{ method, params }`; `turn/completed` also carries `stoppedByUser`),
 `approval` (`{ action: "added", approval }` or `{ action: "resolved",
-requestId, reason }`), `activity` (an entry added or finished), `sessions`
-(the browser sessions changed).
+requestId, reason, answer? }`), `activity` (an entry added or finished),
+`sessions` (the browser sessions changed), `permits` (the site and tab
+requests waiting, and how recent ones were answered), `asks` (an `ask_user`
+question shown in a page, `{ action: "added", ask }` with its tab, or
+`{ action: "resolved", id, outcome }`), `note` (the user pointed at
+something: `{ action: "added" | "taken", sessionId, threadId, … }`).
 
 ### Service worker ⇄ native host
 
@@ -254,7 +272,13 @@ the records of the last 20 closed sessions; the record is mirrored to
 running are then marked `interrupted`). The panel groups entries by
 `threadId`.
 
-## 7. Approvals
+## 7. Approvals and questions
+
+Site and tab requests (permissions.js) follow the open panel too: while a
+side panel is open no permission window opens and the panel shows the
+request as a card; when the last panel closes, the requests still waiting
+get their windows. `ask_user` questions keep their banner in the page and
+are also shown in the panel, which can answer them.
 
 Every approval or question the relay forwards is queued in the worker
 (`requestId`, method, thread, `owned`, and what to show: command and cwd,
@@ -304,7 +328,7 @@ goes away, the server declines it once no subscriber is left (fail closed).
 
 | Situation | What the panel gets |
 |---|---|
-| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect) |
+| UnieAI Code not installed, or host not registered | `host_unavailable` (the native port does not connect); the panel shows `unieai browser install` and Retry |
 | Host older than the extension (no `panel` feature) | `host_too_old`: run `unieai browser install` again |
 | Extension older than the host (no `instance`) | `extension_too_old` on `thread.start` |
 | No CLI recorded and no server running | `server_not_running` |
@@ -332,14 +356,52 @@ goes away, the server declines it once no subscriber is left (fail closed).
   on loopback with a token on Windows; the side panel e2e is skipped on
   Windows for now.
 
-## 11. Data API in the scaffold
+## 11. The panel page
 
-`sidepanel.js` exposes `globalThis.panelApi.call(op, params)` and
-`panelApi.events`; the e2e test drives the panel through it, and the
-designed panel can keep the same calls. The scaffold has a folder field
-with recent folders, a session list (panel and terminal), a textarea and
-Send (steers when a turn runs), Stop, Watch, History, approval buttons and
-a log.
+Views: **ready** (a new conversation: the folder, the message field, recent
+sessions), **thread** (one session's conversation), **sessions** (questions
+waiting for an answer, sessions using the browser with Stop/Resume, recent
+sessions from the panel and the terminal in one list, and the tab the user
+is on with Give to / Take back) and **setup** (not connected: one sentence,
+the command to run and the one button that helps, per failure in §9).
+
+- **Folder.** Recent folders (`recentCwds`) or a typed path, checked by
+  `folder.check` before `thread.start`; the choice is remembered in
+  `chrome.storage.local`. No model choice: the server's default is used.
+- **Conversation.** Items from the server's notifications (live) or from
+  `history.page` (ten turns at a time, earlier ones on request). The
+  browser's own activity record replaces the browser tool calls, which reach
+  the thread only as command items: live items carry the time they arrived
+  and are merged with the record by time; history items have none, so the
+  record fills the browser calls in order (`sidepanel/transcript.js`). A
+  step that runs shows a spinner and its elapsed time. Each turn is drawn in
+  its own section and only redrawn when it changes; a streamed delta redraws
+  one message.
+- **Markdown.** Paragraphs, bold, inline code, fenced code (scrolls
+  sideways inside itself), lists and links (http, https and mailto only,
+  opened in a new tab), built node by node. Model and page text never go in
+  as markup.
+- **Cards.** Site and tab requests, command and file-change approvals, the
+  server's questions and `ask_user` questions are cards in the conversation
+  (or in the sessions view when no conversation is theirs). Answered, a card
+  stays and shows the outcome. Cards that decide what the agent may do take
+  only a real pointer click (`isTrusted`, a pointer type or a click count),
+  and only 800 ms after they appear; keys never answer them and a hint says
+  so, as in the permission window.
+- **Terminal sessions.** The message field is replaced by a note; Stop and
+  Resume act on the browser sessions serving that thread (the relay refuses
+  `turn.interrupt` there).
+- **Restarts.** When the worker restarts, the port closes (a stopped
+  worker does not always say so on the page's end, so the page also posts
+  `ping` every 3 s and treats a failed post as closed); the page
+  connects again, asks for a snapshot, watches the open thread again and
+  reloads its newest turns, keeping the earlier ones it shows.
+- **Once.** "It keeps working if you close the side panel." shows under the
+  first task the user starts from the panel (`panelKeepGoingShown` in
+  `chrome.storage.local`).
+
+`globalThis.panelApi` (`call`, `events`, `state`) stays for the console and
+the end-to-end tests.
 
 ## 12. Open questions
 

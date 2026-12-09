@@ -124,6 +124,12 @@ test("checkFolder refuses the filesystem root and the home folder on every platf
     assert.throws(() => checkFolder("/"), (error) => error.code === "folder_refused");
     assert.throws(() => checkFolder(temp.dir, { userHome: temp.dir }), (error) => error.code === "folder_refused");
     assert.equal(checkFolder(`${temp.dir}/`, { userHome: "/nonexistent-home" }), checkFolder(temp.dir, { userHome: "/nonexistent-home" }));
+    // ~ is the user's home: ~/project resolves inside it, ~ alone is the home and refused.
+    const project = path.join(temp.dir, "project");
+    mkdirSync(project);
+    assert.equal(checkFolder("~/project", { userHome: temp.dir }), realpathSync(project));
+    assert.throws(() => checkFolder("~", { userHome: temp.dir }), (error) => error.code === "folder_refused");
+    assert.throws(() => checkFolder("project", { userHome: temp.dir }), (error) => error.code === "invalid_params");
   } finally {
     temp.cleanup();
   }

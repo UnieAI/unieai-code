@@ -543,6 +543,12 @@ export async function startHarness({ routes = {}, chrome = findChrome(), headed 
         return withTarget(target.targetId, async (send) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value);
       },
       /** A real mouse click on `selector` in the page whose URL contains `urlPart`, outside the tools under test. */
+      /** Run `fn(send)` with DevTools commands on the page whose URL contains `urlPart` (input events, emulation). */
+      async inPage(urlPart, fn) {
+        const target = await pageTarget(urlPart);
+        if (!target) throw new Error(`no page with ${urlPart}`);
+        return withTarget(target.targetId, fn);
+      },
       async clickInPage(urlPart, selector) {
         const target = await pageTarget(urlPart);
         if (!target) throw new Error(`no page with ${urlPart}`);

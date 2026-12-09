@@ -1,0 +1,191 @@
+// Copyright (c) 2026 UnieAI. All rights reserved.
+/**
+ * words.js — how the side panel words what happened: a step line for each
+ * browser action (from the activity record's `args`, in the user's language;
+ * the English `text` only for records that have no `args`), for commands
+ * and file changes, plus times, folder names and session names.
+ *
+ * A step is `{ icon, verb, target, mono, badge?: { text, bad }, delta?,
+ * details?: { lines | text | diff }, failed, running, since }`. Nothing here
+ * builds DOM; page text (titles, element names) stays plain strings.
+ */
+import { t } from "../ui-common.js";
+import { diffCounts } from "./transcript.js";
+
+const ERROR_BADGES = {
+  blocked_url: "stepBlocked",
+  origin_denied: "stepDenied",
+  stopped_by_user: "stepStoppedBadge",
+  timeout: "stepTimeout",
+  interrupted: "stepInterrupted",
+  cancelled: "stepCancelled",
+  permission_pending: "stepPending",
+};
+
+/** `「Sign in」` in Chinese, `Sign in` in English, from `button "Sign in"` or `"Sign in"`. */
+export function elementName(target) {
+  const text = String(target ?? "").trim();
+  const named = /^(?:[\w-]+\s+)?"(.*)"$/s.exec(text);
+  const name = named ? named[1] : text;
+  return name ? t("quoted", name) : "";
+}
+
+/** `localhost:3000/login` for a URL. */
+export function shortUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "about:" || parsed.protocol === "chrome:") return url;
+    return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
+  } catch {
+    return String(url ?? "");
+  }
+}
+
+/** The step line for an activity entry. */
+export function activityStep(entry) {
+  const args = entry.args ?? null;
+  const running = entry.status === "running";
+  const step = { icon: "globe", verb: "", target: "", mono: false, running, failed: entry.status === "error", since: entry.at };
+  const action = args?.action;
+  switch (entry.kind) {
+    case "navigate":
+      if (action === "back") Object.assign(step, { icon: "back", verb: t("stepWentBack") });
+      else if (action === "forward") Object.assign(step, { icon: "globe", verb: t("stepWentForward") });
+      else if (action === "reload") Object.assign(step, { icon: "reload", verb: t("stepReloaded"), target: entry.url ? shortUrl(entry.url) : "" });
+      else if (action === "newTab") Object.assign(step, { verb: t("stepOpenedNewTab"), target: args.where || (entry.url ? shortUrl(entry.url) : "") });
+      else Object.assign(step, { verb: t(running ? "stepOpening" : "stepOpened"), target: args?.where || (entry.url ? shortUrl(entry.url) : "") });
+      break;
+    case "tab":
+      Object.assign(step, { icon: "tab", verb: t(action === "close" ? "stepClosedTab" : action === "useActive" ? "stepTookTab" : "stepSwitchedTab"), target: action === "close" ? "" : entry.title ?? "" });
+      break;
+    case "click": {
+      const verb = args?.verb ?? "click";
+      const key = { hover: "stepHovered", double: "stepDoubleClicked", right: "stepRightClicked" }[verb] ?? (running ? "stepClicking" : "stepClicked");
+      const where = entry.target ? elementName(entry.target) : args?.where ? (/^"/.test(args.where) ? elementName(args.where) : args.where) : "";
+      Object.assign(step, { icon: "click", verb: t(key), target: where });
+      break;
+    }
+    case "fill": {
+      const count = Number(args?.count ?? 0);
+      Object.assign(step, { icon: "keyboard", verb: t(running ? "stepFilling" : "stepFilled"), target: `${count === 1 ? t("stepFieldsOne") : t("stepFieldsMany", count)}${args?.submitted ? ` ${t("stepAndSubmitted")}` : ""}` });
+      break;
+    }
+    case "keyboard":
+      Object.assign(step, args?.key ? { icon: "keyboard", verb: t("stepPressed"), target: args.key, mono: true } : { icon: "keyboard", verb: t("stepTyped") });
+      break;
+    case "scroll":
+      Object.assign(step, { icon: "scroll", verb: t("stepScrolled") });
+      break;
+    case "wait":
+      Object.assign(step, { icon: "clock", verb: t("stepWaited") });
+      break;
+    case "read": {
+      const key = { screenshot: "stepScreenshot", inspect: "stepInspected", console: "stepReadConsole", network: "stepReadNetwork" }[action] ?? (running ? "stepReading" : "stepRead");
+      Object.assign(step, { icon: "eye", verb: t(key), target: action === "read" || action === "screenshot" || !action ? entry.title ?? "" : "" });
+      break;
+    }
+    case "script":
+      Object.assign(step, { icon: "terminal", verb: t("stepRanScript") });
+      break;
+    case "dialog":
+      Object.assign(step, { icon: "window", verb: t(args?.accepted ? "stepDialogAccepted" : "stepDialogDismissed") });
+      break;
+    case "viewport":
+      Object.assign(step, action === "reset" ? { icon: "window", verb: t("stepViewportReset") } : { icon: "window", verb: t("stepViewport"), target: `${args?.width ?? "?"}×${args?.height ?? "?"}` });
+      break;
+    case "ask":
+      Object.assign(step, { icon: "user", verb: t("stepAsked"), target: args?.message ?? "" });
+      break;
+    default:
+      Object.assign(step, { verb: entry.text ?? entry.method ?? "" });
+  }
+  // A record from before the line had its facts by name: its English line.
+  if (!args && entry.kind !== "other") Object.assign(step, { verb: entry.text ?? step.verb, target: "" });
+  if (step.failed) {
+    const code = entry.error?.code;
+    step.badge = { text: t(ERROR_BADGES[code] ?? "stepFailed"), bad: !["stopped_by_user", "cancelled", "permission_pending"].includes(code) };
+    if (entry.error?.message) step.details = { text: entry.error.message };
+  }
+  return step;
+}
+
+/** The issue line after an action that left console errors or failed requests. */
+export function issueStep(entry, count) {
+  return { icon: "alert", verb: t("stepConsole"), target: "", failed: true, badge: { text: count === 1 ? t("stepErrorsOne") : t("stepErrorsMany", count), bad: true }, details: { lines: entry.issues?.lines ?? [] }, since: entry.at };
+}
+
+/** The step for a command item. */
+export function commandStep(item) {
+  const running = !item.done && item.status !== "completed" && item.status !== "failed" && item.status !== "declined";
+  const failed = item.status === "failed" || item.status === "declined" || (Number.isInteger(item.exitCode) && item.exitCode !== 0);
+  const step = { icon: "terminal", verb: t(running ? "stepRunning" : "stepRan"), target: String(item.command ?? ""), mono: true, running, failed, since: item.at };
+  if (failed) step.badge = { text: Number.isInteger(item.exitCode) && item.exitCode !== 0 && item.status !== "declined" ? t("stepExitCode", item.exitCode) : t(item.status === "declined" ? "stepDenied" : "stepFailed"), bad: item.status !== "declined" };
+  const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput.replace(/\s+$/, "") : "";
+  if (output) step.details = { text: output };
+  return step;
+}
+
+/** The step for one change of a file change item. */
+export function fileStep(item, change) {
+  const kind = change?.kind?.type ?? change?.kind ?? "update";
+  const running = !item.done && item.status === "inProgress";
+  const counts = change ? diffCounts(change) : null;
+  const step = {
+    icon: "file",
+    verb: t(kind === "add" ? "stepAdded" : kind === "delete" ? "stepDeleted" : "stepEdited"),
+    target: String(change?.path ?? ""),
+    mono: true,
+    running,
+    failed: item.status === "failed" || item.status === "declined",
+    since: item.at,
+  };
+  if (counts) step.delta = counts;
+  if (change?.diff && kind === "update") step.details = { diff: change.diff };
+  if (step.failed) step.badge = { text: t(item.status === "declined" ? "stepDenied" : "stepFailed"), bad: item.status !== "declined" };
+  return step;
+}
+
+/** A browser tool call that no line of the record stands for. */
+export function browserCallStep(item) {
+  const tool = String(item.command ?? item.tool ?? "").replace(/^.*?(unieai_browser)(__|\.)/, "");
+  return { icon: "globe", verb: t("stepUsedBrowser"), target: tool, mono: true, running: !item.done, failed: item.status === "failed", since: item.at };
+}
+
+/** "42s", "3m 05s", "1h 02m". */
+export function elapsed(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** "10 分鐘前", "昨天", in the UI language. */
+export function relativeTime(ms, now = Date.now()) {
+  if (!Number.isFinite(ms)) return "";
+  const language = chrome.i18n.getUILanguage();
+  const format = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
+  const diff = (ms - now) / 1000;
+  const abs = Math.abs(diff);
+  if (abs < 60) return format.format(0, "second");
+  if (abs < 3600) return format.format(Math.round(diff / 60), "minute");
+  if (abs < 86400 && new Date(ms).toDateString() === new Date(now).toDateString()) return format.format(Math.round(diff / 3600), "hour");
+  const days = Math.round((new Date(new Date(ms).toDateString()) - new Date(new Date(now).toDateString())) / 86400000);
+  if (Math.abs(days) < 7) return format.format(days, "day");
+  return new Date(ms).toLocaleDateString(language, { month: "short", day: "numeric" });
+}
+
+/** The user's home in a path, for showing it as ~ (macOS and Linux homes; others as they are). */
+const HOME = /^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[/\\])/;
+
+/** `~/projects/shop` for `/Users/me/projects/shop`. */
+export const tildePath = (path) => String(path ?? "").replace(HOME, "~");
+
+/** The last part of a path: `shop-frontend`. */
+export const folderName = (path) => String(path ?? "").replace(/[/\\]+$/, "").split(/[/\\]/).pop() || String(path ?? "");
+
+/** A session's name: its name, else its first message, else "Untitled". */
+export function threadName(thread) {
+  const name = String(thread?.name ?? "").trim() || String(thread?.preview ?? "").replace(/\s+/g, " ").trim();
+  return name || t("panelUntitled");
+}

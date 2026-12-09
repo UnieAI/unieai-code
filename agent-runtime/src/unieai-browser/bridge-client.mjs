@@ -98,7 +98,7 @@ const DROPPED_MESSAGE = "The connection to the browser closed before it answered
  * @param {object} options
  * @param {string} options.home
  * @param {{ name?: string, version?: string, label?: string, pid?: number, allowOrigins?: string[], thread?: string|null }} [options.client]
- *   what the host and the extension's popup show for this session; `allowOrigins` travels to the extension's session as is;
+ *   what the host and the extension's side panel show for this session; `allowOrigins` travels to the extension's session as is;
  *   `thread` names the agent thread this session serves
  * @param {(event: string, data: object) => void} [options.onEvent]
  */

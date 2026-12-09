@@ -88,7 +88,7 @@
     }
   },
   "permitTabBody": {
-    "message": "It will read and act on this tab. Stop it anytime from the toolbar icon.",
+    "message": "It reads and acts in this tab. You can stop it any time under Sessions in the side panel.",
     "description": "Explains what handing over a tab means."
   },
   "permitTabYes": {
@@ -100,7 +100,7 @@
     "description": "Button: keep the tab."
   },
   "permitMouseOnly": {
-    "message": "Click to answer. Keyboard: use the toolbar icon.",
+    "message": "Click with the mouse; keys do not answer here. You can also answer in the side panel.",
     "description": "Hint in the permission window."
   },
   "permitAnswered": {
@@ -110,168 +110,6 @@
   "sessionUnnamed": {
     "message": "UnieAI Code",
     "description": "Stands for a session without a name in sentences."
-  },
-  "popupConnected": {
-    "message": "Connected",
-    "description": "Connection state."
-  },
-  "popupConnecting": {
-    "message": "Connecting to UnieAI Code…",
-    "description": "Connection state while the native host starts."
-  },
-  "popupHostMissing": {
-    "message": "Not set up in this browser. Run `unieai browser install`, then Try again.",
-    "description": "The native host manifest is missing."
-  },
-  "popupForbidden": {
-    "message": "This copy of the extension isn't accepted. Run `unieai browser install` and load the extension from the folder it prints.",
-    "description": "The native host refuses this extension id."
-  },
-  "popupMismatch": {
-    "message": "Version mismatch. Run `unieai browser install`, then reload the extension.",
-    "description": "Protocol or version mismatch."
-  },
-  "popupDisconnected": {
-    "message": "Reason: $error$",
-    "description": "Connection failed for another reason.",
-    "placeholders": {
-      "error": {
-        "content": "$1",
-        "example": "Native host has exited."
-      }
-    }
-  },
-  "popupNotConnected": {
-    "message": "Not connected",
-    "description": "Connection state when the native host is not reachable."
-  },
-  "popupRetry": {
-    "message": "Try again",
-    "description": "Button: connect again."
-  },
-  "popupSessions": {
-    "message": "Sessions",
-    "description": "Heading of the session list."
-  },
-  "popupNoSessions": {
-    "message": "No sessions yet. One appears when UnieAI Code first uses the browser.",
-    "description": "Empty session list."
-  },
-  "popupTabOne": {
-    "message": "1 tab",
-    "description": "Tab count, one."
-  },
-  "popupTabMany": {
-    "message": "$count$ tabs",
-    "description": "Tab count, several.",
-    "placeholders": {
-      "count": {
-        "content": "$1",
-        "example": "3"
-      }
-    }
-  },
-  "popupStopped": {
-    "message": "Stopped",
-    "description": "A stopped session."
-  },
-  "popupStop": {
-    "message": "Stop",
-    "description": "Button: stop a session."
-  },
-  "popupResume": {
-    "message": "Resume",
-    "description": "Button: resume a stopped session."
-  },
-  "popupUnnamed": {
-    "message": "Session $id$",
-    "description": "A session without a label.",
-    "placeholders": {
-      "id": {
-        "content": "$1",
-        "example": "3f9a"
-      }
-    }
-  },
-  "popupThisTab": {
-    "message": "This tab",
-    "description": "Heading of the active tab section."
-  },
-  "popupTabUsedBy": {
-    "message": "Used by $session$",
-    "description": "The active tab belongs to a session.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "my-project"
-      }
-    }
-  },
-  "popupShareWith": {
-    "message": "To",
-    "description": "Label of the session picker for sharing."
-  },
-  "popupShare": {
-    "message": "Hand over this tab",
-    "description": "Button: hand the active tab to a session."
-  },
-  "popupPoint": {
-    "message": "Point at something",
-    "description": "Button: start pointing at an element for the session."
-  },
-  "popupTabBlocked": {
-    "message": "UnieAI Code cannot work on this page.",
-    "description": "The active tab is on the never-list."
-  },
-  "popupNoTab": {
-    "message": "No running session to hand this tab to.",
-    "description": "No session to share with."
-  },
-  "popupWaiting": {
-    "message": "Waiting for you",
-    "description": "Heading of the pending requests."
-  },
-  "popupSiteRequest": {
-    "message": "Let $session$ work on $site$?",
-    "description": "A pending site request.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "my-project"
-      },
-      "site": {
-        "content": "$2",
-        "example": "example.com"
-      }
-    }
-  },
-  "popupTabRequest": {
-    "message": "Hand over “$title$” to $session$?",
-    "description": "A pending tab request.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "my-project"
-      },
-      "title": {
-        "content": "$2",
-        "example": "Inbox"
-      }
-    }
-  },
-  "popupSettings": {
-    "message": "Settings",
-    "description": "Link to the options page."
-  },
-  "popupFailed": {
-    "message": "Couldn't do that: $error$",
-    "description": "An action failed.",
-    "placeholders": {
-      "error": {
-        "content": "$1",
-        "example": "The tab was closed."
-      }
-    }
   },
   "optionsTitle": {
     "message": "UnieAI Code settings",
@@ -398,7 +236,7 @@
     "description": "The element the user picked, when it has no text."
   },
   "permitFailed": {
-    "message": "Couldn't send your answer. Try again, or answer from the toolbar icon.",
+    "message": "Not sent. Click again, or answer in the side panel.",
     "description": "The answer could not be delivered."
   },
   "sitePort": {
@@ -408,66 +246,6 @@
       "port": {
         "content": "$1",
         "example": "8080"
-      }
-    }
-  },
-  "popupCopy": {
-    "message": "Copy command",
-    "description": "Button: copy the setup command."
-  },
-  "popupCopied": {
-    "message": "Copied",
-    "description": "The setup command was copied."
-  },
-  "popupWaitingCount": {
-    "message": "Waiting for you ($count$)",
-    "description": "Heading of the pending requests when there are several.",
-    "placeholders": {
-      "count": {
-        "content": "$1",
-        "example": "3"
-      }
-    }
-  },
-  "popupAnswer": {
-    "message": "Answer",
-    "description": "Button: show a pending request in full to answer it."
-  },
-  "popupAnswerLabel": {
-    "message": "Answer: $request$",
-    "description": "Accessible name of the Answer button.",
-    "placeholders": {
-      "request": {
-        "content": "$1",
-        "example": "Let my-project work on example.com?"
-      }
-    }
-  },
-  "popupAllStopped": {
-    "message": "Resume a session to hand this tab over.",
-    "description": "Every session is stopped."
-  },
-  "popupPointing": {
-    "message": "Pointing… click the page.",
-    "description": "The user is pointing at something in the tab."
-  },
-  "popupStopLabel": {
-    "message": "Stop $session$",
-    "description": "Accessible name of a Stop button.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "my-project"
-      }
-    }
-  },
-  "popupResumeLabel": {
-    "message": "Resume $session$",
-    "description": "Accessible name of a Resume button.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "my-project"
       }
     }
   },
@@ -484,14 +262,6 @@
   "optionsChangeShortcut": {
     "message": "Change shortcut",
     "description": "Button: open Chrome's shortcut settings."
-  },
-  "popupIdleTitle": {
-    "message": "Ready",
-    "description": "Popup, connected with no session: heading."
-  },
-  "popupIdleBody": {
-    "message": "Ask UnieAI Code in your terminal to use the browser. Its session shows up here.",
-    "description": "Popup, connected with no session: what to do."
   },
   "approvalTitle": {
     "message": "UnieAI Code needs your OK",
@@ -530,5 +300,807 @@
   "approvalOpenPanel": {
     "message": "Open the side panel",
     "description": "Button: open the side panel."
+  },
+  "panelSessions": {
+    "message": "Sessions",
+    "description": "Header button: the sessions list."
+  },
+  "panelSessionsWaiting": {
+    "message": "Sessions, $count$ waiting for you",
+    "description": "Accessible name of the Sessions button when something waits.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "panelNew": {
+    "message": "New",
+    "description": "Header button: start a new conversation."
+  },
+  "panelSettings": {
+    "message": "Settings",
+    "description": "Header button: open the options page."
+  },
+  "panelBack": {
+    "message": "Back",
+    "description": "Header button: go back."
+  },
+  "panelLead": {
+    "message": "What should it do in the browser?",
+    "description": "Empty conversation: heading."
+  },
+  "panelLeadSub": {
+    "message": "It opens pages in a tab next to this one, works in them and finds what is broken.",
+    "description": "Empty conversation: what it does."
+  },
+  "panelRecent": {
+    "message": "Recent",
+    "description": "Heading of recent sessions."
+  },
+  "panelLoading": {
+    "message": "Loading…",
+    "description": "A list is loading."
+  },
+  "panelListFailed": {
+    "message": "Could not load: $error$",
+    "description": "A list failed to load.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelRetry": {
+    "message": "Retry",
+    "description": "Button: try again."
+  },
+  "panelSourceTerminal": {
+    "message": "Terminal",
+    "description": "A session started in a terminal."
+  },
+  "panelSourcePanel": {
+    "message": "Side panel",
+    "description": "A session started from the side panel."
+  },
+  "panelRunning": {
+    "message": "Running",
+    "description": "A session that is working now."
+  },
+  "panelStopped": {
+    "message": "Stopped",
+    "description": "A browser session the user stopped."
+  },
+  "panelTabOne": {
+    "message": "1 tab",
+    "description": "Tab count, one."
+  },
+  "panelTabMany": {
+    "message": "$count$ tabs",
+    "description": "Tab count, several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "panelUntitled": {
+    "message": "Untitled session",
+    "description": "A session without a name or first message."
+  },
+  "panelOpenLabel": {
+    "message": "Open $session$",
+    "description": "Accessible name of a session row.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelStopLabel": {
+    "message": "Stop $session$ using the browser",
+    "description": "Accessible name of a Stop button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelResumeLabel": {
+    "message": "Let $session$ use the browser again",
+    "description": "Accessible name of a Resume button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelStop": {
+    "message": "Stop",
+    "description": "Button: stop a session using the browser."
+  },
+  "panelResume": {
+    "message": "Resume",
+    "description": "Button: let a stopped session use the browser again."
+  },
+  "panelReconnecting": {
+    "message": "Reconnecting…",
+    "description": "The panel lost its connection to the extension and is connecting again."
+  },
+  "panelLoadOlder": {
+    "message": "Show earlier messages",
+    "description": "Button at the top of a conversation."
+  },
+  "panelKeepGoing": {
+    "message": "It keeps working if you close the side panel.",
+    "description": "Shown once, under the first task started from the panel."
+  },
+  "composerAsk": {
+    "message": "What should UnieAI Code do?",
+    "description": "Placeholder of the message field."
+  },
+  "composerMore": {
+    "message": "Add a note…",
+    "description": "Placeholder of the message field while it works."
+  },
+  "composerSend": {
+    "message": "Send",
+    "description": "Button: send the message."
+  },
+  "composerStop": {
+    "message": "Stop",
+    "description": "Button: stop the running task."
+  },
+  "composerSteer": {
+    "message": "Interject",
+    "description": "Button: send a message to the running task."
+  },
+  "composerPoint": {
+    "message": "Point at",
+    "description": "Button: point at something on the page."
+  },
+  "composerPointUnavailable": {
+    "message": "You can point once it has opened a page.",
+    "description": "Why the Point button does nothing yet."
+  },
+  "composerPointing": {
+    "message": "Click the thing you mean on the page.",
+    "description": "Status while the user points at something."
+  },
+  "composerRemoveAttachment": {
+    "message": "Remove",
+    "description": "Button: remove what was pointed at from the message."
+  },
+  "composerFolderLabel": {
+    "message": "Working in $folder$",
+    "description": "Accessible name of the folder button.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "composerChooseFolder": {
+    "message": "Choose a folder",
+    "description": "The folder button before a folder is chosen."
+  },
+  "composerNeedsFolder": {
+    "message": "Choose a folder first.",
+    "description": "Sending before a folder is chosen."
+  },
+  "folderMenuLabel": {
+    "message": "Where to work",
+    "description": "Heading of the folder menu."
+  },
+  "folderPathPlaceholder": {
+    "message": "Type a path, e.g. ~/projects/app",
+    "description": "Placeholder of the folder path field."
+  },
+  "folderNote": {
+    "message": "It may change files in this folder; for anything else it asks you first.",
+    "description": "What choosing a folder allows."
+  },
+  "folderNotFound": {
+    "message": "That folder does not exist.",
+    "description": "Folder check failed."
+  },
+  "folderNotAFolder": {
+    "message": "That is a file, not a folder.",
+    "description": "Folder check failed."
+  },
+  "folderRefused": {
+    "message": "That is too broad; choose a project folder.",
+    "description": "Folder check failed: root or home."
+  },
+  "folderNotAbsolute": {
+    "message": "Type the full path, e.g. ~/projects/app.",
+    "description": "Folder check failed: relative path."
+  },
+  "folderNoRecent": {
+    "message": "No recent folders yet; type a path below.",
+    "description": "Folder menu without recent folders."
+  },
+  "terminalNote": {
+    "message": "Started in a terminal; add instructions there.",
+    "description": "Replaces the message field for a session started in a terminal."
+  },
+  "stepOpened": {
+    "message": "Opened",
+    "description": "Step: opened a page."
+  },
+  "stepOpening": {
+    "message": "Opening",
+    "description": "Step running: opening a page."
+  },
+  "stepOpenedNewTab": {
+    "message": "Opened in a new tab",
+    "description": "Step: opened a page in a new tab."
+  },
+  "stepWentBack": {
+    "message": "Went back",
+    "description": "Step."
+  },
+  "stepWentForward": {
+    "message": "Went forward",
+    "description": "Step."
+  },
+  "stepReloaded": {
+    "message": "Reloaded",
+    "description": "Step: reloaded the page."
+  },
+  "stepSwitchedTab": {
+    "message": "Switched tabs",
+    "description": "Step."
+  },
+  "stepClosedTab": {
+    "message": "Closed a tab",
+    "description": "Step."
+  },
+  "stepTookTab": {
+    "message": "Took over your tab",
+    "description": "Step."
+  },
+  "stepClicked": {
+    "message": "Clicked",
+    "description": "Step: clicked something."
+  },
+  "stepClicking": {
+    "message": "Clicking",
+    "description": "Step running: clicking something."
+  },
+  "stepHovered": {
+    "message": "Hovered over",
+    "description": "Step."
+  },
+  "stepDoubleClicked": {
+    "message": "Double-clicked",
+    "description": "Step."
+  },
+  "stepRightClicked": {
+    "message": "Right-clicked",
+    "description": "Step."
+  },
+  "stepFilled": {
+    "message": "Filled",
+    "description": "Step: filled fields."
+  },
+  "stepFilling": {
+    "message": "Filling",
+    "description": "Step running: filling fields."
+  },
+  "stepFieldsOne": {
+    "message": "1 field",
+    "description": "Step target: field count, one."
+  },
+  "stepFieldsMany": {
+    "message": "$count$ fields",
+    "description": "Step target: field count.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepAndSubmitted": {
+    "message": "and submitted",
+    "description": "Step: the fill also submitted the form."
+  },
+  "stepPressed": {
+    "message": "Pressed",
+    "description": "Step: pressed a key."
+  },
+  "stepTyped": {
+    "message": "Typed text",
+    "description": "Step: typed text (never shown)."
+  },
+  "stepScrolled": {
+    "message": "Scrolled",
+    "description": "Step."
+  },
+  "stepWaited": {
+    "message": "Waited for the page",
+    "description": "Step."
+  },
+  "stepRead": {
+    "message": "Read the page",
+    "description": "Step."
+  },
+  "stepReading": {
+    "message": "Reading the page",
+    "description": "Step running."
+  },
+  "stepScreenshot": {
+    "message": "Took a screenshot",
+    "description": "Step."
+  },
+  "stepInspected": {
+    "message": "Inspected an element",
+    "description": "Step."
+  },
+  "stepReadConsole": {
+    "message": "Read the console",
+    "description": "Step."
+  },
+  "stepReadNetwork": {
+    "message": "Read the network requests",
+    "description": "Step."
+  },
+  "stepRanScript": {
+    "message": "Ran a script in the page",
+    "description": "Step."
+  },
+  "stepDialogAccepted": {
+    "message": "Accepted a dialog",
+    "description": "Step."
+  },
+  "stepDialogDismissed": {
+    "message": "Dismissed a dialog",
+    "description": "Step."
+  },
+  "stepViewport": {
+    "message": "Set the window to",
+    "description": "Step: window size."
+  },
+  "stepViewportReset": {
+    "message": "Reset the window size",
+    "description": "Step."
+  },
+  "stepAsked": {
+    "message": "Asked you",
+    "description": "Step: asked the user."
+  },
+  "stepUsedBrowser": {
+    "message": "Used the browser",
+    "description": "Step: a browser tool call with no recorded line."
+  },
+  "stepRan": {
+    "message": "Ran",
+    "description": "Step: ran a command."
+  },
+  "stepRunning": {
+    "message": "Running",
+    "description": "Step running: a command."
+  },
+  "stepEdited": {
+    "message": "Edited",
+    "description": "Step: changed a file."
+  },
+  "stepAdded": {
+    "message": "Added",
+    "description": "Step: added a file."
+  },
+  "stepDeleted": {
+    "message": "Deleted",
+    "description": "Step: deleted a file."
+  },
+  "stepWorking": {
+    "message": "Working",
+    "description": "The task runs and nothing else shows it."
+  },
+  "stepConsole": {
+    "message": "Console",
+    "description": "Step: problems the page reported."
+  },
+  "stepErrorsOne": {
+    "message": "1 error",
+    "description": "Badge: one problem."
+  },
+  "stepErrorsMany": {
+    "message": "$count$ errors",
+    "description": "Badge: problems.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepFailed": {
+    "message": "Failed",
+    "description": "Badge: the step failed."
+  },
+  "stepExitCode": {
+    "message": "Exit code $code$",
+    "description": "Badge: a command's exit code.",
+    "placeholders": {
+      "code": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepBlocked": {
+    "message": "Blocked",
+    "description": "Badge: the site is on the block list."
+  },
+  "stepDenied": {
+    "message": "Not allowed",
+    "description": "Badge: the user did not allow the site."
+  },
+  "stepStoppedBadge": {
+    "message": "Stopped",
+    "description": "Badge: the user stopped the session."
+  },
+  "stepTimeout": {
+    "message": "Timed out",
+    "description": "Badge."
+  },
+  "stepInterrupted": {
+    "message": "Interrupted",
+    "description": "Badge: the extension restarted during the step."
+  },
+  "stepCancelled": {
+    "message": "Cancelled",
+    "description": "Badge."
+  },
+  "stepPending": {
+    "message": "Waiting for you",
+    "description": "Badge: the step waits for the user's answer."
+  },
+  "stepDetails": {
+    "message": "Details",
+    "description": "Accessible name of the button that shows a step's output."
+  },
+  "turnStopped": {
+    "message": "Stopped.",
+    "description": "Meta line: the user stopped the task."
+  },
+  "turnFailed": {
+    "message": "Did not finish: $error$",
+    "description": "Meta line: the task failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardSiteTitle": {
+    "message": "Let it work on this site?",
+    "description": "Card heading: site permission."
+  },
+  "cardTabTitle": {
+    "message": "Hand this tab over to it?",
+    "description": "Card heading: tab hand-over."
+  },
+  "cardCommandTitle": {
+    "message": "Run this command?",
+    "description": "Card heading: command approval."
+  },
+  "cardCommandIn": {
+    "message": "in $folder$",
+    "description": "Card: the folder a command runs in.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardRun": {
+    "message": "Run",
+    "description": "Button: run the command."
+  },
+  "cardAllowSession": {
+    "message": "Allow for this session",
+    "description": "Button: allow this kind of action for the rest of the session."
+  },
+  "cardDont": {
+    "message": "Don't",
+    "description": "Button: refuse."
+  },
+  "cardFileTitle": {
+    "message": "Change files outside the folder?",
+    "description": "Card heading: file change approval."
+  },
+  "cardAllow": {
+    "message": "Allow",
+    "description": "Button: allow."
+  },
+  "cardQuestionTitle": {
+    "message": "It has a question",
+    "description": "Card heading: a question with no text of its own."
+  },
+  "cardSkip": {
+    "message": "Skip",
+    "description": "Button: do not answer the question."
+  },
+  "cardSwitchTab": {
+    "message": "Go to tab",
+    "description": "Button: bring the tab forward."
+  },
+  "cardPickInPage": {
+    "message": "Click the thing you mean on the page.",
+    "description": "Card: the agent asks the user to point at something."
+  },
+  "cardFrom": {
+    "message": "From $session$",
+    "description": "Card: which session asks, outside its conversation.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardMouseOnly": {
+    "message": "Click with the mouse; keys do not answer here, so typing cannot answer by accident.",
+    "description": "Hint on permission and approval cards."
+  },
+  "cardFailed": {
+    "message": "Not sent: $error$",
+    "description": "An answer could not be delivered.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomeElsewhere": {
+    "message": "Answered elsewhere",
+    "description": "A card answered in another window or the terminal."
+  },
+  "outcomeGone": {
+    "message": "No longer waiting",
+    "description": "A card whose question went away unanswered."
+  },
+  "outcomeAnswered": {
+    "message": "You answered: $text$",
+    "description": "A question answered with text.",
+    "placeholders": {
+      "text": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomePicked": {
+    "message": "You pointed at $what$",
+    "description": "The user picked an element.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomeTabYes": {
+    "message": "Handed over",
+    "description": "The tab was handed over."
+  },
+  "outcomeTabNo": {
+    "message": "Kept",
+    "description": "The tab was not handed over."
+  },
+  "sessionsWaiting": {
+    "message": "Waiting for you",
+    "description": "Heading of the cards waiting for an answer."
+  },
+  "sessionsBrowser": {
+    "message": "Using the browser",
+    "description": "Heading of the browser sessions."
+  },
+  "sessionsNoBrowser": {
+    "message": "No session is using the browser.",
+    "description": "Empty browser sessions list."
+  },
+  "sessionsNoRecent": {
+    "message": "No sessions yet.",
+    "description": "Empty recent sessions list."
+  },
+  "thisTab": {
+    "message": "This tab",
+    "description": "Heading of the active tab section."
+  },
+  "thisTabGiveTo": {
+    "message": "Give to",
+    "description": "Label of the session picker."
+  },
+  "thisTabHandOver": {
+    "message": "Hand over",
+    "description": "Button: hand the tab to the chosen session."
+  },
+  "thisTabTakeBack": {
+    "message": "Take back",
+    "description": "Button: take the tab back from the session."
+  },
+  "thisTabUsedBy": {
+    "message": "$session$ is using it",
+    "description": "The tab belongs to a session.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabBlocked": {
+    "message": "UnieAI Code cannot work on this page.",
+    "description": "The tab is on the never-list."
+  },
+  "thisTabNoSession": {
+    "message": "No running session can take this tab.",
+    "description": "No session to hand the tab to."
+  },
+  "thisTabAllStopped": {
+    "message": "Resume a session to hand this tab over.",
+    "description": "Every session is stopped."
+  },
+  "thisTabPointing": {
+    "message": "Pointing: click on the page.",
+    "description": "The user is pointing at something in the tab."
+  },
+  "setupRetry": {
+    "message": "Retry",
+    "description": "Button: connect again."
+  },
+  "setupCopy": {
+    "message": "Copy command",
+    "description": "Button: copy the command."
+  },
+  "setupCopied": {
+    "message": "Copied",
+    "description": "The command was copied."
+  },
+  "setupReason": {
+    "message": "Reason: ",
+    "description": "Before the technical reason."
+  },
+  "setupReload": {
+    "message": "Reload the extension",
+    "description": "Button: reload the extension."
+  },
+  "setupConnecting": {
+    "message": "Connecting to UnieAI Code…",
+    "description": "The panel connects."
+  },
+  "setupRunThenRetry": {
+    "message": "Run this in a terminal, then press Retry.",
+    "description": "Setup instruction."
+  },
+  "setupHostMissingTitle": {
+    "message": "Not connected to UnieAI Code",
+    "description": "The native host is not installed."
+  },
+  "setupForbiddenTitle": {
+    "message": "This copy of the extension is not accepted",
+    "description": "The native host refuses this extension id."
+  },
+  "setupRunThenReload": {
+    "message": "Run this in a terminal, then reload the extension from the folder it shows.",
+    "description": "Setup instruction."
+  },
+  "setupMismatchTitle": {
+    "message": "The versions do not match",
+    "description": "Protocol or version mismatch."
+  },
+  "setupRunThenReloadHere": {
+    "message": "Run this in a terminal, then reload the extension.",
+    "description": "Setup instruction."
+  },
+  "setupDisconnectedTitle": {
+    "message": "The connection to UnieAI Code closed",
+    "description": "The native host went away."
+  },
+  "setupPressRetry": {
+    "message": "Press Retry to try again.",
+    "description": "Setup instruction."
+  },
+  "setupHostOldTitle": {
+    "message": "UnieAI Code is older than the extension",
+    "description": "The native host has no side panel support."
+  },
+  "setupServerOffTitle": {
+    "message": "UnieAI Code is not running",
+    "description": "No app server and no CLI to start one."
+  },
+  "setupRunOnceThenRetry": {
+    "message": "Run this once in a terminal, then press Retry.",
+    "description": "Setup instruction."
+  },
+  "setupEngineTitle": {
+    "message": "The side panel needs the Rabi Harness engine",
+    "description": "The configured engine is codex."
+  },
+  "setupEngineBody": {
+    "message": "Type this in UnieAI Code to switch engines, then press Retry.",
+    "description": "Setup instruction."
+  },
+  "setupStartFailedTitle": {
+    "message": "UnieAI Code did not start",
+    "description": "The app server did not come up."
+  },
+  "setupUnauthorizedTitle": {
+    "message": "UnieAI Code refused the connection",
+    "description": "The app server refused the token."
+  },
+  "setupRestartThenRetry": {
+    "message": "Restart UnieAI Code, then press Retry.",
+    "description": "Setup instruction."
+  },
+  "setupSignInTitle": {
+    "message": "Not signed in to UnieAI Code",
+    "description": "No credentials."
+  },
+  "setupSignInBody": {
+    "message": "Run this in a terminal to sign in, then press Retry.",
+    "description": "Setup instruction."
+  },
+  "setupExtensionOldTitle": {
+    "message": "The extension needs a reload",
+    "description": "The host needs a newer extension."
+  },
+  "setupExtensionOldBody": {
+    "message": "After a reload you can start new sessions.",
+    "description": "Setup instruction."
+  },
+  "setupTimeoutTitle": {
+    "message": "UnieAI Code did not answer",
+    "description": "A call timed out."
+  },
+  "errorLine": {
+    "message": "Did not finish: $error$",
+    "description": "An action failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "statusWorking": {
+    "message": "Working",
+    "description": "Announced when a task starts."
+  },
+  "statusDone": {
+    "message": "Done",
+    "description": "Announced when a task ends."
+  },
+  "statusStopped": {
+    "message": "Stopped",
+    "description": "Announced when a task is stopped."
+  },
+  "statusWaiting": {
+    "message": "Something waits for your answer",
+    "description": "Announced when a card appears."
+  },
+  "quoted": {
+    "message": "“$name$”",
+    "description": "An element's name in a step line.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Sign in"
+      }
+    }
   }
 }

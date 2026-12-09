@@ -10,7 +10,7 @@
  * under it, so another profile's panel cannot act on them.
  *
  * While disconnected it tries again on an alarm every 30 s, and on browser
- * startup and install. The last connection error is kept for the popup.
+ * startup and install. The last connection error is kept for the side panel.
  * An open native port keeps the service worker alive, so sessions live as
  * long as the host does.
  */
@@ -37,7 +37,7 @@ const state = {
   features: [],
 };
 
-/** For the popup: whether the host is connected, and the last error. */
+/** For the side panel: whether the host is connected, and the last error. */
 export const connectionState = () => ({ ...state, features: [...state.features] });
 
 let instancePromise = null;

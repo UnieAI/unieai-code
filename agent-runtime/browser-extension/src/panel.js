@@ -13,7 +13,8 @@
  * Page → worker  { id, op, params }
  * Worker → page  { id, ok: true, value } | { id, ok: false, code, message }
  * Worker → page  { event, data }   events: host, server, notification,
- *                                   approval, activity, sessions
+ *                                   approval, activity, sessions, permits,
+ *                                   asks, note
  * The operations are OPS below; docs/unieai/browser-sidepanel.md lists them.
  *
  * Approvals: every approval or question the host forwards is queued here and
@@ -22,11 +23,20 @@
  * prompt window (src/permissions.js `openPromptWindow`, permit.html with
  * `?approval=<id>`), and one that is waiting when the last panel closes does
  * too. Answered anywhere, it leaves the queue and its window closes.
+ *
+ * The same holds for the extension's own questions: while a panel is open a
+ * site or tab request (src/permissions.js) is a card in the panel instead of
+ * a window, and what the agent asks in a page (handlers/user.js `user.ask`)
+ * can be answered from the panel as well as from the page's banner. The
+ * browser sessions themselves (stop, resume, handing a tab over, taking it
+ * back, pointing at something) are run from the panel too.
  */
 import * as activity from "./activity.js";
 import { fail } from "./errors.js";
-import { connectionState, post } from "./native-port.js";
-import { openPromptWindow } from "./permissions.js";
+import * as user from "./handlers/user.js";
+import { connect, connectionState, post } from "./native-port.js";
+import * as permissions from "./permissions.js";
+import { loadBlockedHosts, refusal, siteOf } from "./policy.js";
 import * as sessions from "./sessions.js";
 
 export const PANEL_PORT = "unieai-panel";
@@ -111,7 +121,7 @@ function updateBadge() {
 function showFallback(entry) {
   if (!entry.owned) return;
   const url = chrome.runtime.getURL(`permit.html?approval=${encodeURIComponent(entry.requestId)}`);
-  openPromptWindow(entry, url, () => approvals.has(entry.requestId)).catch((error) => console.warn("approval window did not open:", error?.message ?? error));
+  permissions.openPromptWindow(entry, url, () => approvals.has(entry.requestId)).catch((error) => console.warn("approval window did not open:", error?.message ?? error));
 }
 
 function addApproval(data) {
@@ -122,14 +132,14 @@ function addApproval(data) {
   if (!ports.size) showFallback(entry);
 }
 
-function removeApproval(requestId, reason = "answered") {
+function removeApproval(requestId, reason = "answered", answer = null) {
   const entry = approvals.get(requestId);
   if (!entry) return;
   approvals.delete(requestId);
   if (entry.windowId != null) chrome.windows.remove(entry.windowId).catch(() => {});
   entry.windowId = null;
   updateBadge();
-  broadcast("approval", { action: "resolved", requestId, reason });
+  broadcast("approval", { action: "resolved", requestId, threadId: entry.threadId ?? null, reason, ...(answer ? { answer } : {}) });
 }
 
 if (globalThis.chrome?.windows?.onRemoved) {
@@ -150,7 +160,7 @@ export async function answerApproval(requestId, answer = {}) {
   if (!approvals.has(id)) return false;
   const params = { requestId: id, ...pick(answer, ["decision", "answers"]) };
   const result = await hostCall("answer", params);
-  removeApproval(id);
+  removeApproval(id, "answered", pick(answer, ["decision", "answers"]));
   return Boolean(result?.answered);
 }
 
@@ -213,15 +223,139 @@ export function onHostDisconnect() {
   broadcast("host", hostSummary());
 }
 
+/**
+ * Where the native host stands, for the panel: `connected`, `connecting`,
+ * `host_missing` (not installed or not registered), `forbidden` (this
+ * extension id is not one it accepts), `mismatch` (another protocol or
+ * release) or `disconnected` (anything else; `error` says what).
+ */
 function hostSummary() {
   const state = connectionState();
+  const version = chrome.runtime.getManifest().version;
+  const error = state.lastError ?? null;
+  let status;
+  if (state.connected && state.helloAcked) status = state.protocolMismatch !== null || (state.host?.version && state.host.version !== version) ? "mismatch" : "connected";
+  else if (/not found/i.test(error ?? "")) status = "host_missing";
+  else if (/forbidden/i.test(error ?? "")) status = "forbidden";
+  else if (state.connected || !error) status = "connecting";
+  else status = "disconnected";
   return {
     connected: Boolean(state.connected && state.helloAcked),
+    state: status,
     panel: state.features.includes("panel"),
     version: state.host?.version ?? null,
-    error: state.lastError ?? null,
+    error,
   };
 }
+
+// ---------------------------------------------------------------------------
+// The browser sessions, the user's tab, and the extension's own questions
+
+/** The user's tab in the last focused window, and what can be done with it. */
+async function activeTab() {
+  try {
+    const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    const [tab] = await chrome.tabs.query({ active: true, windowId: window.id });
+    if (!tab) return null;
+    const url = tab.url || tab.pendingUrl || "";
+    const owner = user.sessionOfTab(tab.id);
+    return {
+      tabId: tab.id,
+      title: tab.title ?? "",
+      host: siteOf(url)?.hostname ?? "",
+      url,
+      sessionId: owner?.id ?? null,
+      blocked: Boolean(refusal(url, { blockedHosts: await loadBlockedHosts() })),
+      pointing: user.isShowing(tab.id),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Hand the user's tab to a session; the session may then work on the tab's site. */
+async function shareTab(sessionId, tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const url = tab.url || tab.pendingUrl || "";
+  const why = refusal(url, { blockedHosts: await loadBlockedHosts() });
+  if (why) throw fail("blocked_url", why);
+  const owner = user.sessionOfTab(tabId);
+  if (owner && owner.id !== sessionId) throw fail("invalid_params", "That tab already belongs to another session.");
+  await sessions.shareTab(sessionId, tabId);
+  permissions.grantForSession(sessionId, siteOf(url)?.origin ?? null);
+  return true;
+}
+
+/** Take a tab back from the session working in it; the tab stays open. */
+async function releaseTab(tabId) {
+  const owner = user.sessionOfTab(tabId);
+  if (!owner) return false;
+  await sessions.releaseTab(owner, tabId);
+  return true;
+}
+
+/** Bring one of the sessions' tabs forward (an ask names the tab it waits in). */
+async function focusTab(tabId) {
+  if (!user.sessionOfTab(tabId)) throw fail("tab_not_found", "That tab is not one a session works in.");
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return true;
+}
+
+/**
+ * Point at something for the session of `threadId`: in the user's tab when
+ * that session works in it, else in the session's current tab.
+ */
+async function pointFor(threadId) {
+  const live = sessions.listSessions().filter((entry) => entry.thread === threadId && !entry.stopped);
+  if (!live.length) throw fail("no_browser_session", "This session has not opened a page yet.");
+  const active = await activeTab();
+  const own = active && live.find((entry) => entry.id === active.sessionId);
+  const tabId = own ? active.tabId : live.map((entry) => entry.currentTabId ?? entry.tabIds[0]).find((id) => id != null);
+  if (tabId == null) throw fail("no_browser_session", "This session has no tab to point in.");
+  return user.startPointing(tabId);
+}
+
+/** Site and tab requests waiting for an answer, and how the last ones were answered. */
+const permitsPayload = (ids = []) => ({ pending: permissions.listPending(), answered: ids.map((id) => ({ id, choice: permissions.answerOf(id) })).filter((entry) => entry.choice) });
+
+let lastPermitIds = [];
+permissions.onChange(() => {
+  const pending = permissions.listPending();
+  const gone = lastPermitIds.filter((id) => !pending.some((request) => request.id === id));
+  lastPermitIds = pending.map((request) => request.id);
+  if (ports.size) broadcast("permits", permitsPayload(gone));
+});
+permissions.setPanelRouter(() => ports.size > 0);
+
+/** Enrich an ask with the tab it waits in (title and address, as text). */
+async function withTab(ask) {
+  try {
+    const tab = await chrome.tabs.get(ask.tabId);
+    return { ...ask, tab: { title: tab.title ?? "", url: tab.url || tab.pendingUrl || "", host: siteOf(tab.url || tab.pendingUrl || "")?.hostname ?? "" } };
+  } catch {
+    return { ...ask, tab: null };
+  }
+}
+
+const threadOf = (sessionId) => sessions.getSession(sessionId)?.client?.thread ?? null;
+const listAsks = () => Promise.all(user.listAsks().map((ask) => withTab({ ...ask, threadId: threadOf(ask.sessionId) })));
+
+user.onAsks((change) => {
+  if (!ports.size) return;
+  if (change.type === "added") withTab({ ...change.ask, threadId: threadOf(change.ask.sessionId) }).then((ask) => broadcast("asks", { action: "added", ask }));
+  else broadcast("asks", { action: "resolved", id: change.id, outcome: change.outcome });
+});
+
+user.onNotes((change) => {
+  if (!ports.size) return;
+  const threadId = threadOf(change.sessionId);
+  if (change.type !== "added") return broadcast("note", { action: "taken", sessionId: change.sessionId, threadId });
+  chrome.tabs
+    .get(change.tabId)
+    .catch(() => null)
+    .then((tab) => broadcast("note", { action: "added", sessionId: change.sessionId, threadId, description: change.description, text: change.text, line: change.line, url: tab?.url ?? "", title: tab?.title ?? "" }));
+});
 
 // ---------------------------------------------------------------------------
 // The page's operations
@@ -238,10 +372,20 @@ async function snapshot() {
     approvals: listApprovals(),
     browserSessions: sessions.listSessions(),
     activitySessions: activity.sessions(),
+    permits: permitsPayload().pending,
+    asks: await listAsks(),
   };
 }
 
+const sessionOrFail = (sessionId) => {
+  const session = sessions.getSession(sessionId);
+  if (!session) throw fail("not_found", "That session has ended.");
+  return session;
+};
+
 const OPS = {
+  // The page posts this every few seconds to find out whether its port still works.
+  ping: () => true,
   hello: () => snapshot(),
   snapshot: () => snapshot(),
   connect: () => hostCall("connect", {}, LONG_CALL_TIMEOUT_MS),
@@ -257,11 +401,26 @@ const OPS = {
   "history.page": (params) => hostCall("turns.list", pick(params, ["threadId", "cursor", "limit"])),
   "approval.answer": (params) => answerApproval(params?.requestId, params),
   activity: (params) => activity.list(pick(params, ["sessionId", "threadId", "sinceSeq", "limit"])),
+  // The native host and the extension's own state.
+  "host.connect": () => (connect(), hostSummary()),
+  "permit.answer": (params) => permissions.answer(params?.id, params?.choice),
+  "ask.answer": (params) => user.answerAsk(String(params?.id ?? ""), pick(params, ["kind", "text"])),
+  "browser.stop": (params) => sessions.stopSession(sessionOrFail(params?.sessionId).id).then(() => true),
+  "browser.resume": (params) => (sessions.resumeSession(sessionOrFail(params?.sessionId).id), true),
+  "tab.active": () => activeTab(),
+  "tab.share": (params) => shareTab(sessionOrFail(params?.sessionId).id, Number(params?.tabId)),
+  "tab.release": (params) => releaseTab(Number(params?.tabId)),
+  "tab.focus": (params) => focusTab(Number(params?.tabId)),
+  "point.start": (params) => pointFor(String(params?.threadId ?? "")),
+  "notes.take": (params) => user.takeNotes(sessionOrFail(params?.sessionId)),
 };
 
 function setPresence(open) {
   if (hostReady()) hostCall("presence", { open }).catch(() => {});
-  if (!open) for (const entry of approvals.values()) showFallback(entry);
+  if (!open) {
+    for (const entry of approvals.values()) showFallback(entry);
+    permissions.showWaitingWindows();
+  }
 }
 
 function onPortMessage(port, message) {

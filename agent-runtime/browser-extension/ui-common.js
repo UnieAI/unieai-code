@@ -1,6 +1,6 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
- * ui-common.js — helpers shared by the popup, the permit window and the
+ * ui-common.js — helpers shared by the side panel, the permit window and the
  * options page: messages, element building, and how a site is named.
  */
 export const t = (key, ...subs) => chrome.i18n.getMessage(key, subs.map(String)) || key;

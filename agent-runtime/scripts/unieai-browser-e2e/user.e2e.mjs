@@ -1,6 +1,6 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 // The person in the loop, end to end: which sites a session may work on (the permit window),
-// handing over the active tab, ask_user's banner, notes from pointing, the popup and the options page.
+// handing over the active tab, ask_user's banner, notes from pointing, the side panel and the options page.
 //
 //   node --test --test-concurrency=1 agent-runtime/scripts/unieai-browser-e2e/user.e2e.mjs
 //
@@ -132,7 +132,7 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
   const bannerPresent = (urlPart) => evalIn(urlPart, `Boolean(document.querySelector("[data-unieai-ui]"))`).catch(() => null);
 
   before(async () => {
-    h = await startHarness({ chrome, browserArgs: ["--host-resolver-rules=MAP *.test 127.0.0.1"] });
+    h = await startHarness({ chrome, browserArgs: ["--host-resolver-rules=MAP *.test 127.0.0.1", "--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
   });
   after(async () => {
     if (h) {
@@ -572,7 +572,7 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
   });
 
   // -------------------------------------------------------------------------
-  // Popup and options
+  // Side panel and options
 
   async function openExtensionPage(file) {
     const { targetId } = await h.devtools.send("Target.createTarget", { url: `${EXT}${file}` });
@@ -580,120 +580,166 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
     return targetId;
   }
 
-  test("popup: connection, sessions, stop and resume", async () => {
-    const opened = await h.call("navigate", { url: h.url("/user-page.html?popup=1") });
+  const PANEL = `${EXT}sidepanel.html`;
+  const panelTarget = async () => (await h.targets()).find((target) => target.type === "page" && target.url === PANEL) ?? null;
+
+  /** Open the side panel as the toolbar button does; close it when `fn` is done (other tests expect permit windows). */
+  async function withPanel(fn) {
+    const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
+    await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
+    await waitFor("the side panel", async () => Boolean(await panelTarget()) && (await evalIn(PANEL, `Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup"`).catch(() => false)));
+    try {
+      return await fn();
+    } finally {
+      const target = await panelTarget();
+      if (target) await h.devtools.send("Target.closeTarget", { targetId: target.targetId });
+      await waitFor("the side panel to close", async () => !(await panelTarget()));
+    }
+  }
+
+  /** A real click on `selector` in the side panel, scrolled into view. */
+  async function panelClick(selector) {
+    const point = await waitFor(selector, () =>
+      evalIn(PANEL, `(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node || !node.getClientRects().length) return null; node.scrollIntoView({ block: "center" }); const r = node.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`).catch(() => null),
+    );
+    await realClick(PANEL, point);
+  }
+
+  const openSessionsView = () =>
+    waitFor("the sessions view", async () => {
+      if (await evalIn(PANEL, `document.body.dataset.view === "sessions"`)) return true;
+      await panelClick("#open-sessions");
+      await sleep(500);
+      return evalIn(PANEL, `document.body.dataset.view === "sessions"`);
+    }, { timeoutMs: 20_000 });
+
+  test("side panel: sessions using the browser, stop and resume", async () => {
+    const opened = await h.call("navigate", { url: h.url("/user-page.html?panel=1") });
     assert.equal(opened.isError, false);
     const sessionId = await h.extensionEval(`(async () => {
       const tabs = await chrome.tabs.query({});
-      const tab = tabs.find((t) => t.url.includes("popup=1"));
+      const tab = tabs.find((t) => t.url.includes("panel=1"));
       return globalThis.unieai.sessions.listSessions().find((s) => s.tabIds.includes(tab.id)).id;
     })()`);
-    const popup = await openExtensionPage("popup.html");
-    try {
-      await waitFor("the session row", () => evalIn("popup.html", `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="stop"]'))`));
-      assert.equal(await evalIn("popup.html", `document.querySelector("#status-text").textContent`), await evalIn("popup.html", `chrome.i18n.getMessage("popupConnected")`));
-      assert.match(await evalIn("popup.html", `document.querySelector('[data-session="${sessionId}"]').textContent`), /e2e-workspace/);
+    await withPanel(async () => {
+      await openSessionsView();
+      await waitFor("the session row", () => evalIn(PANEL, `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="stop"]'))`));
+      assert.match(await evalIn(PANEL, `document.querySelector('[data-session="${sessionId}"]').textContent`), /e2e-workspace/);
 
-      await h.clickInPage("popup.html", `[data-session="${sessionId}"] [data-action="stop"]`);
-      await waitFor("stopped", () => evalIn("popup.html", `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="resume"]'))`));
+      await panelClick(`[data-session="${sessionId}"] [data-action="stop"]`);
+      await waitFor("stopped", () => evalIn(PANEL, `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="resume"]'))`));
+      assert.match(await evalIn(PANEL, `document.querySelector('[data-session="${sessionId}"]').textContent`), new RegExp(await evalIn(PANEL, `chrome.i18n.getMessage("panelStopped")`)));
       const stopped = await h.call("navigate", { action: "reload" });
       assert.equal(stopped.code, "stopped_by_user", stopped.text);
 
-      await h.clickInPage("popup.html", `[data-session="${sessionId}"] [data-action="resume"]`);
-      await waitFor("resumed", () => evalIn("popup.html", `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="stop"]'))`));
-      const resumed = await h.call("navigate", { url: h.url("/user-page.html?popup=2") });
+      await panelClick(`[data-session="${sessionId}"] [data-action="resume"]`);
+      await waitFor("resumed", () => evalIn(PANEL, `Boolean(document.querySelector('[data-session="${sessionId}"] [data-action="stop"]'))`));
+      const resumed = await h.call("navigate", { url: h.url("/user-page.html?panel=2") });
       assert.equal(resumed.isError, false, resumed.text);
-    } finally {
-      await h.devtools.send("Target.closeTarget", { targetId: popup });
-    }
+    });
   });
 
-  test("popup: a request whose window was closed is answered from the popup", async () => {
+  test("side panel: the tab the user is on is handed to a session and taken back", async () => {
     const other = await h.startMcp();
-    const call = other.call("navigate", { url: site("frompopup") });
     try {
-      const { request, urlPart } = await permitFor(origin("frompopup"));
-      await h.devtools.send("Target.closeTarget", { targetId: (await targetBy(urlPart)).targetId });
-      assert.equal((await pending()).length, 1, "closing the window does not answer");
-      const popup = await openExtensionPage("popup.html");
-      try {
-        const button = `button[data-request="${request.id}"][data-choice="session"]`;
-        await waitFor("the request in the popup", () => evalIn("popup.html", `Boolean(document.querySelector('${button}'))`));
-        assert.match(await evalIn("popup.html", `document.querySelector("#pending").textContent`), /frompopup\.test/);
-        await h.clickInPage("popup.html", button);
-        const result = await call;
-        assert.equal(result.isError, false, result.text);
-      } finally {
-        await h.devtools.send("Target.closeTarget", { targetId: popup });
-      }
+      assert.equal((await other.call("navigate", { url: h.url("/user-page.html?owner=1") })).isError, false);
+      // A tab the user opens: no opener, so no session adopts it (a tab opened
+      // from a session's tab would be that session's).
+      await h.extensionEval(`chrome.tabs.create({ url: ${JSON.stringify(h.url("/user-second.html?mine=1"))}, active: true }).then((tab) => chrome.windows.update(tab.windowId, { focused: true })).then(() => true)`);
+      const { targetId } = await waitFor("the user's tab", () => targetBy("mine=1"));
+      await withPanel(async () => {
+        await openSessionsView();
+        await waitFor("this tab", () => evalIn(PANEL, `document.querySelector("#tab-title").textContent === "User second page" && !document.querySelector("#hand").classList.contains("hidden")`).then((value) => value === true)).catch(async (error) => {
+          console.log("this tab:", await evalIn(PANEL, `JSON.stringify({ active: panelApi.state.activeTab, sessions: panelApi.state.browserSessions.map((s) => [s.id, s.stopped, s.tabIds]), html: document.querySelector("#this-tab").outerHTML })`));
+          throw error;
+        });
+        await panelClick("#hand-over");
+        await waitFor("handed over", () => evalIn(PANEL, `!document.querySelector("#take-back").classList.contains("hidden")`));
+        const owned = await h.extensionEval(`(async () => { const [tab] = await chrome.tabs.query({ url: "*://*/*mine=1*" }); return globalThis.unieai.sessions.listSessions().some((s) => s.tabIds.includes(tab.id)); })()`);
+        assert.equal(owned, true, "the tab belongs to a session");
+        await panelClick("#take-back");
+        await waitFor("taken back", () => evalIn(PANEL, `document.querySelector("#take-back").classList.contains("hidden")`));
+        const released = await h.extensionEval(`(async () => { const [tab] = await chrome.tabs.query({ url: "*://*/*mine=1*" }); return globalThis.unieai.sessions.listSessions().some((s) => s.tabIds.includes(tab.id)); })()`);
+        assert.equal(released, false, "the tab is the user's again");
+      });
+      await h.devtools.send("Target.closeTarget", { targetId });
     } finally {
       await other.close();
     }
   });
 
-  test("popup: not connected shows only what to do, without the sessions and the tab", async () => {
-    const popup = await openExtensionPage("popup.html");
+  test("side panel: a request whose window was closed is answered there, with a real click only", async () => {
+    const other = await h.startMcp();
+    const call = other.call("navigate", { url: site("frompanel") });
     try {
-      await waitFor("the popup's sessions", () => evalIn("popup.html", `!document.querySelector("#sessions-section").classList.contains("hidden")`));
-      // The popup asks the service worker for its state; answer as a browser without the native host would.
-      await evalIn(
-        "popup.html",
-        `(() => {
-          const real = chrome.runtime.sendMessage.bind(chrome.runtime);
-          chrome.runtime.sendMessage = async (message) => {
-            const response = await real(message);
-            if (message?.type === "ui.state" && response?.ok) response.value.connection = { state: "host_missing" };
-            return response;
-          };
-          return true;
-        })()`,
-      );
-      const shown = await waitFor("the setup state", () =>
-        evalIn(
-          "popup.html",
-          `(() => {
-            const visible = (selector) => { const node = document.querySelector(selector); return Boolean(node) && !node.closest(".hidden") && node.getClientRects().length > 0; };
-            if (!visible("#setup")) return null;
-            return { sessions: visible("#sessions-section"), tab: visible("#tab-section"), copy: visible("#copy"), retry: visible("#retry"), code: document.querySelector("#setup-text code")?.textContent, status: document.querySelector("#status-text").textContent };
-          })()`,
-        ),
-      );
-      assert.deepEqual(
-        { sessions: shown.sessions, tab: shown.tab, copy: shown.copy, retry: shown.retry, code: shown.code },
-        { sessions: false, tab: false, copy: true, retry: true, code: "unieai browser install" },
-      );
-      assert.equal(shown.status, await evalIn("popup.html", `chrome.i18n.getMessage("popupNotConnected")`));
+      const { request, urlPart } = await permitFor(origin("frompanel"));
+      await h.devtools.send("Target.closeTarget", { targetId: (await targetBy(urlPart)).targetId });
+      assert.equal((await pending()).length, 1, "closing the window does not answer");
+      await withPanel(async () => {
+        await waitFor("the waiting count", () => evalIn(PANEL, `document.querySelector("#pending-count").textContent === "1"`));
+        await openSessionsView();
+        const button = `[data-card="permit:${request.id}"] [data-choice="session"]`;
+        await waitFor("the request in the panel, armed", () => evalIn(PANEL, `Boolean(document.querySelector('${button}')?.closest(".card.armed"))`));
+        assert.match(await evalIn(PANEL, `document.querySelector('[data-card="permit:${request.id}"]').textContent`), /frompanel\.test/);
+        await evalIn(PANEL, `document.querySelector('${button}').click(), true`);
+        await sleep(300);
+        assert.equal((await pending()).length, 1, "a script's click does not answer");
+        await panelClick(button);
+        const result = await call;
+        assert.equal(result.isError, false, result.text);
+        await waitFor("the outcome in place", () => evalIn(PANEL, `Boolean(document.querySelector('[data-card="permit:${request.id}"].settled'))`));
+      });
     } finally {
-      await h.devtools.send("Target.closeTarget", { targetId: popup });
+      await other.close();
     }
   });
 
-  test("popup: a refresh with new state keeps focus on a waiting request's button", async () => {
+  test("side panel: while it is open a new site is asked there, not in a window; closed, the window opens", async () => {
+    const other = await h.startMcp();
+    let call;
+    try {
+      await withPanel(async () => {
+        call = other.call("navigate", { url: site("panelasks") });
+        await waitFor("the request", async () => (await pending()).length === 1);
+        await sleep(600);
+        assert.deepEqual(await permitTargets(), [], "no window while the panel is open");
+        await waitFor("the waiting count", () => evalIn(PANEL, `document.querySelector("#pending-count").textContent === "1"`));
+      });
+      // The panel closed with the question unanswered: the window shows it now.
+      const { urlPart } = await permitFor(origin("panelasks"));
+      await clickChoice(urlPart, "deny");
+      const result = await call;
+      assert.equal(result.code, "origin_denied", result.text);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test("side panel: a refresh with new state keeps focus on a waiting request's button", async () => {
     const first = await h.startMcp();
     const second = await h.startMcp();
     const calls = [first.call("navigate", { url: site("focusone") })];
     try {
       const { request, urlPart } = await permitFor(origin("focusone"));
       await h.devtools.send("Target.closeTarget", { targetId: (await targetBy(urlPart)).targetId });
-      const popup = await openExtensionPage("popup.html");
-      try {
-        const button = `button[data-request="${request.id}"][data-choice="always"]`;
-        await waitFor("the request in the popup", () => evalIn("popup.html", `Boolean(document.querySelector('${button}'))`));
-        await evalIn("popup.html", `document.querySelector('${button}').focus(), true`);
+      await withPanel(async () => {
+        await openSessionsView();
+        const button = `[data-card="permit:${request.id}"] [data-choice="always"]`;
+        await waitFor("the request in the panel", () => evalIn(PANEL, `Boolean(document.querySelector('${button}'))`));
+        await evalIn(PANEL, `document.querySelector('${button}').focus(), true`);
         // New state: a second request arrives and the list is drawn again.
         calls.push(second.call("navigate", { url: site("focustwo") }));
-        await waitFor("the second request in the popup", () => evalIn("popup.html", `document.querySelectorAll("#pending > li").length === 2`), { timeoutMs: 15_000 });
-        await sleep(2300);
-        assert.equal(await evalIn("popup.html", `document.activeElement?.matches('${button}') === true`), true, "focus stayed on the same button");
-        assert.match(await evalIn("popup.html", `document.querySelector("#pending-heading").textContent`), /2/);
-      } finally {
-        await h.devtools.send("Target.closeTarget", { targetId: popup });
-      }
+        await waitFor("the second request in the panel", () => evalIn(PANEL, `document.querySelectorAll("#sessions .cards > .card").length === 2`), { timeoutMs: 15_000 });
+        await sleep(1500);
+        assert.equal(await evalIn(PANEL, `document.activeElement?.matches('${button}') === true`), true, "focus stayed on the same button");
+        assert.equal(await evalIn(PANEL, `document.querySelector("#pending-count").textContent`), "2");
+        assert.equal(await evalIn(PANEL, `getComputedStyle(document.querySelector('[data-card="permit:${request.id}"] .key-hint')).display !== "none"`), true, "the keyboard hint shows");
+      });
     } finally {
       await first.close();
       await second.close();
       await Promise.allSettled(calls);
-      await waitFor("nothing pending", async () => (await pending()).length === 0 && (await permitTargets()).length === 0);
+      await waitFor("nothing pending", async () => (await pending()).length === 0 && (await permitTargets()).length === 0, { timeoutMs: 20_000 });
     }
   });
 

@@ -3,7 +3,7 @@
  * sessions.js — sessions (one per MCP client connection) and the tabs each
  * may touch: tabs it opened, tabs those opened (adopted through
  * `openerTabId` and reported in the next action result), and tabs the user
- * shared from the popup. A session never sees the user's other tabs.
+ * shared from the side panel. A session never sees the user's other tabs.
  *
  * Per tab this module follows the main frame through CDP events (navigation
  * start, commit, load, HTTP status) and the page's JavaScript dialogs:
@@ -76,7 +76,7 @@ export function sleep(ms, { signal } = {}) {
   });
 }
 
-/** Tell listeners (a future popup) that sessions or their tabs changed. */
+/** Tell listeners (the side panel) that sessions or their tabs changed. */
 function changed() {
   for (const listener of [...changeListeners]) {
     try {
@@ -150,7 +150,7 @@ export async function closeAllSessions() {
   await Promise.all([...sessions.keys()].map((id) => closeSession(id)));
 }
 
-/** For a popup: the open sessions. */
+/** For the side panel: the open sessions. */
 export function listSessions() {
   return [...sessions.values()].map((session) => ({
     id: session.id,
@@ -309,7 +309,7 @@ export async function createTab(session) {
   return tab;
 }
 
-/** For a popup: hand one of the user's tabs to a session (Share this tab). It becomes current and is reported in the next result. */
+/** For the side panel: hand one of the user's tabs to a session (Share this tab). It becomes current and is reported in the next result. */
 export async function shareTab(sessionId, tabId) {
   const session = sessions.get(sessionId);
   if (!session) throw fail("internal", "That session is not open.");

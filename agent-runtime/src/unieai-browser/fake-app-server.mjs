@@ -17,8 +17,15 @@
  *   "BIG"                a command whose output is 2 MB
  *   "BROWSE <url>"       calls the browser MCP server's navigate and get_text
  *                        through `browse(threadId, url)` (the test supplies it)
+ *   "SAY <text>"         answers <text> as is ("\n" in it is a new line)
+ *   "RUN <cmd> => <out>" a command that prints <out>; "FAILRUN" the same, exit code 1
+ *   "EDIT <path> +a -b"  a file change adding a lines and removing b
+ *   "HOLD <ms>"          waits <ms> (or until interrupted) with nothing to show
  *   anything else        answers "echo: <text>" in three deltas
  * A step may be chained with " THEN ": "SLOW 3000 THEN APPROVE touch x".
+ * `scripts` maps a whole message to `{ name?, steps }`: the turn shows the
+ * message as typed and runs `steps` (and names the thread), for pictures of
+ * the panel that read like real use.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -38,9 +45,9 @@ const sleep = (ms, signal) =>
 /**
  * Start the fake on `socketPath` (on Windows a loopback port with a token,
  * stamped beside the path like the real server).
- * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, loopback?: boolean }} options
+ * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, scripts?: Record<string, { name?: string, steps: string }>, loopback?: boolean }} options
  */
-export async function startFakeAppServer({ socketPath, models = null, browse = null, loopback = process.platform === "win32" } = {}) {
+export async function startFakeAppServer({ socketPath, models = null, browse = null, scripts = {}, loopback = process.platform === "win32" } = {}) {
   mkdirSync(path.dirname(socketPath), { recursive: true });
   rmSync(socketPath, { force: true });
   const threads = new Map();
@@ -57,7 +64,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       const started = item("commandExecution", { command: text, cwd: thread.cwd, status: "inProgress", aggregatedOutput: null, exitCode: null });
       notify(thread, "item/started", { turnId: turn.id, item: started });
       return (final = status) => {
-        const done = { ...started, status: final, aggregatedOutput: output, exitCode: final === "completed" ? 0 : 1 };
+        const done = { ...started, status: final === "failedExit" ? "completed" : final, aggregatedOutput: output, exitCode: final === "completed" ? 0 : 1 };
         turn.items.push(done);
         notify(thread, "item/completed", { turnId: turn.id, item: done });
       };
@@ -146,7 +153,31 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
         summary = `browser failed: ${error.message}`;
       }
       finish();
-      await say(summary);
+      // An empty summary says nothing, so a script's own SAY steps carry the text.
+      if (summary) await say(summary);
+      return;
+    }
+    if ((match = /^SAY (.+)$/s.exec(step))) {
+      await say(match[1].replace(/\\n/g, "\n"));
+      return;
+    }
+    if ((match = /^(FAIL)?RUN (.+?)(?: => (.*))?$/s.exec(step))) {
+      const finish = command(match[2], (match[3] ?? "").replace(/\\n/g, "\n"));
+      await sleep(30, signal);
+      finish(match[1] ? "failedExit" : "completed");
+      return;
+    }
+    if ((match = /^EDIT (\S+) \+(\d+) -(\d+)$/.exec(step))) {
+      const lines = ["--- a/" + match[1], "+++ b/" + match[1], "@@ -1 +1 @@", ...Array.from({ length: Number(match[3]) }, (_, index) => `-old ${index + 1}`), ...Array.from({ length: Number(match[2]) }, (_, index) => `+new ${index + 1}`)];
+      const change = item("fileChange", { changes: [{ path: match[1], kind: { type: "update", move_path: null }, diff: `${lines.join("\n")}\n` }], status: "inProgress" });
+      notify(thread, "item/started", { turnId: turn.id, item: change });
+      const done = { ...change, status: "completed" };
+      turn.items.push(done);
+      notify(thread, "item/completed", { turnId: turn.id, item: done });
+      return;
+    }
+    if ((match = /^HOLD (\d+)$/.exec(step))) {
+      await sleep(Number(match[1]), signal);
       return;
     }
     await say(`echo: ${step}`);
@@ -159,11 +190,17 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
     turn.items.push(user);
     notify(thread, "item/started", { turnId: turn.id, item: user });
     notify(thread, "item/completed", { turnId: turn.id, item: user });
-    for (const step of text.split(" THEN ")) {
+    const script = Object.hasOwn(scripts, text) ? scripts[text] : null;
+    if (script?.name && thread.name !== script.name) {
+      thread.name = script.name;
+      notify(thread, "thread/name/updated", { threadName: script.name });
+    }
+    for (const step of (script?.steps ?? text).split(" THEN ")) {
       if (turn.abort.signal.aborted) break;
       await runStep(thread, turn, step.trim());
     }
     turn.status = "completed";
+    turn.completedAt = Math.floor(Date.now() / 1000);
     thread.active = null;
     // As uac does: an interrupted turn still completes with "completed".
     notify(thread, "turn/completed", { turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "completed", error: null } });
@@ -180,7 +217,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     source: "vscode",
-    name: null,
+    name: thread.name ?? null,
     turns: [],
   });
 
@@ -231,7 +268,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       if (!thread.preview) thread.preview = text.slice(0, 120);
       thread.updatedAt = Math.floor(Date.now() / 1000);
       let done;
-      const turn = { id: randomUUID(), items: [], status: "inProgress", abort: new AbortController(), decisions: [], finished: new Promise((resolve) => (done = resolve)) };
+      const turn = { id: randomUUID(), items: [], status: "inProgress", startedAt: Math.floor(Date.now() / 1000), completedAt: null, abort: new AbortController(), decisions: [], finished: new Promise((resolve) => (done = resolve)) };
       turn.done = done;
       thread.turns.push(turn);
       thread.active = turn;
@@ -255,7 +292,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       const turns = [...thread.turns].reverse();
       const limit = Math.min(Number(params?.limit) || 10, 50);
       const offset = Number(params?.cursor ?? 0) || 0;
-      return { data: turns.slice(offset, offset + limit).map((turn) => ({ id: turn.id, status: turn.status, items: turn.items })), nextCursor: offset + limit < turns.length ? String(offset + limit) : null };
+      return { data: turns.slice(offset, offset + limit).map((turn) => ({ id: turn.id, status: turn.status, items: turn.items, startedAt: turn.startedAt, completedAt: turn.completedAt })), nextCursor: offset + limit < turns.length ? String(offset + limit) : null };
     },
     "model/list"() {
       return { data: models ?? [{ id: "fake-default", model: "fake-default", displayName: "Fake default", isDefault: true, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }], defaultReasoningEffort: "low" }, { id: "fake-hidden", model: "fake-hidden", displayName: "Hidden", hidden: true }], nextCursor: null };
