@@ -31,6 +31,9 @@ test("Windows: hidden PowerShell with the script encoded, the starting folder on
   assert.match(WINDOWS_SCRIPT, /UTF8Encoding/);
   assert.match(WINDOWS_SCRIPT, /0x20 \| 0x40 \| 0x800/, "FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST");
   assert.match(WINDOWS_SCRIPT, /FolderBrowserDialog/, "falls back to the older dialog");
+  // No desktop (a service or SSH session): exit 2 before anything is shown, rather than wait unseen.
+  assert.ok(WINDOWS_SCRIPT.indexOf("[Environment]::UserInteractive") < WINDOWS_SCRIPT.indexOf("Add-Type"));
+  assert.match(WINDOWS_SCRIPT, /\$ProgressPreference = 'SilentlyContinue'/);
 });
 
 test("Linux: zenity, else kdialog, else no dialog at all", () => {
@@ -41,6 +44,15 @@ test("Linux: zenity, else kdialog, else no dialog at all", () => {
   assert.deepEqual(kdialog, { command: "/usr/bin/kdialog", args: ["--getexistingdirectory", "/home/me"], kind: "kdialog" });
   assert.equal(dialogCommand({ platform: "linux", env: { PATH: "/usr/bin" }, exists: exists([]) }), null);
   assert.equal(dialogCommand({ platform: "darwin", env: { UNIEAI_BROWSER_FOLDER_DIALOG: "none" } }), null);
+});
+
+test("UNIEAI_BROWSER_FOLDER_DIALOG: a program run as is, a script with this node, nothing when it is not there", () => {
+  const exists = (file) => file !== "/missing";
+  const env = (file) => ({ UNIEAI_BROWSER_FOLDER_DIALOG: file });
+  assert.deepEqual(dialogCommand({ platform: "linux", env: env("/bin/pick"), start: "/home/me/app", exists }), { command: "/bin/pick", args: ["/home/me/app"], kind: "custom" });
+  assert.deepEqual(dialogCommand({ platform: "win32", env: env("C:\\t\\pick.mjs"), start: "C:\\work", exists, nodePath: "C:\\node\\node.exe" }), { command: "C:\\node\\node.exe", args: ["C:\\t\\pick.mjs", "C:\\work"], kind: "custom" });
+  assert.deepEqual(dialogCommand({ platform: "darwin", env: env("/t/pick.js"), exists, nodePath: "/n" }), { command: "/n", args: ["/t/pick.js"], kind: "custom" });
+  assert.equal(dialogCommand({ platform: "darwin", env: env("/missing"), exists }), null);
 });
 
 test("answers: a path, a cancel (each platform's way), a timeout, a failure", () => {
@@ -54,9 +66,11 @@ test("answers: a path, a cancel (each platform's way), a timeout, a failure", ()
   assert.deepEqual(readDialogResult("osascript", { code: null, stdout: "", stderr: "", timedOut: true }), { cancelled: true, timedOut: true });
   assert.deepEqual(readDialogResult("osascript", { code: null, stdout: "", stderr: "", signal: "SIGTERM" }), { cancelled: true });
   assert.deepEqual(readDialogResult("powershell", { code: 1, stdout: "", stderr: "Add-Type : something broke\n" }), { error: "Add-Type : something broke" });
+  assert.deepEqual(readDialogResult("powershell", { code: 1, stdout: "", stderr: "#< CLIXML\r\nsomething broke\r\n#< CLIXML\r\n" }), { error: "something broke" });
+  assert.deepEqual(readDialogResult("powershell", { code: 2, stdout: "", stderr: "#< CLIXML\r\nno desktop to show the folder dialog on\r\n" }), { unavailable: true });
 });
 
-test("runDialog runs the program, reads its UTF-8 answer, and kills it at the time limit", { skip: process.platform === "win32" ? "shell scripts" : false }, async () => {
+test("runDialog runs the program, reads its UTF-8 answer, and kills it at the time limit", async () => {
   const temp = tempDir();
   try {
     const script = path.join(temp.dir, "dialog.mjs");
@@ -70,6 +84,12 @@ test("runDialog runs the program, reads its UTF-8 answer, and kills it at the ti
     assert.equal(timed.timedOut, true);
     const missing = await runDialog({ command: path.join(temp.dir, "absent"), args: [] }, { env: {} });
     assert.equal(missing.code, null);
+    const abort = new AbortController();
+    const started = Date.now();
+    const aborted = runDialog({ command: process.execPath, args: [slow] }, { env: {}, signal: abort.signal });
+    setTimeout(() => abort.abort(), 100);
+    assert.equal((await aborted).code, null);
+    assert.ok(Date.now() - started < 5000, "the program is killed, not waited for");
   } finally {
     temp.cleanup();
   }

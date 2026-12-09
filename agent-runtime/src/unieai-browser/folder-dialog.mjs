@@ -12,14 +12,18 @@
  *   Windows  Windows PowerShell, hidden: the Vista folder picker
  *            (IFileOpenDialog with FOS_PICKFOLDERS) owned by a hidden
  *            topmost form so it is not lost behind the browser, falling back
- *            to FolderBrowserDialog; UTF-8 out, nothing printed on cancel
+ *            to FolderBrowserDialog; UTF-8 out, nothing printed on cancel;
+ *            exit 2 at once in a session with no desktop to show it on (a
+ *            service or SSH session), where it would wait unseen
  *   Linux    zenity, else kdialog, when on PATH; otherwise no dialog and the
  *            panel offers no Browse
  *
  * The dialog titles are the system's own (localised by the OS); the page
  * passes nothing but an optional starting folder, already checked.
  * UNIEAI_BROWSER_FOLDER_DIALOG=none turns the dialog off; set to the path of
- * a program, that program is run instead (tests) and prints the folder.
+ * a program, that program is run instead (tests) and prints the folder. A
+ * .js/.mjs/.cjs program runs with this node: Windows cannot start a script by
+ * its `#!` line.
  */
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
@@ -35,9 +39,10 @@ const isFile = (file) => {
   }
 };
 
+/** `name` in a POSIX PATH (only Linux looks one up). */
 const onPath = (name, env, exists) => {
   for (const dir of String(env.PATH ?? "").split(":")) {
-    if (dir && path.isAbsolute(dir) && exists(path.join(dir, name))) return path.join(dir, name);
+    if (dir && path.posix.isAbsolute(dir) && exists(path.posix.join(dir, name))) return path.posix.join(dir, name);
   }
   return null;
 };
@@ -58,7 +63,11 @@ const MAC_SCRIPT = [
 /** The PowerShell program for Windows. The starting folder comes in UNIEAI_FOLDER_START, never on the command line. */
 export const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+# With stderr redirected, progress and errors would go out as CLIXML; the host reads plain text.
+$ProgressPreference = 'SilentlyContinue'
+trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+if (-not [Environment]::UserInteractive) { [Console]::Error.WriteLine('no desktop to show the folder dialog on'); exit 2 }
 Add-Type -AssemblyName System.Windows.Forms
 $start = $env:UNIEAI_FOLDER_START
 $owner = New-Object System.Windows.Forms.Form
@@ -164,10 +173,14 @@ export const encodePowerShell = (script) => Buffer.from(script, "utf16le").toStr
  * How to open the dialog here: `{ command, args, env?, kind }`, or null when
  * this system has none.
  */
-export function dialogCommand({ platform = process.platform, env = process.env, start = null, exists = isFile } = {}) {
+export function dialogCommand({ platform = process.platform, env = process.env, start = null, exists = isFile, nodePath = process.execPath } = {}) {
   const override = env.UNIEAI_BROWSER_FOLDER_DIALOG;
   if (override === "none") return null;
-  if (override) return exists(override) ? { command: override, args: start ? [start] : [], kind: "custom" } : null;
+  if (override) {
+    if (!exists(override)) return null;
+    const args = start ? [start] : [];
+    return /\.(c|m)?js$/i.test(override) ? { command: nodePath, args: [override, ...args], kind: "custom" } : { command: override, args, kind: "custom" };
+  }
   if (platform === "darwin") {
     return { command: "/usr/bin/osascript", args: [...MAC_SCRIPT.flatMap((line) => ["-e", line]), ...(start ? [start] : [])], kind: "osascript" };
   }
@@ -190,8 +203,8 @@ export function dialogCommand({ platform = process.platform, env = process.env, 
 /** Whether a folder dialog can be opened here. */
 export const dialogAvailable = (options) => Boolean(dialogCommand(options));
 
-/** Run a dialog program; resolves `{ code, stdout, stderr, timedOut }`. */
-export function runDialog({ command, args, env: extraEnv = {} }, { env = process.env, timeoutMs = DIALOG_TIMEOUT_MS } = {}) {
+/** Run a dialog program; resolves `{ code, stdout, stderr, timedOut }`. `signal` kills it. */
+export function runDialog({ command, args, env: extraEnv = {} }, { env = process.env, timeoutMs = DIALOG_TIMEOUT_MS, signal } = {}) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -202,7 +215,7 @@ export function runDialog({ command, args, env: extraEnv = {} }, { env = process
       clearTimeout(timer);
       resolve({ stdout, stderr, timedOut: false, ...result });
     };
-    const child = spawn(command, args, { env: { ...env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(command, args, { env: { ...env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal, killSignal: "SIGKILL" });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       finish({ code: null, timedOut: true });
@@ -222,7 +235,7 @@ export function runDialog({ command, args, env: extraEnv = {} }, { env = process
 
 /**
  * What the dialog's run means: `{ path }` (not yet checked), `{ cancelled: true }`,
- * or `{ error }` (a message).
+ * `{ unavailable: true }` (no desktop to show it on), or `{ error }` (a message).
  */
 export function readDialogResult(kind, { code, stdout, stderr, timedOut, signal }) {
   if (timedOut) return { cancelled: true, timedOut: true };
@@ -234,6 +247,7 @@ export function readDialogResult(kind, { code, stdout, stderr, timedOut, signal 
     .at(-1);
   if (code === 0 && chosen) return { path: chosen };
   if (code === 0) return { cancelled: true };
+  if (kind === "powershell" && code === 2) return { unavailable: true };
   // Cancel: osascript says error -128; zenity and kdialog exit 1 with nothing printed.
   if (kind === "osascript" && /\(-128\)/.test(stderr ?? "")) return { cancelled: true };
   if ((kind === "zenity" || kind === "kdialog" || kind === "custom") && code === 1 && !chosen) return { cancelled: true };
@@ -241,7 +255,7 @@ export function readDialogResult(kind, { code, stdout, stderr, timedOut, signal 
   const why = String(stderr ?? "")
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean)
+    .filter((line) => line && !line.startsWith("#< CLIXML"))
     .at(-1);
   return { error: why || `the folder dialog exited with ${code}` };
 }

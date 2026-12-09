@@ -8,7 +8,6 @@ import { ensureAppServer, findCli, launcherToRecord, loginShellLookup, resetShel
 import { installRecordPath } from "./paths.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
-const posixOnly = { skip: process.platform === "win32" ? "symlinks and shell scripts" : false };
 const noShell = () => null;
 
 test("the CLI: UNIEAI_BROWSER_CLI, else the launcher install recorded, else the package's; a .js runs with this node", () => {
@@ -36,40 +35,45 @@ test("the CLI: UNIEAI_BROWSER_CLI, else the launcher install recorded, else the 
   }
 });
 
-test("nothing recorded (install run with node directly): `unieai` beside the recorded node, then PATH, then the login shell", posixOnly, () => {
+test("nothing recorded (install run with node directly): `unieai` beside the recorded node, then PATH, then the login shell", () => {
   const temp = tempDir();
   try {
-    // An npm prefix: <prefix>/bin/node, <prefix>/bin/unieai -> ../lib/node_modules/@unieai/code/bin/codex.js
+    const win = process.platform === "win32";
     const dir = realpathSync(temp.dir);
-    const prefix = path.join(dir, "node");
-    const pkgBin = path.join(prefix, "lib", "node_modules", "@unieai", "code", "bin");
-    mkdirSync(pkgBin, { recursive: true });
-    mkdirSync(path.join(prefix, "bin"));
-    writeFileSync(path.join(pkgBin, "codex.js"), "#!/usr/bin/env node\n");
-    writeFileSync(path.join(prefix, "bin", "node"), "");
-    symlinkSync("../lib/node_modules/@unieai/code/bin/codex.js", path.join(prefix, "bin", "unieai"));
-    const nodePath = path.join(prefix, "bin", "node");
-    const codexJs = path.join(pkgBin, "codex.js");
+    // An npm install of the package with its shim: on Windows <dir>\unieai.cmd beside <dir>\node_modules,
+    // elsewhere <dir>/bin/unieai -> ../lib/node_modules/@unieai/code/bin/codex.js.
+    const npmInstall = (at) => {
+      const pkgBin = win ? path.join(at, "node_modules", "@unieai", "code", "bin") : path.join(at, "lib", "node_modules", "@unieai", "code", "bin");
+      const bin = win ? at : path.join(at, "bin");
+      mkdirSync(pkgBin, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(pkgBin, "codex.js"), "#!/usr/bin/env node\n");
+      if (win) writeFileSync(path.join(bin, "unieai.cmd"), '@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\node_modules\\@unieai\\code\\bin\\codex.js" %*\r\n');
+      else symlinkSync("../lib/node_modules/@unieai/code/bin/codex.js", path.join(bin, "unieai"));
+      return { bin, codexJs: path.join(pkgBin, "codex.js"), shim: path.join(bin, win ? "unieai.cmd" : "unieai") };
+    };
+    const prefix = npmInstall(path.join(dir, "node"));
+    const nodePath = path.join(prefix.bin, win ? "node.exe" : "node");
+    writeFileSync(nodePath, "");
     const home = path.join(dir, "home");
     // Only this test's files count, whatever this machine has installed.
     const exists = (file) => file.startsWith(dir) && existsSync(file) && statSync(file).isFile();
-    const base = { home, env: { PATH: "/usr/bin:/bin" }, launcher: path.join(temp.dir, "absent.js"), userHome: path.join(temp.dir, "nobody"), platform: "linux", exists };
-    // Chrome's PATH has no node: the symlinked shim is run as codex.js with the recorded node.
-    assert.deepEqual(findCli({ ...base, nodePath, shellLookup: noShell }), { command: nodePath, args: [codexJs], source: "beside-node" });
+    const systemPath = win ? "C:\\Windows\\System32" : "/usr/bin:/bin";
+    const base = { home, env: { PATH: systemPath }, launcher: path.join(temp.dir, "absent.js"), userHome: path.join(temp.dir, "nobody"), platform: process.platform, exists };
+    // Chrome's PATH has no node: the shim is run as codex.js with the recorded node.
+    assert.deepEqual(findCli({ ...base, nodePath, shellLookup: noShell }), { command: nodePath, args: [prefix.codexJs], source: "beside-node" });
 
     // Somewhere only the user's PATH knows.
-    const elsewhere = path.join(dir, "elsewhere");
-    mkdirSync(elsewhere);
-    symlinkSync(codexJs, path.join(elsewhere, "unieai"));
+    const elsewhere = npmInstall(path.join(dir, "elsewhere"));
     const otherNode = path.join(dir, "other", "node");
-    assert.deepEqual(findCli({ ...base, env: { PATH: `/usr/bin:${elsewhere}` }, nodePath: otherNode, shellLookup: noShell }), { command: otherNode, args: [codexJs], source: "path" });
+    assert.deepEqual(findCli({ ...base, env: { PATH: `${systemPath}${path.delimiter}${elsewhere.bin}` }, nodePath: otherNode, shellLookup: noShell }), { command: otherNode, args: [elsewhere.codexJs], source: "path" });
     // Not on Chrome's PATH: the login shell finds it.
     let asked = 0;
     const shellLookup = () => {
       asked++;
-      return path.join(elsewhere, "unieai");
+      return elsewhere.shim;
     };
-    assert.deepEqual(findCli({ ...base, nodePath: otherNode, shellLookup }), { command: otherNode, args: [codexJs], source: "login-shell" });
+    assert.deepEqual(findCli({ ...base, nodePath: otherNode, shellLookup }), { command: otherNode, args: [elsewhere.codexJs], source: "login-shell" });
     assert.equal(asked, 1);
     assert.equal(findCli({ ...base, nodePath: otherNode, shellLookup: noShell }), null);
   } finally {
@@ -150,7 +154,7 @@ test("ensure without a CLI: a running server is used; else not found, or not run
   await assert.rejects(ensureAppServer({ home: "/h", cli: null, env: { UNIEAI_BROWSER_CLI: "none" }, isLive: async () => false, platform: "linux" }), (error) => error.code === "server_not_running");
 });
 
-test("runCli runs `remote-control devices` with the home and this node", posixOnly, async () => {
+test("runCli runs `remote-control devices` with the home and this node", async () => {
   const temp = tempDir();
   try {
     const out = path.join(temp.dir, "out.json");

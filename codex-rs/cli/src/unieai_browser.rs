@@ -43,6 +43,10 @@ const SCRIPT_ENV_VAR: &str = "UNIEAI_BROWSER_SCRIPT";
 /// Tells the script that this command registers the MCP server, so its
 /// `install` leaves out the config.toml lines it would otherwise print.
 const VIA_CLI_ENV_VAR: &str = "UNIEAI_BROWSER_VIA_CLI";
+/// The CLI `install` records for the side panel to start the app server with.
+const CLI_ENV_VAR: &str = "UNIEAI_BROWSER_CLI";
+/// Set by the npm launcher (`<root>/bin/codex.js`) for the binary it runs.
+const PACKAGE_ROOT_ENV_VAR: &str = "CODEX_MANAGED_PACKAGE_ROOT";
 
 const MCP_SERVER_NAME: &str = "unieai_browser";
 const MCP_COMMAND: &str = "unieai";
@@ -304,6 +308,13 @@ impl BrowserRuntime {
         if via_cli {
             command.env(VIA_CLI_ENV_VAR, "1");
         }
+        if let Some(cli) = cli_for_script(
+            std::env::var_os(CLI_ENV_VAR),
+            std::env::var_os(PACKAGE_ROOT_ENV_VAR),
+            std::env::current_exe().ok(),
+        ) {
+            command.env(CLI_ENV_VAR, cli);
+        }
         command.status().await.with_context(|| self.start_error())
     }
 
@@ -332,6 +343,30 @@ impl BrowserRuntime {
             self.script.display()
         )
     }
+}
+
+/// The `UNIEAI_BROWSER_CLI` to give the script, None when the user set one:
+/// the npm launcher that ran this executable when it is there, else this
+/// executable. Without it the script looks the CLI up itself and may record
+/// another install found on PATH. Not canonicalized, for the reason given
+/// where `install` registers the MCP server.
+fn cli_for_script(
+    user_set: Option<OsString>,
+    package_root: Option<OsString>,
+    exe: Option<PathBuf>,
+) -> Option<OsString> {
+    if user_set.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    let launcher = package_root
+        .filter(|root| !root.is_empty())
+        .map(|root| PathBuf::from(root).join("bin").join("codex.js"))
+        .filter(|launcher| launcher.is_file());
+    let path = launcher.or(exe)?;
+    Some(match path.to_str() {
+        Some(path) => without_verbatim_prefix(path).into(),
+        None => path.into_os_string(),
+    })
 }
 
 /// The script path from the lookup, or an error that says what to do.

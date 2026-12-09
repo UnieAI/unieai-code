@@ -12,7 +12,6 @@ import { checkFolder, fitMessage, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES, PROTOCOL } from "./protocol.mjs";
 import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
 
-const posixOnly = { skip: process.platform === "win32" ? "unix sockets" : false };
 let nextPid = 4_200_000;
 const INSTANCE = "inst-0123456789abcdef";
 
@@ -61,12 +60,12 @@ async function setup(t, { home = null, server = null, instance = INSTANCE, panel
   return { root, work, app, ext, host, call, event, ack, ensureCalls };
 }
 
-test("hello_ack names the panel feature", posixOnly, async (t) => {
+test("hello_ack names the panel feature", async (t) => {
   const { ack } = await setup(t);
   assert.deepEqual(ack.features, ["panel"]);
 });
 
-test("only the allow-list reaches the server; raw app-server methods are refused", posixOnly, async (t) => {
+test("only the allow-list reaches the server; raw app-server methods are refused", async (t) => {
   const { call, app } = await setup(t);
   for (const method of ["config/read", "config/value/write", "fs/readFile", "fs/writeFile", "command/exec", "thread/shellCommand", "thread/start", "turn/start", "account/read", "__proto__", "constructor", ""]) {
     await assert.rejects(call(method, { cwd: "/", command: ["rm", "-rf", "/"] }), (error) => error.code === "method_not_allowed", method);
@@ -76,7 +75,7 @@ test("only the allow-list reaches the server; raw app-server methods are refused
   assert.deepEqual(sent.filter((method) => !["initialize", "initialized"].includes(method)), []);
 });
 
-test("panel frames from the host's socket are ignored: the relay is reachable only from stdin", posixOnly, async (t) => {
+test("panel frames from the host's socket are ignored: the relay is reachable only from stdin", async (t) => {
   const { host, app, ext } = await setup(t);
   const client = socketClient(host.endpoint);
   t.after(() => client.close());
@@ -90,7 +89,7 @@ test("panel frames from the host's socket are ignored: the relay is reachable on
   assert.deepEqual(app.received, []);
 });
 
-test("thread.start fixes sandbox and approval policy, checks the folder, and ignores what the page adds", posixOnly, async (t) => {
+test("thread.start fixes sandbox and approval policy, checks the folder, and ignores what the page adds", async (t) => {
   const { call, app, work, root } = await setup(t);
   const result = await call("thread.start", { cwd: work, sandbox: "danger-full-access", approvalPolicy: "never", model: "fake-default", effort: "high", dynamicTools: [{ name: "x" }] });
   assert.equal(result.sandbox, PANEL_SANDBOX);
@@ -120,11 +119,13 @@ test("thread.start fixes sandbox and approval policy, checks the folder, and ign
   assert.deepEqual(await call("folder.check", { path: work }), { path: work });
 });
 
-test("no folder: the task runs in the host's private scratch folder, which lists as no folder", posixOnly, async (t) => {
+test("no folder: the task runs in the host's private scratch folder, which lists as no folder", async (t) => {
   const { call, app, root } = await setup(t);
   const result = await call("thread.start", {});
   const scratch = realpathSync(scratchFolder(root));
-  assert.equal(statSync(scratch).mode & 0o777, 0o700);
+  // Windows has no mode bits: the folder takes the ACL of the home it is in.
+  if (process.platform === "win32") assert.ok(statSync(scratch).isDirectory());
+  else assert.equal(statSync(scratch).mode & 0o777, 0o700);
   assert.equal(app.received.find((entry) => entry.method === "thread/start").params.cwd, scratch);
   assert.equal(result.cwd, null);
   assert.equal(result.thread.cwd, null);
@@ -136,7 +137,7 @@ test("no folder: the task runs in the host's private scratch folder, which lists
   await assert.rejects(call("thread.start", { cwd: "/" }), (error) => error.code === "folder_refused");
 });
 
-test("folder.browse: the system dialog, one at a time, its answer checked like a typed path", posixOnly, async (t) => {
+test("folder.browse: the system dialog, one at a time, its answer checked like a typed path", async (t) => {
   let release = null;
   const runs = [];
   let answer = { code: 0, stdout: "", stderr: "" };
@@ -186,10 +187,32 @@ test("folder.browse: the system dialog, one at a time, its answer checked like a
   assert.deepEqual(await first, { cancelled: true });
 });
 
-test("folder.browse without a dialog on this system is refused, and the panel is told there is none", posixOnly, async (t) => {
+test("folder.browse without a dialog on this system is refused, and the panel is told there is none", async (t) => {
   const { call } = await setup(t);
   assert.equal((await call("state")).folderDialog, false);
   await assert.rejects(call("folder.browse"), (error) => error.code === "dialog_unavailable");
+});
+
+test("folder.browse: a dialog with no desktop to show on is unavailable; one still open when the host closes is killed", async (t) => {
+  const signals = [];
+  let answer = { code: 2, stdout: "", stderr: "no desktop to show the folder dialog on" };
+  const { call, ext, host } = await setup(t, {
+    panel: {
+      folderDialog: () => ({ command: "powershell.exe", args: [], kind: "powershell" }),
+      runFolderDialog: (command, { signal }) => {
+        signals.push(signal);
+        if (answer) return Promise.resolve(answer);
+        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ code: null, stdout: "", stderr: "aborted" })));
+      },
+    },
+  });
+  await assert.rejects(call("folder.browse"), (error) => error.code === "dialog_unavailable");
+  answer = null;
+  ext.send({ type: "panel_request", id: 99, method: "folder.browse", params: {} });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(signals.at(-1).aborted, false);
+  await host.close("test over");
+  assert.equal(signals.at(-1).aborted, true);
 });
 
 test("checkFolder refuses the filesystem root and the home folder on every platform's rules", () => {
@@ -209,7 +232,7 @@ test("checkFolder refuses the filesystem root and the home folder on every platf
   }
 });
 
-test("a panel turn streams, asks for approval, is answered, and can be stopped", posixOnly, async (t) => {
+test("a panel turn streams, asks for approval, is answered, and can be stopped", async (t) => {
   const { call, event, work, app } = await setup(t);
   const { thread } = await call("thread.start", { cwd: work });
   await call("presence", { open: true });
@@ -238,7 +261,7 @@ test("a panel turn streams, asks for approval, is answered, and can be stopped",
   assert.equal(stopped.data.stoppedByUser, true);
 });
 
-test("odd answers are reduced to a decline; questions keep only string answers", posixOnly, async (t) => {
+test("odd answers are reduced to a decline; questions keep only string answers", async (t) => {
   const { call, event, work, app } = await setup(t);
   const { thread } = await call("thread.start", { cwd: work });
   await call("turn.start", { threadId: thread.id, text: "APPROVE rm -rf build THEN ASK" });
@@ -252,7 +275,7 @@ test("odd answers are reduced to a decline; questions keep only string answers",
   assert.equal(app.threads.get(thread.id).turns[0].decisions[0], "decline");
 });
 
-test("every frame to the extension stays under the native messaging limit", posixOnly, async (t) => {
+test("every frame to the extension stays under the native messaging limit", async (t) => {
   const { call, event, work, ext } = await setup(t);
   const { thread } = await call("thread.start", { cwd: work });
   await call("turn.start", { threadId: thread.id, text: "BIG" });
@@ -278,7 +301,7 @@ test("fitMessage shrinks strings and arrays until the frame fits, or gives up", 
   assert.equal(fitMessage({ keys: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, i])) }, 1000), null);
 });
 
-test("a terminal's thread is view-only: watched without taking its driver, typed into never", posixOnly, async (t) => {
+test("a terminal's thread is view-only: watched without taking its driver, typed into never", async (t) => {
   const { call, event, app, work } = await setup(t);
   const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
@@ -322,7 +345,7 @@ test("a terminal's thread is view-only: watched without taking its driver, typed
   assert.deepEqual(app.subscribersOf(thread.id), []);
 });
 
-test("on a server that does not confirm watch-only, a terminal's thread is never resumed; panel threads still work", posixOnly, async (t) => {
+test("on a server that does not confirm watch-only, a terminal's thread is never resumed; panel threads still work", async (t) => {
   const temp = tempDir("ub-panel-old-");
   t.after(() => temp.cleanup());
   const app = await startFakeAppServer({ socketPath: path.join(temp.dir, "app.sock"), watchOnly: false });
@@ -375,7 +398,7 @@ test("on a server that does not confirm watch-only, a terminal's thread is never
   assert.equal(app.driverOf(thread.id), "probe");
 });
 
-test("a current server confirms watch-only on the watch connection", posixOnly, async (t) => {
+test("a current server confirms watch-only on the watch connection", async (t) => {
   const { call, app, work } = await setup(t);
   const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
   t.after(() => tui.close());
@@ -387,7 +410,7 @@ test("a current server confirms watch-only on the watch connection", posixOnly, 
   assert.equal((await call("state")).server.watchSupported, true);
 });
 
-test("another browser's panel thread is not this one's", posixOnly, async (t) => {
+test("another browser's panel thread is not this one's", async (t) => {
   const first = await setup(t);
   const { thread } = await first.call("thread.start", { cwd: first.work });
   const other = await setup(t, { home: first.root, server: first.app, instance: "inst-other-0000000000" });
@@ -396,7 +419,7 @@ test("another browser's panel thread is not this one's", posixOnly, async (t) =>
   assert.deepEqual(JSON.parse(readFileSync(other.host.registryPath, "utf8")).threads, []);
 });
 
-test("a host restarted mid-turn resumes the running panel thread and gets its approval", posixOnly, async (t) => {
+test("a host restarted mid-turn resumes the running panel thread and gets its approval", async (t) => {
   const temp = tempDir("ub-panel-restart-");
   t.after(() => temp.cleanup());
   const app = await startFakeAppServer({ socketPath: path.join(temp.dir, "app.sock") });
@@ -419,7 +442,7 @@ test("a host restarted mid-turn resumes the running panel thread and gets its ap
   assert.equal(JSON.parse(readFileSync(panelThreadsPath(temp.dir), "utf8")).threads[0].activeTurnId, null);
 });
 
-test("the driver reconnects after the server drops it while a panel turn runs", posixOnly, async (t) => {
+test("the driver reconnects after the server drops it while a panel turn runs", async (t) => {
   const { call, event, app, work } = await setup(t);
   const { thread } = await call("thread.start", { cwd: work });
   await call("turn.start", { threadId: thread.id, text: "SLOW 800 THEN APPROVE ok" });
@@ -431,7 +454,7 @@ test("the driver reconnects after the server drops it while a panel turn runs", 
   await event((m) => m.event === "notification" && m.data.method === "turn/completed");
 });
 
-test("the driver closes once nothing needs it", posixOnly, async (t) => {
+test("the driver closes once nothing needs it", async (t) => {
   const { call, event, app, host, work } = await setup(t);
   const { thread } = await call("thread.start", { cwd: work });
   await call("turn.start", { threadId: thread.id, text: "hello" });
@@ -442,7 +465,7 @@ test("the driver closes once nothing needs it", posixOnly, async (t) => {
   void host;
 });
 
-test("without an instance id from the extension, nothing can be started", posixOnly, async (t) => {
+test("without an instance id from the extension, nothing can be started", async (t) => {
   const { call, work } = await setup(t, { instance: null });
   await assert.rejects(call("thread.start", { cwd: work }), (error) => error.code === "extension_too_old");
 });

@@ -633,3 +633,73 @@ fn an_old_node_gets_install_advice() {
          if Node 22 is installed somewhere unusual, set UNIEAI_NODE to its path."
     );
 }
+
+#[test]
+fn the_script_hears_which_cli_ran_install_unless_the_user_named_one() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let launcher = root.path().join("bin").join("codex.js");
+    std::fs::create_dir_all(launcher.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&launcher, "").expect("write");
+    let exe = PathBuf::from("/opt/unieai/codex");
+    let root_var = Some(root.path().as_os_str().to_os_string());
+
+    // The user's value stands; an empty one counts as unset.
+    assert_eq!(
+        cli_for_script(
+            Some(OsString::from("/mine/unieai")),
+            root_var.clone(),
+            Some(exe.clone())
+        ),
+        None
+    );
+    assert_eq!(
+        cli_for_script(Some(OsString::new()), root_var.clone(), Some(exe.clone())),
+        Some(launcher.clone().into_os_string())
+    );
+    // The npm launcher that ran this executable, when it is there.
+    assert_eq!(
+        cli_for_script(/*user_set*/ None, root_var, Some(exe.clone())),
+        Some(launcher.into_os_string())
+    );
+    // Else this executable.
+    assert_eq!(
+        cli_for_script(
+            /*user_set*/ None,
+            Some(root.path().join("missing").into_os_string()),
+            Some(exe.clone())
+        ),
+        Some(exe.clone().into_os_string())
+    );
+    assert_eq!(
+        cli_for_script(
+            /*user_set*/ None,
+            Some(OsString::new()),
+            Some(exe.clone())
+        ),
+        Some(exe.clone().into_os_string())
+    );
+    assert_eq!(
+        cli_for_script(
+            /*user_set*/ None,
+            /*package_root*/ None,
+            Some(exe.clone())
+        ),
+        Some(exe.into_os_string())
+    );
+    assert_eq!(
+        cli_for_script(
+            /*user_set*/ None,
+            /*package_root*/ None,
+            Some(PathBuf::from(
+                r"\\?\C:\Users\u\AppData\Roaming\npm\unieai.exe"
+            ))
+        ),
+        Some(OsString::from(r"C:\Users\u\AppData\Roaming\npm\unieai.exe"))
+    );
+    assert_eq!(
+        cli_for_script(
+            /*user_set*/ None, /*package_root*/ None, /*exe*/ None
+        ),
+        None
+    );
+}

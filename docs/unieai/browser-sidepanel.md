@@ -160,18 +160,19 @@ error, which the server treats as a refusal.
 **The folder dialog.** `folder.browse` runs the system's folder chooser in
 the host (`folder-dialog.mjs`); the only input is the starting folder, and
 the answer is checked like a typed path. One dialog at a time, closed after
-5 minutes. `state` reports `folderDialog: true` when one is available, and
+5 minutes or when the host closes. `state` reports `folderDialog: true` when one is available, and
 the panel shows Browse… only then.
 
 | Platform | Dialog |
 |---|---|
 | macOS | `/usr/bin/osascript`: `activate`, then `choose folder` (with `default location` when there is a start). Cancel (error -128) is `{ cancelled: true }`. No permission prompt: the script asks for nothing outside itself |
-| Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` if that fails. Output as UTF-8; the start folder goes in an environment variable, not the script |
+| Windows | `powershell.exe -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand …`: the Vista folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`) owned by a hidden topmost form, so it comes to the front; `FolderBrowserDialog` if that fails. Output as UTF-8; the start folder goes in an environment variable, not the script. In a session with no desktop (a service or SSH session) it exits 2 at once, which is `dialog_unavailable`, instead of waiting unseen |
 | Linux | `zenity --file-selection --directory`, else `kdialog --getexistingdirectory`; neither: no Browse… |
 
 `UNIEAI_BROWSER_FOLDER_DIALOG=none` turns it off; a program's path runs that
 program instead (it prints the folder, exit 1 means cancelled), which the
-tests use.
+tests use. A `.js`/`.mjs`/`.cjs` program runs with the host's node, since
+Windows cannot start a script by its `#!` line.
 
 ## 3. Lifecycle and starting the server
 
@@ -224,10 +225,11 @@ above, the host's PATH, and last the login shell's `command -v unieai`
 (`$SHELL -lic`, once, 5 s at most). `UNIEAI_BROWSER_CLI=none` records
 nothing and turns starting off (tests).
 
-The Rust `unieai browser install` sets only `UNIEAI_BROWSER_VIA_CLI=1`; it
-should also set `UNIEAI_BROWSER_CLI` to `CODEX_MANAGED_PACKAGE_ROOT/bin/codex.js`
-when that is set, else to its own executable, so the record never depends
-on a lookup.
+The Rust `unieai browser install` sets `UNIEAI_BROWSER_CLI` for the script
+unless the user set it: `CODEX_MANAGED_PACKAGE_ROOT/bin/codex.js` when that
+file exists, else its own executable (not canonicalized; a `\\?\` prefix is
+dropped). So the record names the CLI that ran install and never depends on
+a lookup, which could find another install on PATH.
 
 **When it starts.** The panel asks once when it opens and shows nothing
 if that fails; a send asks again, and the message shows at once with a
@@ -501,8 +503,7 @@ the end-to-end tests.
 ## 12. Open questions
 
 - A Rust `unieai app-server ensure --json` (§3) instead of borrowing
-  `remote-control devices`, and `unieai browser install` passing its own
-  path as `UNIEAI_BROWSER_CLI`.
+  `remote-control devices`.
 - Whether `acceptForSession` should be offered from the browser at all.
 - Whether questions (`requestUserInput`) should be answerable in the
   fallback window rather than only in the panel.

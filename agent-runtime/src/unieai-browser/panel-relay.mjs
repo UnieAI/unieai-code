@@ -273,7 +273,7 @@ export function createPanelRelay({
   ensureServer = (options) => ensureAppServer(options),
   connect = connectAppServer,
   folderDialog = (start) => dialogCommand({ platform, env, start }),
-  runFolderDialog = (command) => runDialog(command, { env }),
+  runFolderDialog = (command, { signal } = {}) => runDialog(command, { env, signal }),
   idleCloseMs = IDLE_CLOSE_MS,
   reconnectDelaysMs = RECONNECT_DELAYS_MS,
   maxFrameBytes = MAX_HOST_TO_EXTENSION_BYTES,
@@ -297,6 +297,8 @@ export function createPanelRelay({
   let reconnectAttempt = 0;
   let modelIds = null;
   let dialogOpen = false;
+  /** Aborts the open dialog: one left behind would outlive the host and answer no one. */
+  let dialogAbort = null;
   const scratch = scratchFolder(home, { platform });
   /** The scratch folder, made owner-only; its real path, as the server reports cwds. */
   const ensureScratch = () => {
@@ -639,12 +641,15 @@ export function createPanelRelay({
       if (!command) throw new PanelError("dialog_unavailable", "This computer has no folder dialog the browser can open; type the folder's path instead.");
       if (dialogOpen) throw new PanelError("dialog_open", "The folder dialog is already open.");
       dialogOpen = true;
+      dialogAbort = new AbortController();
       let outcome;
       try {
-        outcome = readDialogResult(command.kind, await runFolderDialog(command));
+        outcome = readDialogResult(command.kind, await runFolderDialog(command, { signal: dialogAbort.signal }));
       } finally {
         dialogOpen = false;
+        dialogAbort = null;
       }
+      if (outcome.unavailable) throw new PanelError("dialog_unavailable", "This computer has no folder dialog the browser can open; type the folder's path instead.");
       if (outcome.error) {
         log(`folder dialog failed: ${outcome.error}`);
         throw new PanelError("dialog_failed", `The folder dialog did not open: ${outcome.error}`);
@@ -832,6 +837,7 @@ export function createPanelRelay({
 
     close() {
       closed = true;
+      dialogAbort?.abort();
       clearTimeout(idleTimer);
       clearTimeout(reconnectTimer);
       for (const kind of ["watch", "driver"]) {

@@ -537,8 +537,9 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
 
 test("the side panel without a project folder, and Browse… through the host's folder dialog", { skip, timeout: 120_000 }, async (t) => {
   // The dialog is a stand-in program the host runs as it would run the system's: it prints the folder.
+  // An executable script elsewhere; on Windows, which cannot run a `#!` script, a .mjs the host runs with node.
   const root = mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
-  const dialog = path.join(root, "fake-dialog.mjs");
+  const dialog = path.join(root, process.platform === "win32" ? "fake-dialog.mjs" : "fake-dialog");
   writeFileSync(dialog, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(path.join(root, "e2e-workspace"))} + "\\n");\n`);
   chmodSync(dialog, 0o755);
   const h = await startHarness({ root, chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none", UNIEAI_BROWSER_FOLDER_DIALOG: dialog } });
@@ -579,7 +580,9 @@ test("the side panel without a project folder, and Browse… through the host's 
   await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: open a page"))`, "the answer");
   const threadId = await p.pe(`panelApi.state.current.threadId`);
   assert.equal(app.threads.get(threadId).cwd, realpathSync(path.join(h.home, "browser", "workspace")));
-  assert.equal(statSync(path.join(h.home, "browser", "workspace")).mode & 0o777, 0o700);
+  // Windows has no mode bits: the folder takes the ACL of the home it is in.
+  if (process.platform === "win32") assert.ok(statSync(path.join(h.home, "browser", "workspace")).isDirectory());
+  else assert.equal(statSync(path.join(h.home, "browser", "workspace")).mode & 0o777, 0o700);
   assert.equal(await p.visible("#folder-static"), false, "no folder to name in the conversation");
 
   // The last choice is preselected next time.
@@ -606,7 +609,9 @@ appendFileSync(home + "/fake-cli-calls", process.argv.slice(2).join(" ") + "\\n"
 const [mode, socket] = readFileSync(home + "/fake-cli-mode", "utf8").trim().split(" ");
 if (mode === "old") { process.stderr.write("error: unrecognized subcommand 'remote-control'\\n"); process.exit(2); }
 if (mode === "fail") { process.stderr.write("Error: the Rabi Harness server exited with exit status: 1; see " + home + "/uac/server.log\\n"); process.exit(1); }
-const live = () => new Promise((resolve) => { const s = net.connect(socket); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
+// On Windows the server listens on a loopback port it stamps beside the socket path.
+const target = () => { if (process.platform !== "win32") return { path: socket }; try { return { port: JSON.parse(readFileSync(socket + ".json", "utf8")).port, host: "127.0.0.1" }; } catch { return null; } };
+const live = () => new Promise((resolve) => { const at = target(); if (!at) return resolve(false); const s = net.connect(at); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
 for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (await live()) process.exit(0);
 process.stderr.write("Error: the Rabi Harness server did not start within 15s\\n");
 process.exit(1);
