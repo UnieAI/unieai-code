@@ -1648,7 +1648,7 @@ function autosize() {
 
 function showComposerError(error) {
   const node = $("#composer-error");
-  node.textContent = error ? folderError(error) ?? t("errorLine", errorText(error)) : "";
+  node.textContent = error ? folderError(error) ?? (error.code === "stopped_by_user" ? t("threadPaused") : t("errorLine", errorText(error))) : "";
   node.classList.toggle("hidden", !error);
 }
 
@@ -1869,7 +1869,8 @@ async function runButton(button, fn, { where = "#composer-error" } = {}) {
     return await fn();
   } catch (error) {
     const node = state.view === "sessions" ? $("#tab-error") : $(where);
-    node.textContent = t("errorLine", errorText(error));
+    // The pause refusal is worded for the agent; the person gets the panel's own sentence.
+    node.textContent = error?.code === "stopped_by_user" ? t("threadPaused") : t("errorLine", errorText(error));
     node.classList.remove("hidden");
     return null;
   } finally {
