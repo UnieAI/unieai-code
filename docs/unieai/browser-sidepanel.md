@@ -89,9 +89,11 @@ worker → page   { event, data }
 | `activity` | `threadId? \| sessionId?, sinceSeq?, limit?` | activity entries (§6) |
 | `permit.answer` | `id, choice` (session, always, deny; yes, no for a tab) | `true` when the request was still waiting |
 | `ask.answer` | `id, kind` (continue, text, cancel)`, text?` | `true` when the question was still open |
-| `browser.stop`, `browser.resume` | `sessionId` | `true` |
+| `browser.stop`, `browser.resume` | `sessionId` | `true`. Pause / Resume: a paused session keeps its tabs but every browser call answers `stopped_by_user`; pausing a side-panel conversation also interrupts its running turn (`turn.interrupt`), a terminal's turn cannot be interrupted from here. The page's own Pause (§12) does the same |
 | `tab.active` | `windowId?` | the tab in front of that window (else the last focused one): `{ tabId, title, url, host, sessionId, threadId, movable, blocked, unreadable, pointing }`; `unreadable` is `empty`, `browser`, `store`, `blocked` or null (`policy.js refusalKind`); `movable`: held by another side-panel conversation's session |
-| `tab.share`, `tab.release` | `sessionId, tabId` / `tabId` | hands the tab to a session, or takes it back |
+| `tab.share`, `tab.release` | `sessionId, tabId` / `tabId` | hands the tab to a session, or takes it back (the tab leaves the session's group at once) |
+| `tab.give` | `sessionId? \| threadId?, tabId` | gives the tab in front to a conversation by its session, or by its thread (opening the thread's session through the host when it has none); refused on a page the policy blocks |
+| `sessions.names` | `names: { threadId: name }` | the conversation names the panel shows (§11), so tab group titles and the page's words use the same ones |
 | `tab.focus` | `tabId` | brings a tab forward (a question's tab) |
 | `point.start` | `threadId?, windowId?` | starts pointing in the tab in front of the panel: gives it to the thread's browser session first (opening one through the host's `point.session` when there is none; with no `threadId`, one without a thread, for the conversation about to start). `{ started, sessionId, tabId }`, or `tab_unreadable` (message: the `unreadable` kind), `tab_taken` (a terminal agent's tab), `browser_tools_elsewhere` |
 | `notes.take` | `sessionId` | the notes from pointing that were not yet delivered, now taken by the panel |
@@ -600,18 +602,37 @@ Words on screen: the thing a person starts and comes back to is a
 **conversation** (對話); "session" never shows. The header reads
 Conversations / New / Settings (所有對話 / 新對話 / 設定). A conversation's
 browser session shows only as what it does: "Using the browser" (正在用瀏覽器)
-for conversations holding tabs, and "Take back tabs" / "Give back"
-(收回分頁 / 交還分頁) for `browser.stop` / `browser.resume`, with one line
-under the list saying that taking tabs back refuses that conversation's
-browser actions until given back and does not end it. The composer's Stop
-(停止目前的工作) is the other stop: it interrupts the running turn.
+lists conversations holding tabs, and paused ones (a pause with no tab left
+would otherwise be invisible). Two separate things, with separate words:
+
+- **Pause / Resume** (暫停 / 繼續) act on a whole conversation
+  (`browser.stop` / `browser.resume`). Paused (已暫停), it can neither see nor
+  act in any tab, keeps its tabs and its conversation, and a running
+  side-panel turn is interrupted. One line under the list says so (暫停時它
+  不能看也不能操作分頁；對話還在。). An open paused conversation shows a bar
+  above its message field with Resume.
+- **This tab** (這個分頁) states one fact about the tab in front and offers
+  one action: 「X」可以操作這個分頁 with Take this tab back (拿回這個分頁);
+  「X」已暫停… with Resume and Take this tab back; 沒有交給任何對話 with
+  Give to 「X」 (交給「X」) when one conversation can take it, or a menu and
+  Give (交給) when several can. A page the policy blocks says so and offers
+  nothing.
+
+A row's second line is folder · source · state (1 個分頁 / 已暫停); a narrow
+panel cuts the folder, never the state. Every surface names a conversation
+the same way (`words.js threadName`): its name, else its first message when
+that names something (a Han character or two letters or digits), else when it
+started ("16:37 的對話", "Conversation from 16:37"); a bare "?" is never a
+name. The names go to the worker (`sessions.names`) for the tab groups. The
+composer's Stop (停止目前的工作) is a third thing: it interrupts the running
+turn only.
 
 Views: **ready** (a new conversation: one line, recent conversations, the
 message field and the folder), **thread** (one conversation), **sessions** (titled
 Conversations: questions waiting for an answer, conversations using the
-browser with Take back tabs / Give back, recent conversations from the panel
-and the terminal in one list, and the tab the user is on with Give to / Take
-back) and **setup** (not connected: one sentence,
+browser with Pause / Resume, recent conversations from the panel
+and the terminal in one list, and the tab the user is on with its one fact and
+action) and **setup** (not connected: one sentence,
 the command to run and the one button that helps, per failure in §9). A
 failure that carries a raw message (Chrome's, or the CLI's last line) says
 its cause in one plain sentence in the UI language (missing module,
@@ -701,8 +722,8 @@ a collapsed Details, selectable and wrapped. A missing module also offers
   only a real pointer click (`isTrusted`, a pointer type or a click count),
   and only 800 ms after they appear; keys never answer them and a hint says
   so, as in the permission window.
-- **Terminal conversations.** The message field is replaced by a note; Take
-  back tabs and Give back act on the browser sessions serving that thread (the relay refuses
+- **Terminal conversations.** The message field is replaced by a note; Pause
+  and Resume act on the browser sessions serving that thread (the relay refuses
   `turn.interrupt` there).
 - **Restarts.** When the worker restarts, the port closes (a stopped
   worker does not always say so on the page's end, so the page also posts

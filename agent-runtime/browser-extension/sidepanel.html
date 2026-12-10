@@ -29,15 +29,20 @@
       <h2 id="this-tab-heading" data-i18n="thisTab"></h2>
       <div id="tab-title" class="tt ellipsis"></div>
       <div id="tab-host" class="th ellipsis"></div>
-      <p id="tab-note" class="hint hidden"></p>
+      <p id="tab-note" class="fact hidden" role="status"></p>
       <div id="hand" class="hand hidden">
-        <label for="hand-session" data-i18n="thisTabGiveTo"></label>
-        <select id="hand-session" class="grow"></select>
-        <button type="button" id="hand-over" data-i18n="thisTabHandOver"></button>
+        <select id="hand-session" class="grow hidden" data-i18n-label="thisTabGiveLabel"></select>
+        <button type="button" id="hand-over" class="hidden" data-i18n="thisTabHandOver"></button>
+        <button type="button" id="tab-resume" class="hidden" data-action="resume" data-i18n="panelResume"></button>
+        <button type="button" id="take-back" class="hidden" data-i18n="thisTabTakeBack"></button>
       </div>
-      <div class="hand"><button type="button" id="take-back" class="hidden" data-i18n="thisTabTakeBack"></button></div>
       <p id="tab-error" class="error hidden" role="alert"></p>
     </section>
+
+    <div id="paused" class="paused-note hidden" role="status">
+      <span class="grow" data-i18n="threadPaused"></span>
+      <button type="button" id="paused-resume" data-action="resume" data-i18n="panelResume"></button>
+    </div>
 
     <div id="composer-wrap" class="composer-wrap hidden">
       <div id="folder-menu" class="menu hidden"></div>

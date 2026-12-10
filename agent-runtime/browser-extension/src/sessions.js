@@ -33,6 +33,15 @@ import { loadBlockedHosts, refusal } from "./policy.js";
 import { checkSite } from "./permissions.js";
 
 const GROUP_COLOR = "blue";
+const PAUSED_COLOR = "grey";
+/**
+ * A group is titled `UnieAI`; only while more than one conversation holds
+ * tabs does each add its name, cut to this many columns (a CJK character
+ * counts two), so the tab strip, which screen shares show, carries no
+ * conversation text unless it is needed to tell groups apart.
+ */
+const GROUP_NAME_WIDTH = 16;
+const GROUP_BRAND = "UnieAI";
 /** Settled: the DOM quiet this long after the action, and no fetch/XHR it started in flight; QUIET_MAX_MS at most. */
 const QUIET_MS = 250;
 const QUIET_MAX_MS = 3000;
@@ -41,10 +50,94 @@ const MAX_ALERTS = 20;
 const MAX_REMEMBERED_LOADERS = 20;
 const HOOK_TIMEOUT_MS = 2000;
 
-/** The session's tab group title: `UnieAI · <label>`, or `UnieAI Code` without a label. */
-export function groupTitle(session) {
-  const label = typeof session?.client?.label === "string" ? session.client.label.trim() : "";
-  return label ? `UnieAI · ${label}` : "UnieAI Code";
+/** threadId -> the conversation's name as the side panel words it (sidepanel/words.js threadName). */
+const threadNames = new Map();
+
+const cleanName = (text) => String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * The conversation's names, from the side panel (which has the thread list):
+ * `{ threadId: name }`. Groups and the page's own UI follow at once.
+ */
+export function setNames(names = {}) {
+  let changedAny = false;
+  for (const [threadId, raw] of Object.entries(names)) {
+    const name = cleanName(raw).slice(0, 120);
+    if (!threadId || !name || threadNames.get(threadId) === name) continue;
+    threadNames.set(threadId, name);
+    changedAny = true;
+  }
+  if (threadNames.size > 200) for (const key of [...threadNames.keys()].slice(0, threadNames.size - 200)) threadNames.delete(key);
+  if (!changedAny) return;
+  for (const session of sessions.values()) syncGroups(session);
+  changed();
+}
+
+/**
+ * What the person calls the session: its conversation's name; without one,
+ * a terminal agent's folder (its label); a side-panel session has no other name.
+ */
+export function displayName(session) {
+  const thread = session?.client?.thread;
+  if (thread && threadNames.has(thread)) return threadNames.get(thread);
+  if (session?.client?.name === PANEL_CLIENT) return "";
+  return cleanName(session?.client?.label);
+}
+
+/** `text` cut to `width` columns at most (a CJK character counts two), the ellipsis included. */
+export function cutName(text, width = GROUP_NAME_WIDTH) {
+  const chars = [...String(text ?? "")];
+  const columns = (char) => (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u.test(char) || char.codePointAt(0) > 0x1ffff ? 2 : 1);
+  if (chars.reduce((sum, char) => sum + columns(char), 0) <= width) return chars.join("");
+  let used = 1;
+  let end = 0;
+  while (end < chars.length && used + columns(chars[end]) <= width) used += columns(chars[end++]);
+  return `${chars.slice(0, Math.max(1, end)).join("").trimEnd()}…`;
+}
+
+const pausedWord = () => {
+  try {
+    return chrome.i18n.getMessage("panelStopped") || "Paused";
+  } catch {
+    return "Paused";
+  }
+};
+
+/** Sessions holding at least one tab: each has a group in its windows. */
+const holders = () => [...sessions.values()].filter((session) => session.tabIds.size > 0).length;
+
+/**
+ * The session's tab group title: `UnieAI` (blue), or `UnieAI · 已暫停`
+ * (grey) while paused. While more than one session holds tabs, each says
+ * whose it is: `UnieAI · <name>`, paused `已暫停 · <name>` (the state first,
+ * since Chrome cuts long titles).
+ */
+export function groupTitle(session, many = holders() > 1) {
+  const name = many ? cutName(displayName(session), GROUP_NAME_WIDTH) : "";
+  if (session?.stopped) return name ? `${pausedWord()} · ${name}` : `${GROUP_BRAND} · ${pausedWord()}`;
+  return name ? `${GROUP_BRAND} · ${name}` : GROUP_BRAND;
+}
+
+const groupLook = (session) => ({ title: groupTitle(session), color: session.stopped ? PAUSED_COLOR : GROUP_COLOR });
+
+let lastMany = false;
+
+/** When one session holding tabs becomes several, or several become one, every group's title changes. */
+function holdersChanged() {
+  const many = holders() > 1;
+  if (many === lastMany) return;
+  lastMany = many;
+  for (const session of sessions.values()) syncGroups(session);
+}
+
+/** Bring the session's groups in line with its name and state. Cosmetic: a group that went away is forgotten. */
+function syncGroups(session) {
+  const look = groupLook(session);
+  for (const [windowId, groupId] of session.groups) {
+    chrome.tabGroups.update(groupId, look).catch(() => {
+      if (session.groups.get(windowId) === groupId) session.groups.delete(windowId);
+    });
+  }
 }
 
 /** sessionId -> Session */
@@ -78,6 +171,7 @@ export function sleep(ms, { signal } = {}) {
 
 /** Tell listeners (the side panel) that sessions or their tabs changed. */
 function changed() {
+  holdersChanged();
   for (const listener of [...changeListeners]) {
     try {
       listener();
@@ -111,6 +205,7 @@ export function openSession(id, client = {}) {
   if (existing) {
     // The host names the thread later for a session the side panel opened before its thread existed.
     existing.client = sessionClient(client);
+    syncGroups(existing);
     changed();
     return existing;
   }
@@ -137,13 +232,18 @@ export function openSession(id, client = {}) {
 
 export const getSession = (id) => sessions.get(id) ?? null;
 
-/** Close a session: detach the debugger from its tabs, which stay open. */
+/** Close a session: its tabs leave its group and the debugger; they stay open. */
 export async function closeSession(id) {
   const session = sessions.get(id);
   if (!session) return;
   sessions.delete(id);
   session.controller.abort();
-  await Promise.all([...session.tabIds].map((tabId) => dropTab(tabId, { detach: true })));
+  await Promise.all(
+    [...session.tabIds].map(async (tabId) => {
+      await leaveGroup(session, tabId);
+      await dropTab(tabId, { detach: true });
+    }),
+  );
   changed();
 }
 
@@ -168,16 +268,18 @@ export function listSessions() {
 }
 
 export function stoppedError() {
-  return fail("stopped_by_user", "The user stopped browser control for this session. Ask the user before trying again; they can resume it from the UnieAI Code extension's toolbar button.");
+  return fail("stopped_by_user", "The user paused this conversation's use of the browser: no tool may look at or act in their tabs until they resume it in the UnieAI Code side panel. Do not try again; tell them what you were about to do in the browser and wait for them.");
 }
 
-/** Stop a session (the user's stop): detach its tabs; every later request answers stopped_by_user. */
+/** Pause a session (the person's Pause): it leaves its tabs (debugger detached, groups grey); every later request answers stopped_by_user. */
 export async function stopSession(id) {
   const session = sessions.get(id);
   if (!session || session.stopped) return;
   session.stopped = true;
   session.controller.abort();
+  syncGroups(session);
   await Promise.all([...session.tabIds].map(async (tabId) => {
+    await beforeLeaving(tabId);
     const tab = tabs.get(tabId);
     if (tab) tab.attached = false;
     await cdp.detach(tabId);
@@ -185,13 +287,30 @@ export async function stopSession(id) {
   changed();
 }
 
-/** Resume a stopped session. */
+/** Resume a paused session. */
 export function resumeSession(id) {
   const session = sessions.get(id);
   if (!session || !session.stopped) return;
   session.stopped = false;
   session.controller = new AbortController();
+  syncGroups(session);
   changed();
+}
+
+const leavingListeners = new Set();
+
+/**
+ * Call `await listener(tabId)` before a session lets go of a tab (pause, take
+ * back, close), while its debugger is still attached: the page's own UI is
+ * taken down then. Returns the unsubscribe function.
+ */
+export function onTabLeaving(listener) {
+  leavingListeners.add(listener);
+  return () => leavingListeners.delete(listener);
+}
+
+async function beforeLeaving(tabId) {
+  await Promise.all([...leavingListeners].map((listener) => Promise.resolve().then(() => listener(tabId)).catch(() => {})));
 }
 
 /** Run `fn` after the session's earlier requests, so actions on its tabs never interleave. */
@@ -244,6 +363,8 @@ function registerTab(session, tabId, { shared = false } = {}) {
 async function dropTab(tabId, { detach = false } = {}) {
   const tab = tabs.get(tabId);
   if (!tab) return;
+  if (detach) await beforeLeaving(tabId);
+  if (tabs.get(tabId) !== tab) return;
   tabs.delete(tabId);
   tab.closed = true;
   notify(tab);
@@ -284,8 +405,20 @@ async function addToGroup(session, tab) {
       }
     }
     const created = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
-    await chrome.tabGroups.update(created, { title: groupTitle(session), color: GROUP_COLOR });
+    await chrome.tabGroups.update(created, groupLook(session));
     session.groups.set(tab.windowId, created);
+  } catch {}
+}
+
+/**
+ * Take `tabId` out of the session's group (a tab the person moved into a
+ * group of their own stays there). Chrome removes a group once its last tab
+ * leaves.
+ */
+async function leaveGroup(session, tabId) {
+  try {
+    const info = await chrome.tabs.get(tabId);
+    if (info.groupId >= 0 && [...session.groups.values()].includes(info.groupId)) await chrome.tabs.ungroup(tabId);
   } catch {}
 }
 
@@ -346,13 +479,12 @@ export async function takeFromPanelSession(tabId, toSessionId) {
   return true;
 }
 
-/** Give a tab back: detach, and take a shared tab out of the group. The tab stays open. */
+/** Give a tab back: it leaves the session's group and the debugger detaches. The tab stays open. */
 export async function releaseTab(session, tabId) {
   const tab = tabs.get(tabId);
   if (!tab || tab.sessionId !== session.id) return;
-  const shared = tab.shared;
+  await leaveGroup(session, tabId);
   await dropTab(tabId, { detach: true });
-  if (shared) await chrome.tabs.ungroup(tabId).catch(() => {});
 }
 
 /** Close one of the session's tabs; a shared tab is released instead. */
@@ -376,6 +508,9 @@ export async function selectTab(session, tabId) {
   changed();
   return tab;
 }
+
+/** The confirm/prompt held on `tabId`, or null. */
+export const dialogOf = (tabId) => tabs.get(tabId)?.dialog ?? null;
 
 export const currentTab = (session) => (session.currentTabId == null ? null : tabs.get(session.currentTabId) ?? null);
 

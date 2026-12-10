@@ -77,10 +77,10 @@ const WHO_MAX = 24;
 // Where the page puts the element's name in a noun template.
 const NAME_MARK = "\u0001";
 
-/** The session's own name for the banner ("UnieAI Code · <label>"), cut short; empty without one. */
+/** The conversation's name for the banner ("UnieAI Code · <name>", sessions.displayName), cut short; empty without one. */
 function whoOf(session) {
-  const label = typeof session?.client?.label === "string" ? session.client.label.replace(/\s+/g, " ").trim() : "";
-  return label.length > WHO_MAX ? `${label.slice(0, WHO_MAX - 1)}…` : label;
+  const name = sessions.displayName(session);
+  return name.length > WHO_MAX ? `${name.slice(0, WHO_MAX - 1)}…` : name;
 }
 
 const labels = (who = "") => ({

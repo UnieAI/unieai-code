@@ -1015,3 +1015,110 @@ test("pointing from the first message, why pointing cannot start, and the folder
   assert.equal(moved.thread, null);
   await clickAt(await banner("cancel"));
 });
+
+test("pause and the tab in front are two things: each change shows at once in the list, the tab area and Chrome's tab group", { skip, timeout: 180_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
+  const app = await startFakeAppServer({ socketPath });
+  t.after(() => app.close());
+  const cwd = realpathSync(path.join(h.home, "..", "e2e-workspace"));
+  const p = panelDriver(h);
+
+  // Two terminal conversations, each with its own browser session; the first holds a tab from the start.
+  const tui = await connectAppServer({ target: dialTargetFor(socketPath), clientInfo: { name: "codex-tui", version: "1" } });
+  t.after(() => tui.close());
+  const thread = async (words) => {
+    const id = (await tui.request("thread/start", { cwd })).thread.id;
+    await tui.request("turn/start", { threadId: id, input: [{ type: "text", text: words, text_elements: [] }] });
+    await until(async () => (app.threads.get(id).turns.at(-1)?.status === "completed" ? {} : null), { what: "the turn" });
+    return id;
+  };
+  const first = await thread("run the e2e tests");
+  const second = await thread("check the staging errors");
+  const firstBrowser = await h.startMcp({ env: { UNIEAI_BROWSER_THREAD: first } });
+  const secondBrowser = await h.startMcp({ env: { UNIEAI_BROWSER_THREAD: second } });
+  t.after(() => Promise.all([firstBrowser.close(), secondBrowser.close()]));
+  await showInFrontTab(h, h.url("/page.html?mine=1"));
+  assert.equal((await firstBrowser.call("navigate", { url: h.url("/user-page.html?first=1") })).isError, false);
+
+  await p.openPanel();
+  await p.click("#open-sessions");
+  await p.waitUi(`document.body.dataset.view === "sessions"`, "the sessions view");
+  const firstName = "run the e2e tests";
+  const view = () =>
+    p.pe(`(() => {
+      const shown = (selector) => { const node = document.querySelector(selector); return Boolean(node) && node.getClientRects().length > 0; };
+      return {
+        rows: [...document.querySelectorAll("#sessions [data-session]")].map((row) => row.querySelector(".name").textContent + " | " + row.querySelector(".sub .state").textContent),
+        fact: document.querySelector("#tab-note").textContent,
+        give: shown("#hand-over") ? document.querySelector("#hand-over").textContent : null,
+        menu: shown("#hand-session") ? [...document.querySelector("#hand-session").options].map((option) => option.textContent) : null,
+        resume: shown("#tab-resume"),
+        takeBack: shown("#take-back"),
+      };
+    })()`);
+  const groupOf = (url) =>
+    h.extensionEval(`chrome.tabs.query({ url: ${JSON.stringify(url)} }).then(async ([tab]) => (tab.groupId === -1 ? null : chrome.tabGroups.get(tab.groupId).then((group) => ({ title: group.title, color: group.color }))))`);
+  const frontGroup = () => groupOf(h.url("/page.html?mine=1"));
+  const firstGroup = () => groupOf(h.url("/user-page.html?first=1"));
+  const groupIs = (read, want, what) => until(async () => (JSON.stringify(await read()) === JSON.stringify(want) ? {} : null), { what: `${what}: ${JSON.stringify(want)}` });
+  const msg = (key, ...subs) => p.message(key, ...subs);
+  const waitView = async (want, what) => {
+    try {
+      return await until(async () => {
+        const now = await view();
+        return Object.entries(want).every(([key, value]) => JSON.stringify(now[key]) === JSON.stringify(value)) ? now : null;
+      }, { what });
+    } catch (error) {
+      throw new Error(`${error.message}\nnow: ${JSON.stringify(await view())}`);
+    }
+  };
+
+  // Nobody has the tab in front; one conversation could take it: one fact, one button that names it.
+  await waitView({ rows: [`${firstName} | ${await msg("panelTabOne")}`], fact: await msg("thisTabNobody"), give: await msg("thisTabGiveOne", firstName), menu: null, resume: false, takeBack: false }, "nobody has it");
+  assert.equal(await frontGroup(), null);
+
+  await p.click("#hand-over");
+  await waitView({ fact: await msg("thisTabHeld", firstName), give: null, takeBack: true, resume: false, rows: [`${firstName} | ${await msg("panelTabMany", 2)}`] }, "given");
+  // One conversation holds tabs: its group is plain UnieAI, no conversation text on the tab strip.
+  await groupIs(frontGroup, { title: "UnieAI", color: "blue" }, "the group");
+
+  // Pause: the row, the tab area and the group all say so; the agent is refused; the tab stays its.
+  await p.click(`#sessions [data-session] [data-action="stop"]`);
+  await waitView({ rows: [`${firstName} | ${await msg("panelStopped")}`], fact: await msg("thisTabPaused", firstName), resume: true, takeBack: true }, "paused");
+  await groupIs(frontGroup, { title: `UnieAI · ${await msg("panelStopped")}`, color: "grey" }, "the grey group");
+  const refused = await firstBrowser.call("tabs", { action: "list" });
+  assert.equal(refused.code, "stopped_by_user", refused.text);
+  assert.equal(await p.text(`#sessions [data-session] [data-action="resume"]`), await msg("panelResume"));
+
+  // Resume from the tab area.
+  await p.click("#tab-resume");
+  await waitView({ fact: await msg("thisTabHeld", firstName), resume: false, takeBack: true }, "resumed");
+  await groupIs(frontGroup, { title: "UnieAI", color: "blue" }, "the blue group");
+  assert.equal((await firstBrowser.call("tabs", { action: "list" })).isError, false);
+
+  // Take it back: out of the group at once; the conversation keeps its own tab and its row.
+  await p.click("#take-back");
+  await waitView({ fact: await msg("thisTabNobody"), takeBack: false, rows: [`${firstName} | ${await msg("panelTabOne")}`] }, "taken back");
+  assert.equal(await frontGroup(), null, "the tab left the group");
+
+  // A second conversation with a tab: now a menu and Give.
+  assert.equal((await secondBrowser.call("navigate", { url: h.url("/user-page.html?second=1") })).isError, false);
+  await waitView({ menu: [firstName, "check the staging errors"], give: await msg("thisTabHandOver") }, "two to choose from");
+  // Two conversations hold tabs: each group adds its name; one left, plain again.
+  await groupIs(firstGroup, { title: "UnieAI · run the e2e tes…", color: "blue" }, "named, now that there are two");
+  await groupIs(() => groupOf(h.url("/user-page.html?second=1")), { title: "UnieAI · check the stagi…", color: "blue" }, "the second named");
+
+  // A conversation that lets go of its last tab leaves the list.
+  const secondTab = Number((await secondBrowser.call("tabs", { action: "list" })).text.match(/\[(\d+)\] \(current\)/)[1]);
+  const closed = await secondBrowser.call("tabs", { action: "close", tab_id: secondTab });
+  assert.equal(closed.isError, false, closed.text);
+  await waitView({ rows: [`${firstName} | ${await msg("panelTabOne")}`], menu: null, give: await msg("thisTabGiveOne", firstName) }, "the second gone from the list");
+  await groupIs(firstGroup, { title: "UnieAI", color: "blue" }, "plain again with one left");
+});

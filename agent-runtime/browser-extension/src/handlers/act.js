@@ -9,13 +9,15 @@
  * page's isolated world with the events a user's change would fire; files
  * through DOM.setFileInputFiles. Before a click or fill the target is
  * outlined for an instant with the browser's own highlight
- * (Overlay.highlightNode), which adds nothing to the page's DOM.
+ * (Overlay.highlightNode), which adds nothing to the page's DOM, and the
+ * agent's pointer in the page moves there first (indicator.js).
  */
 import * as cdp from "../cdp.js";
 import { BrowserError, fail, invalidParams } from "../errors.js";
 import { keyEvents, KeyError, modifierBits, splitPresses } from "../keys.js";
 import { callPage, refToObjectId, releaseObjects } from "../page-world.js";
 import * as sessions from "../sessions.js";
+import * as indicator from "../indicator.js";
 import { hasTarget, resolveTarget } from "../targets.js";
 import "../changes.js";
 
@@ -271,6 +273,7 @@ export default {
       target = at.description ? `${at.description} [ref=${at.ref}] at (${Math.round(x)}, ${Math.round(y)})` : `the point (${Math.round(x)}, ${Math.round(y)})`;
     }
     const mark = await sessions.beginAction(session, tab);
+    await indicator.point(session, tab, { x: point.x, y: point.y, kind });
     const unflash = ref ? await flash(tab, ref) : () => {};
     try {
       await mouseAction(tab, { x: point.x, y: point.y, kind, bits }, signal);
@@ -300,6 +303,7 @@ export default {
         const resolved = await resolveTarget(tab, field);
         const info = await callPage(tab.tabId, "fillInfo", { ref: resolved.ref });
         if (!mark) mark = await sessions.beginAction(session, tab);
+        await indicator.point(session, tab, { ref: info.ref, kind: "type" });
         const unflash = await flash(tab, info.ref, perField);
         try {
           filled.push(await fillOne(tab, info, field, signal));
@@ -337,6 +341,7 @@ export default {
     }
     const tab = await sessions.requireTab(session, tabId, { signal });
     const mark = await sessions.beginAction(session, tab);
+    await indicator.point(session, tab, { focused: true, kind: "type" });
     let interrupted = false;
     if (typeof type === "string" && type) interrupted = await input(tab, "Input.insertText", { text: type }, signal);
     for (const combo of combos) {
@@ -359,6 +364,7 @@ export default {
     if (!targeted && direction === undefined) throw invalidParams("scroll needs a direction (up, down, left, right), or ref/text of an element to bring into view.");
     const tab = await sessions.requireTab(session, tabId, { signal });
     const ref = targeted ? (await resolveTarget(tab, params)).ref : undefined;
+    indicator.touch(session, tab);
     if (ref && direction === undefined) {
       const done = await pageCallOrDialog(tab, "scrollIntoView", { ref }, 5000);
       return { target: `${done.description} [ref=${ref}]`, ...done };

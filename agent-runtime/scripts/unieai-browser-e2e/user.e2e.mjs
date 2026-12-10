@@ -129,7 +129,9 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
     await withTarget(target, (send) => send("Input.insertText", { text }));
   }
 
-  const bannerPresent = (urlPart) => evalIn(urlPart, `Boolean(document.querySelector("[data-unieai-ui]"))`).catch(() => null);
+  // The banner's host; the agent-at-work overlay (data-unieai-pass) is extension UI too, and is not it.
+  const BANNER_HOST = `"[data-unieai-ui]:not([data-unieai-pass])"`;
+  const bannerPresent = (urlPart) => evalIn(urlPart, `Boolean(document.querySelector(${BANNER_HOST}))`).catch(() => null);
 
   before(async () => {
     h = await startHarness({ chrome, browserArgs: ["--host-resolver-rules=MAP *.test 127.0.0.1", "--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
@@ -368,7 +370,7 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
     await h.call("navigate", { url: h.url("/user-page.html?ask=continue") });
     const call = h.call("ask_user", { message: "Please sign in, then press Continue." });
     const button = await waitForControl("ask=continue", "continue");
-    const host = await evalIn("ask=continue", `(() => { const host = document.querySelector("[data-unieai-ui]"); return { attr: host.hasAttribute("data-unieai-ui"), open: host.shadowRoot !== null, z: getComputedStyle(host).zIndex, height: host.getBoundingClientRect().height, viewport: innerHeight }; })()`);
+    const host = await evalIn("ask=continue", `(() => { const host = document.querySelector(${BANNER_HOST}); return { attr: host.hasAttribute("data-unieai-ui"), open: host.shadowRoot !== null, z: getComputedStyle(host).zIndex, height: host.getBoundingClientRect().height, viewport: innerHeight }; })()`);
     assert.equal(host.attr, true);
     assert.equal(host.open, false, "the shadow root is closed");
     assert.equal(host.z, "2147483647");
@@ -525,7 +527,7 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
     await h.call("navigate", { url: h.url("/user-page.html?ask=move") });
     const call = h.call("ask_user", { message: "Sign in, then continue." });
     await waitForControl("ask=move", "continue");
-    const edges = (urlPart) => evalIn(urlPart, `(() => { const r = document.querySelector("[data-unieai-ui]").getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), viewport: innerHeight }; })()`);
+    const edges = (urlPart) => evalIn(urlPart, `(() => { const r = document.querySelector(${BANNER_HOST}).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), viewport: innerHeight }; })()`);
     assert.equal((await edges("ask=move")).top, 0, "it starts at the top");
     await realClick("ask=move", await bannerControl("ask=move", "move"));
     await waitFor("the banner at the bottom", async () => {

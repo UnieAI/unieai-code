@@ -45,7 +45,7 @@ import { createChannel } from "./sidepanel/channel.js";
 import { icon } from "./sidepanel/icons.js";
 import { parseMarkdown, renderMarkdown } from "./sidepanel/markdown.js";
 import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, innerCommand, isSignInFailure, splitPointed, turnFromHistory, turnRows, toMs, userText } from "./sidepanel/transcript.js";
-import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, spokenElement, threadName, tildePath } from "./sidepanel/words.js";
+import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, spokenElement, threadName, tildePath, timeName } from "./sidepanel/words.js";
 
 const ARM_DELAY_MS = 800;
 const HISTORY_PAGE = 10;
@@ -133,10 +133,41 @@ const threadById = (threadId) => state.threads.list.find((thread) => thread.id =
 const isRunning = (threadId) => Boolean(state.running.get(threadId));
 const sessionsOfThread = (threadId) => state.browserSessions.filter((session) => session.thread && session.thread === threadId);
 
+/** The thread a session serves, from the list or the conversation on screen. */
+const threadOfSessionEntry = (session) => (session.thread ? threadById(session.thread) ?? (state.current?.threadId === session.thread ? state.current.thread : null) : null);
+
+/**
+ * A browser session's name: its conversation's (threadName, the same name
+ * the tab group and the page's label carry); a terminal agent with no
+ * conversation known goes by its folder, else by when it started.
+ */
 function sessionName(session) {
-  const thread = session.thread ? threadById(session.thread) : null;
+  const thread = threadOfSessionEntry(session);
   if (thread) return threadName(thread);
-  return String(session.label ?? "").trim() || t("panelUntitled");
+  return String(session.label ?? "").trim() || timeName(session.openedAt);
+}
+
+/**
+ * The sessions "Using the browser" lists: those holding a tab, and those
+ * paused (a paused one with no tab left still refuses its agent, so it stays
+ * where it can be resumed).
+ */
+const listedSessions = () => state.browserSessions.filter((session) => session.tabIds.length > 0 || session.stopped);
+
+/** Tell the worker the conversations' names, so the tab groups and the page's label use the same ones. */
+let namesKey = "";
+function pushNames() {
+  const names = {};
+  for (const session of state.browserSessions) {
+    const thread = threadOfSessionEntry(session);
+    if (thread) names[session.thread] = threadName(thread);
+  }
+  const key = JSON.stringify(names);
+  if (key === namesKey || key === "{}") return;
+  namesKey = key;
+  call("sessions.names", { names }).catch(() => {
+    namesKey = "";
+  });
 }
 
 /** Put a stored value; errors (no storage in tests) are ignored. */
@@ -211,6 +242,7 @@ function render() {
   if (view === "setup") renderSetup();
   renderComposer();
   renderReadonly();
+  renderPaused();
 }
 
 // --- ready ------------------------------------------------------------------
@@ -453,27 +485,36 @@ function renderSetup() {
 
 // --- sessions -----------------------------------------------------------------
 
+/** Pause or Resume for a conversation's browser use; the same words in the list, the tab area and the conversation. */
+function pauseButton(session, name, { id = null, focus = null } = {}) {
+  const action = session.stopped ? ["resume", "panelResume", "panelResumeLabel"] : ["stop", "panelStop", "panelStopLabel"];
+  return el("button", {
+    type: "button",
+    ...(id ? { id } : {}),
+    "data-focus": focus ?? `${action[0]}:${session.id}`,
+    "data-action": action[0],
+    text: t(action[1]),
+    "aria-label": t(action[2], name),
+    onclick: (event) => runButton(event.currentTarget, () => call(session.stopped ? "browser.resume" : "browser.stop", { sessionId: session.id })),
+  });
+}
+
 function browserRow(session) {
   const name = sessionName(session);
-  const thread = session.thread ? threadById(session.thread) : null;
+  const thread = threadOfSessionEntry(session);
   const running = !session.stopped && (session.thread ? isRunning(session.thread) || thread?.status?.type === "active" : true);
   const count = session.tabIds.length;
-  const tabs = count === 0 ? t("panelTabNone") : count === 1 ? t("panelTabOne") : t("panelTabMany", count);
-  const action = session.stopped ? ["resume", "panelResume", "panelResumeLabel"] : ["stop", "panelStop", "panelStopLabel"];
+  // The state goes last and never shrinks: a narrow panel cuts the folder first.
+  const status = el("span", { class: "state", text: session.stopped ? t("panelStopped") : count === 1 ? t("panelTabOne") : t("panelTabMany", count) });
+  // A terminal agent known only by its folder is already named by it.
+  const folder = thread?.cwd ? folderName(thread.cwd) : null;
   const open = thread
     ? el("button", { type: "button", class: "row-open", "data-focus": `open:${session.id}`, "aria-label": t("panelOpenLabel", name), onclick: () => openThread(thread.id) }, [el("div", { class: "name ellipsis", text: name, title: name })])
     : el("div", { class: "name ellipsis", text: name, title: name });
-  return el("div", { class: "row", role: "listitem", "data-session": session.id }, [
+  return el("div", { class: `row${session.stopped ? " paused" : ""}`, role: "listitem", "data-session": session.id }, [
     el("span", { class: "lead-slot" }, [running ? spinner() : null]),
-    el("div", { class: "grow" }, [open, subLine([thread?.cwd ? folderName(thread.cwd) : null, thread ? sourceLabel(thread.owned) : null, session.stopped ? t("panelStopped") : tabs])]),
-    el("button", {
-      type: "button",
-      "data-focus": `${action[0]}:${session.id}`,
-      "data-action": action[0],
-      text: t(action[1]),
-      "aria-label": t(action[2], name),
-      onclick: (event) => runButton(event.currentTarget, () => call(session.stopped ? "browser.resume" : "browser.stop", { sessionId: session.id })),
-    }),
+    el("div", { class: "grow" }, [open, subLine([folder ? el("span", { class: "folder", text: folder, title: folder }) : null, sourceLabel(thread ? thread.owned : session.name === "unieai-panel"), status])]),
+    pauseButton(session, name),
   ]);
 }
 
@@ -494,12 +535,12 @@ function renderSessions() {
       return node;
     }))]));
   }
-  const browser = state.browserSessions;
+  const browser = listedSessions();
   groups.push(
     el("section", { class: "group" }, [
       el("h2", { id: "browser-heading", text: t("sessionsBrowser") }),
       browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading", "aria-describedby": "browser-hint" }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
-      // What "Take back tabs" does, once under the list: it is not the composer's Stop, and the conversation stays.
+      // What Pause does, once under the list: it is not the composer's Stop, and the conversation stays.
       browser.length ? el("p", { class: "group-hint", id: "browser-hint", text: t("panelStopHint") }) : null,
     ]),
   );
@@ -514,6 +555,31 @@ function renderSessions() {
   restoreFocus(focus);
 }
 
+/**
+ * Who may be given the tab in front of the panel: the conversation the person
+ * came from (a side-panel one gets a browser session if it has none), then the
+ * others using the browser that are not paused.
+ */
+function giveCandidates() {
+  const out = [];
+  const current = state.back === "thread" && state.current?.owned ? state.current : null;
+  if (current && !sessionsOfThread(current.threadId).some((session) => session.stopped)) {
+    out.push({ value: `thread:${current.threadId}`, threadId: current.threadId, name: threadName(current.thread ?? threadById(current.threadId)) });
+  }
+  for (const session of listedSessions()) {
+    if (session.stopped || (current && session.thread === current.threadId)) continue;
+    out.push({ value: `session:${session.id}`, sessionId: session.id, name: sessionName(session) });
+  }
+  return out;
+}
+
+/**
+ * The tab in front of the panel, in one sentence and the one or two things
+ * that make sense for it: whose it is (Take this tab back; Resume when that
+ * conversation is paused), or that nobody has it (Give to …, a menu only when
+ * there is more than one to choose from). Drawn from the same sessions as the
+ * list above it, so the two always agree.
+ */
 let pickerKey = "";
 function renderThisTab() {
   const section = $("#this-tab");
@@ -527,28 +593,56 @@ function renderThisTab() {
   $("#tab-title").title = tab.title || tab.url;
   $("#tab-host").textContent = tab.host || shortUrl(tab.url);
   const owner = state.browserSessions.find((session) => session.id === tab.sessionId) ?? null;
-  const live = state.browserSessions.filter((session) => !session.stopped);
-  let note = "";
-  if (tab.blocked) note = t("thisTabBlocked");
-  else if (tab.pointing) note = t("thisTabPointing");
-  else if (owner) note = t("thisTabUsedBy", sessionName(owner));
-  else if (!state.browserSessions.length) note = t("thisTabNoSession");
-  else if (!live.length) note = t("thisTabAllStopped");
+  const candidates = !owner && !tab.blocked && !tab.pointing ? giveCandidates() : [];
+  state.giveCandidates = candidates;
+  let note;
+  if (tab.pointing) note = t("thisTabPointing");
+  else if (owner) note = t(owner.stopped ? "thisTabPaused" : "thisTabHeld", sessionName(owner));
+  else if (tab.blocked) note = t("thisTabBlocked");
+  else note = t("thisTabNobody");
   $("#tab-note").textContent = note;
   $("#tab-note").classList.toggle("hidden", !note);
-  const canGive = !tab.blocked && !owner && live.length > 0;
-  $("#hand").classList.toggle("hidden", !canGive);
+  const resume = $("#tab-resume");
+  const paused = Boolean(owner?.stopped) && !tab.pointing;
+  resume.classList.toggle("hidden", !paused);
+  if (paused) {
+    resume.dataset.session = owner.id;
+    resume.setAttribute("aria-label", t("panelResumeLabel", sessionName(owner)));
+  }
   $("#take-back").classList.toggle("hidden", !owner || tab.pointing);
   const picker = $("#hand-session");
-  const key = JSON.stringify(live.map((session) => [session.id, sessionName(session)]));
+  const give = $("#hand-over");
+  picker.classList.toggle("hidden", candidates.length < 2);
+  give.classList.toggle("hidden", !candidates.length);
+  if (candidates.length === 1) {
+    give.textContent = t("thisTabGiveOne", candidates[0].name);
+    give.title = candidates[0].name;
+  } else {
+    give.textContent = t("thisTabHandOver");
+    give.removeAttribute("title");
+  }
+  const key = JSON.stringify(candidates.map((entry) => [entry.value, entry.name]));
   // Rebuilding the options closes an open <select>: only when they changed.
   if (key !== pickerKey) {
     pickerKey = key;
     const chosen = picker.value;
-    picker.replaceChildren(...live.map((session) => el("option", { value: session.id, text: sessionName(session) })));
-    if (live.some((session) => session.id === chosen)) picker.value = chosen;
+    picker.replaceChildren(...candidates.map((entry) => el("option", { value: entry.value, text: entry.name })));
+    if (candidates.some((entry) => entry.value === chosen)) picker.value = chosen;
   }
+  $("#hand").classList.toggle("hidden", !candidates.length && !owner);
   $("#tab-error").classList.add("hidden");
+}
+
+/** A side-panel conversation that is paused says so above its message field, with Resume. */
+function renderPaused() {
+  const bar = $("#paused");
+  const current = state.current;
+  const session = state.view === "thread" && current?.owned ? sessionsOfThread(current.threadId).find((entry) => entry.stopped) : null;
+  bar.classList.toggle("hidden", !session);
+  if (!session) return;
+  const button = $("#paused-resume");
+  button.dataset.session = session.id;
+  button.setAttribute("aria-label", t("panelResumeLabel", threadName(current.thread ?? threadById(current.threadId))));
 }
 
 const refreshActiveTab = debounce(async () => {
@@ -1954,7 +2048,11 @@ function onNotification(data) {
   } else if (data.method === "turn/completed") {
     state.running.delete(threadId);
     const thread = threadById(threadId);
-    if (thread) thread.updatedAt = Math.floor(Date.now() / 1000);
+    if (thread) {
+      thread.updatedAt = Math.floor(Date.now() / 1000);
+      // The list's status was read when it loaded; a turn that ended is no longer running.
+      thread.status = { type: "idle" };
+    }
     listsChanged();
   } else if (data.method === "thread/name/updated" && threadById(threadId)) {
     threadById(threadId).name = params.name ?? params.threadName ?? null;
@@ -2007,7 +2105,9 @@ const listsChanged = debounce(() => {
   if (state.view === "thread") {
     renderComposer();
     renderReadonly();
+    renderPaused();
   }
+  pushNames();
 }, 80);
 
 function onActivity(entry) {
@@ -2339,10 +2439,18 @@ function wire() {
   });
   $("#hand-over").addEventListener("click", (event) => {
     const tab = state.activeTab;
-    if (!tab) return;
-    const sessionId = $("#hand-session").value || state.browserSessions.find((session) => !session.stopped)?.id;
-    runButton(event.currentTarget, () => call("tab.share", { sessionId, tabId: tab.tabId })).then(refreshActiveTab);
+    const candidates = state.giveCandidates ?? [];
+    if (!tab || !candidates.length) return;
+    const chosen = candidates.length === 1 ? candidates[0] : candidates.find((entry) => entry.value === $("#hand-session").value) ?? candidates[0];
+    runButton(event.currentTarget, () => call("tab.give", { tabId: tab.tabId, ...(chosen.sessionId ? { sessionId: chosen.sessionId } : { threadId: chosen.threadId }) })).then(refreshActiveTab);
   });
+  for (const id of ["#tab-resume", "#paused-resume"]) {
+    $(id).addEventListener("click", (event) => {
+      const button = event.currentTarget;
+      if (!button.dataset.session) return;
+      runButton(button, () => call("browser.resume", { sessionId: button.dataset.session }), { where: id === "#paused-resume" ? "#composer-error" : "#tab-error" }).then(refreshActiveTab);
+    });
+  }
   $("#take-back").addEventListener("click", (event) => {
     const tab = state.activeTab;
     if (!tab) return;

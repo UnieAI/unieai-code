@@ -20,6 +20,9 @@
  *   userUi.show({ id, mode, message, labels, picker, position })   show (or keep) the banner; { fresh } tells whether it was (re)built
  *   userUi.hide({ id? })                                  remove it
  *   userUi.picked({ element })                            the browser's own picker chose `element`
+ *   agentUi.show / keep({ labels, leaseMs })              the agent works here: frame and label, on a lease
+ *   agentUi.point({ x, y } | { ref } | { focused }, kind) its pointer moves where it acts
+ *   agentUi.conceal / reveal / hide / state               for screenshots, taking it down, the tests
  *
  * `mode` is "continue", "text", "element" or "note" (pick, then an optional
  * sentence). `picker` is "browser" when the extension runs the browser's
@@ -532,6 +535,7 @@ function teardown() {
   window.removeEventListener("keydown", onKey, true);
   ui.host.remove();
   ui = null;
+  agentSyncBanner();
 }
 
 api.define("userUi.show", ({ id, mode = "continue", message = "", labels = {}, picker = "page", position = "top" }) => {
@@ -559,6 +563,7 @@ api.define("userUi.show", ({ id, mode = "continue", message = "", labels = {}, p
   (document.documentElement ?? document).append(host);
   fitMessage(ui);
   window.addEventListener("keydown", onKey, true);
+  agentSyncBanner();
   ui.seenAt = Date.now();
   watchdog = setInterval(() => {
     if (ui && Date.now() - ui.seenAt > ORPHAN_MS) teardown();
@@ -591,4 +596,299 @@ api.define("userUi.picked", ({ element }) => {
     return { own: true };
   }
   return pick(node) ?? { ignored: true };
+});
+
+// ---------------------------------------------------------------------------
+// The agent at work (src/indicator.js): a frame around the viewport, a label
+// with Pause, and the agent's pointer where it acts.
+//
+// Decoration only: the host lets every event through; only the label's Pause
+// takes a click, and not while the agent acts (agentUi.point opens a window in
+// which the whole overlay is transparent to input, so the agent's own click
+// at that spot reaches the page). The host carries `data-unieai-pass` too, so
+// page/runtime.js never reports it as what sits at a point. A page that
+// removes or restyles the host gets it back; it cannot reach inside.
+
+const AGENT_BINDING = "__unieaiAgentUi";
+/** Pause takes a pointer click only once the label has been up this long, as the panel's guarded controls. */
+const AGENT_ARM_MS = 800;
+/** After the agent's pointer moves, input passes through the overlay for this long. */
+const AGENT_ACTING_MS = 1200;
+const AGENT_REPAIRS_PER_SECOND = 10;
+
+let agent = null;
+/**
+ * Until this time the overlay stays hidden, even one built meanwhile: a
+ * screenshot's conceal can reach the page before the show that the same
+ * request started. Reveal clears it; a reveal that never comes lapses.
+ */
+let agentConcealedUntil = 0;
+const AGENT_CONCEAL_MAX_MS = 30_000;
+
+const AGENT_STYLE = `
+:host { all: initial; }
+/* The label takes the page's own lightness (agentScheme), not the system's: it sits on the page. */
+.root { ${vars(TOKENS.light)} --u-font: ${TOKENS.font}; --u-fs-1: ${TOKENS["fs-1"]}; --u-radius: ${TOKENS.radius}; }
+.root.dark { ${vars(TOKENS.dark)} }
+.root { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 180ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.root.on { opacity: 1; }
+.root.hidden { visibility: hidden; transition: none; }
+/* Two hairlines, dark outside and light inside: one of them reads on any page. */
+.frame { position: fixed; inset: 0; box-shadow: inset 0 0 0 2px rgba(23, 23, 23, 0.72), inset 0 0 0 3px rgba(255, 255, 255, 0.78); }
+.label {
+  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px 0 10px;
+  font: 500 var(--u-fs-1)/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
+  color: var(--u-fg); background: var(--u-bg); border: 1px solid var(--u-border-strong); border-radius: 8px;
+  box-shadow: 0 2px 12px var(--u-shadow); pointer-events: auto; user-select: none;
+}
+.label svg.mark { width: 16px; height: 16px; flex: none; }
+.label .rule { width: 1px; height: 16px; background: var(--u-border); flex: none; }
+.label button {
+  box-sizing: border-box; height: 26px; margin: 0; padding: 0 10px; flex: none;
+  font: inherit; font-weight: 500; color: var(--u-fg); background: transparent;
+  border: 1px solid var(--u-border); border-radius: var(--u-radius); cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.label button:hover { background: var(--u-hover); border-color: var(--u-border-strong); }
+.root.acting .label, .root.banner .label { pointer-events: none; }
+.root.banner .label { display: none; }
+.pointer { position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0; transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 160ms ease-out; }
+.pointer.on { opacity: 1; }
+.pointer svg { position: absolute; left: -2px; top: -1px; width: 18px; height: 22px; overflow: visible; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35)); }
+.pointer .tag {
+  position: absolute; left: 13px; top: 19px; padding: 3px 6px; border-radius: 4px;
+  font: 600 12px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
+  color: #ffffff; background: #171717; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+.pointer .ring { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; border: 2px solid #171717; box-shadow: 0 0 0 1px #ffffff; opacity: 0; }
+.pointer .ring.go { animation: ring 420ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes ring { from { transform: scale(0.45); opacity: 0.9; } to { transform: scale(1.5); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .root, .pointer, .label button { transition: none; }
+  .pointer .ring.go { animation: none; }
+}
+`;
+
+const AGENT_HOST = [...HOST_RULES.filter((rule) => !rule.startsWith("z-index")), "inset: 0", "z-index: 2147483646", "contain: strict"].map((rule) => `${rule} !important`).join("; ");
+
+/** The agent's pointer: an arrow with the product's name beside it, so it never reads as the person's own. */
+function pointerIcon() {
+  const node = document.createElementNS(SVG_NS, "svg");
+  node.setAttribute("viewBox", "0 0 18 22");
+  node.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M2 1.5v16.2l4.3-4.1 2.9 6.6 2.9-1.3-2.9-6.4h6z");
+  path.setAttribute("fill", "#171717");
+  path.setAttribute("stroke", "#ffffff");
+  path.setAttribute("stroke-width", "1.5");
+  path.setAttribute("stroke-linejoin", "round");
+  node.append(path);
+  return node;
+}
+
+function agentBuild(labels) {
+  const host = document.createElement("div");
+  host.setAttribute("data-unieai-ui", "");
+  host.setAttribute("data-unieai-pass", "");
+  const shadow = host.attachShadow({ mode: "closed" });
+  const mark = productIcon();
+  mark.setAttribute("class", "mark");
+  const pause = el("button", { type: "button", tabindex: "-1", "data-action": "pause" });
+  const text = el("span", { class: "text" });
+  const tag = el("span", { class: "tag" });
+  const ring = el("span", { class: "ring" });
+  const pointer = el("div", { class: "pointer", "aria-hidden": "true" }, [pointerIcon(), ring, tag]);
+  const root = el("div", { class: "root" }, [el("div", { class: "frame" }), el("div", { class: "label", role: "status" }, [mark, text, el("span", { class: "rule" }), pause]), pointer]);
+  shadow.append(el("style", { text: AGENT_STYLE }), root);
+  agent = { host, root, pause, text, tag, pointer, ring, labels: null, leaseUntil: 0, shownAt: 0, actingUntil: 0, actingTimer: null, at: null, repairs: [], observer: null, timer: null };
+  // A real pointer's click only, after a moment on screen and not while the agent acts: never the page's script,
+  // a key press, or the agent's own input.
+  pause.addEventListener("click", (event) => {
+    if (!agent || !trusted(event)) return;
+    const pointerClick = (event.pointerType === "mouse" || event.pointerType === "pen" || event.pointerType === "touch") && event.detail > 0;
+    if (!pointerClick || Date.now() - agent.shownAt < AGENT_ARM_MS || Date.now() < agent.actingUntil) return;
+    const answer = globalThis[AGENT_BINDING];
+    if (typeof answer === "function") answer(JSON.stringify({ kind: "pause" }));
+  });
+  agentLabels(labels);
+}
+
+function agentLabels(labels) {
+  if (!agent || !labels || JSON.stringify(labels) === JSON.stringify(agent.labels)) return;
+  agent.labels = labels;
+  agent.text.textContent = labels.working ?? "";
+  agent.pause.textContent = labels.pause ?? "";
+  agent.tag.textContent = labels.pointer ?? "";
+}
+
+/** Put the host back when the page removed or restyled it; at most a few times a second against a page that keeps at it. */
+function agentRepair() {
+  if (!agent) return;
+  const now = Date.now();
+  agent.repairs = agent.repairs.filter((at) => now - at < 1000);
+  if (agent.repairs.length >= AGENT_REPAIRS_PER_SECOND) return;
+  let repaired = false;
+  if (agent.host.getAttribute("style") !== AGENT_HOST) {
+    agent.host.setAttribute("style", AGENT_HOST);
+    repaired = true;
+  }
+  if (!agent.host.hasAttribute("data-unieai-ui")) agent.host.setAttribute("data-unieai-ui", "");
+  if (!agent.host.hasAttribute("data-unieai-pass")) agent.host.setAttribute("data-unieai-pass", "");
+  if (!agent.host.isConnected) {
+    (document.documentElement ?? document).append(agent.host);
+    repaired = true;
+  }
+  if (repaired) agent.repairs.push(now);
+}
+
+function agentWatch() {
+  agent.observer?.disconnect();
+  agent.observer = new MutationObserver(() => {
+    if (agent && (!agent.host.isConnected || agent.host.getAttribute("style") !== AGENT_HOST || !agent.host.hasAttribute("data-unieai-ui"))) agentRepair();
+  });
+  if (document.documentElement) agent.observer.observe(document.documentElement, { childList: true });
+  agent.observer.observe(agent.host, { attributes: true });
+}
+
+/** Whether the page is dark where it starts: the first opaque background of body or root, else its color-scheme. */
+function pageIsDark() {
+  for (const node of [document.body, document.documentElement]) {
+    if (!node) continue;
+    const parts = /rgba?\(([^)]+)\)/.exec(getComputedStyle(node).backgroundColor)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (!parts || (parts[3] ?? 1) < 0.5) continue;
+    return (0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]) / 255 < 0.45;
+  }
+  return /dark/.test(getComputedStyle(document.documentElement ?? document.body).colorScheme ?? "") && matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+/** The label steps aside while the banner (an ask, or pointing) is up: the banner is what the person needs then. */
+function agentSyncBanner() {
+  agent?.root.classList.toggle("banner", Boolean(ui));
+}
+
+function agentUp({ labels, leaseMs = 3500 }) {
+  if (!agent) agentBuild(labels);
+  agentLabels(labels);
+  agent.leaseUntil = Date.now() + Math.max(500, Math.min(Number(leaseMs) || 3500, 10_000));
+  if (!agent.host.isConnected) {
+    agent.host.setAttribute("style", AGENT_HOST);
+    (document.documentElement ?? document).append(agent.host);
+    agentWatch();
+  }
+  if (!agent.shownAt) {
+    agent.shownAt = Date.now();
+    // Fade in from the next frame, so the transition runs.
+    requestAnimationFrame(() => agent?.root.classList.add("on"));
+  }
+  agentSyncBanner();
+  agent.root.classList.toggle("hidden", Date.now() < agentConcealedUntil);
+  try {
+    agent.root.classList.toggle("dark", pageIsDark());
+  } catch {}
+  agent.timer ??= setInterval(() => {
+    if (agent && Date.now() > agent.leaseUntil) agentDown();
+  }, 500);
+}
+
+function agentDown() {
+  if (!agent) return;
+  clearInterval(agent.timer);
+  clearTimeout(agent.actingTimer);
+  agent.observer?.disconnect();
+  agent.host.remove();
+  agent = null;
+}
+
+/** Where the agent acts: a point, the centre of `ref`'s element, or the focused element. */
+function agentTarget({ x, y, ref, focused }) {
+  if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+  let element = null;
+  if (ref) {
+    try {
+      element = api.elementFor(ref);
+    } catch {}
+  } else if (focused) {
+    element = document.activeElement;
+    while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+    if (element === document.body || element === document.documentElement) element = null;
+  }
+  const rect = element?.getBoundingClientRect?.();
+  if (!rect || (!rect.width && !rect.height)) return null;
+  // A field is typed into near its start, a button pressed in its middle.
+  const left = ref || focused ? Math.min(rect.left + 16, rect.left + rect.width / 2) : rect.left + rect.width / 2;
+  return { x: Math.max(0, Math.min(innerWidth - 1, left)), y: Math.max(0, Math.min(innerHeight - 1, rect.top + rect.height / 2)) };
+}
+
+api.define("agentUi.show", (args = {}) => {
+  agentUp(args);
+  return { shown: true };
+});
+
+api.define("agentUi.keep", (args = {}) => {
+  agentUp(args);
+  return { shown: true };
+});
+
+api.define("agentUi.point", (args = {}) => {
+  agentUp(args);
+  const state = agent;
+  // Input passes through the whole overlay while the agent acts, starting now (before its input is sent).
+  state.actingUntil = Date.now() + AGENT_ACTING_MS;
+  state.root.classList.add("acting");
+  clearTimeout(state.actingTimer);
+  state.actingTimer = setTimeout(() => agent === state && state.root.classList.remove("acting"), AGENT_ACTING_MS);
+  const at = agentTarget(args);
+  if (!at) return { pointed: false };
+  const first = !state.at;
+  state.at = at;
+  // The first time it appears where it acts; afterwards it glides there (AGENT_STYLE drops the glide for reduced motion).
+  if (first) state.pointer.style.transition = "none";
+  state.pointer.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px)`;
+  state.pointer.classList.add("on");
+  if (first) {
+    state.pointer.getBoundingClientRect();
+    state.pointer.style.transition = "";
+  }
+  if (args.kind === "click" || args.kind === "double" || args.kind === "right") {
+    state.ring.classList.remove("go");
+    state.ring.getBoundingClientRect();
+    state.ring.classList.add("go");
+  }
+  return { pointed: true, x: at.x, y: at.y };
+});
+
+api.define("agentUi.conceal", () => {
+  agentConcealedUntil = Date.now() + AGENT_CONCEAL_MAX_MS;
+  agent?.root.classList.add("hidden");
+  return true;
+});
+
+api.define("agentUi.reveal", () => {
+  agentConcealedUntil = 0;
+  agent?.root.classList.remove("hidden");
+  return true;
+});
+
+api.define("agentUi.hide", () => {
+  agentDown();
+  return true;
+});
+
+/** For the tests: what the page shows, read from inside (the shadow root is closed to everyone else). */
+api.define("agentUi.state", () => {
+  if (!agent) return { shown: false };
+  const label = agent.root.querySelector(".label").getBoundingClientRect();
+  const pause = agent.pause.getBoundingClientRect();
+  return {
+    shown: true,
+    connected: agent.host.isConnected,
+    hidden: agent.root.classList.contains("hidden"),
+    acting: agent.root.classList.contains("acting"),
+    banner: agent.root.classList.contains("banner"),
+    pointer: agent.at,
+    text: agent.text.textContent,
+    label: { x: label.x, y: label.y, width: label.width, height: label.height },
+    pause: { x: pause.x + pause.width / 2, y: pause.y + pause.height / 2 },
+  };
 });

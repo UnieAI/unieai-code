@@ -43,7 +43,7 @@ describe("browser bridge spine", { skip: chrome ? false : "no Chrome for Testing
     const target = await h.pageTarget("/page.html");
     assert.equal(target?.attached, true, "the debugger is attached to the tab");
     const groups = await h.extensionEval("chrome.tabGroups.query({}).then((groups) => groups.map((group) => group.title))");
-    assert.deepEqual(groups, ["UnieAI · e2e-workspace"], "the tab sits in a group named after the session's workspace");
+    assert.deepEqual(groups, ["UnieAI"], "the tab sits in a group; one session alone needs no name on it");
   });
 
   test("a 404 page reports its status", async () => {

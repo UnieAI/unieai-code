@@ -185,8 +185,12 @@ function deepActiveElement() {
 }
 
 /** The topmost element at a point of the top viewport, through open shadow roots and same-origin frames. */
+/** The agent's own indicator (page/user-ui.js) lets the agent's input through: never what is at a point. */
+const PASS_ATTR = "data-unieai-pass";
+
 function deepElementFromPoint(x, y) {
   let hit = document.elementFromPoint(x, y);
+  if (hit?.hasAttribute?.(PASS_ATTR)) hit = document.elementsFromPoint(x, y).find((el) => !el.hasAttribute(PASS_ATTR)) ?? null;
   let ox = 0;
   let oy = 0;
   for (let guard = 0; hit && guard < 30; guard++) {

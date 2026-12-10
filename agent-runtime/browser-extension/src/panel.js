@@ -28,12 +28,14 @@
  * site or tab request (src/permissions.js) is a card in the panel instead of
  * a window, and what the agent asks in a page (handlers/user.js `user.ask`)
  * can be answered from the panel as well as from the page's banner. The
- * browser sessions themselves (stop, resume, handing a tab over, taking it
- * back, pointing at something) are run from the panel too.
+ * browser sessions themselves (pause, resume, handing a tab over, taking it
+ * back, pointing at something) are run from the panel too; Pause in a page
+ * (indicator.js) does what the panel's Pause does.
  */
 import * as activity from "./activity.js";
 import { fail } from "./errors.js";
 import * as user from "./handlers/user.js";
+import * as indicator from "./indicator.js";
 import { connect, connectionState, post } from "./native-port.js";
 import * as permissions from "./permissions.js";
 import { loadBlockedHosts, refusal, refusalKind, siteOf } from "./policy.js";
@@ -197,7 +199,11 @@ export function onHostMessage(message) {
     case "notification": {
       const threadId = data?.params?.threadId;
       if (threadId && data.method === "turn/started") threadState.set(threadId, { activeTurnId: data.params.turn?.id ?? data.params.turnId ?? null, updatedAt: Date.now() });
-      if (threadId && data.method === "turn/completed") threadState.set(threadId, { activeTurnId: null, updatedAt: Date.now(), lastTurn: { id: data.params.turn?.id ?? null, status: data.params.turn?.status ?? null, stoppedByUser: Boolean(data.stoppedByUser) } });
+      if (threadId && data.method === "turn/completed") {
+        threadState.set(threadId, { activeTurnId: null, updatedAt: Date.now(), lastTurn: { id: data.params.turn?.id ?? null, status: data.params.turn?.status ?? null, stoppedByUser: Boolean(data.stoppedByUser) } });
+        // The agent is done for now: the page stops saying it is at work.
+        for (const session of sessions.listSessions()) if (session.thread === threadId) indicator.idle(session.id);
+      }
       broadcast("notification", data);
       return;
     }
@@ -327,12 +333,26 @@ async function focusTab(tabId) {
 }
 
 /**
+ * The browser session of the conversation of `threadId` (none yet: a new
+ * conversation): a live session of the thread, else the one the host opens
+ * for it (`point.session`; before the thread exists, one its start takes over).
+ */
+async function sessionForThread(threadId) {
+  // A paused conversation stays paused: no second session opens around the pause.
+  if (threadId && sessions.listSessions().some((entry) => entry.thread === threadId && entry.stopped)) throw sessions.stoppedError();
+  const live = threadId ? sessions.listSessions().find((entry) => entry.thread === threadId && !entry.stopped) : null;
+  const sessionId = live?.id ?? (await hostCall("point.session", threadId ? { threadId } : {}, LONG_CALL_TIMEOUT_MS)).sessionId;
+  const session = sessions.getSession(sessionId);
+  if (!session) throw fail("no_browser_session", "The browser session for this conversation did not open.");
+  if (session.stopped) throw sessions.stoppedError();
+  return session;
+}
+
+/**
  * Point at something in the tab in front of the panel, for the conversation
- * of `threadId` (none yet: a new conversation). The tab goes to that
- * conversation's browser session as when the person gives it from the
- * sessions view: a live session of the thread, else the one the host opens
- * for it (`point.session`; before the thread exists, one its start takes
- * over). Then the person picks an element there (handlers/user.js).
+ * of `threadId`. The tab goes to that conversation's browser session as when
+ * the person gives it from the sessions view (sessionForThread). Then the
+ * person picks an element there (handlers/user.js).
  */
 async function pointFor(threadId, windowId) {
   const tab = await activeTab(windowId);
@@ -343,16 +363,48 @@ async function pointFor(threadId, windowId) {
     if (threadId && tab.threadId === threadId) return { ...(await user.startPointing(tab.tabId)), tabId: tab.tabId };
     if (!tab.movable) throw fail("tab_taken", "Another session works in this tab.");
   }
-  const live = threadId ? sessions.listSessions().find((entry) => entry.thread === threadId && !entry.stopped) : null;
-  const sessionId = live?.id ?? (await hostCall("point.session", threadId ? { threadId } : {}, LONG_CALL_TIMEOUT_MS)).sessionId;
-  const session = sessions.getSession(sessionId);
-  if (!session) throw fail("no_browser_session", "The browser session for this conversation did not open.");
-  if (session.stopped) throw sessions.stoppedError();
+  const session = await sessionForThread(threadId);
   if (session.id !== tab.sessionId) await sessions.takeFromPanelSession(tab.tabId, session.id);
   await sessions.shareTab(session.id, tab.tabId);
   permissions.grantForSession(session.id, siteOf(tab.url)?.origin ?? null);
   return { ...(await user.startPointing(tab.tabId)), tabId: tab.tabId };
 }
+
+/**
+ * Give the person's tab to a conversation: to `sessionId`, or to the
+ * conversation of `threadId` (a side-panel conversation that has no browser
+ * session yet gets one).
+ */
+async function giveTab({ sessionId, threadId, tabId }) {
+  const bySession = typeof sessionId === "string" && sessionId;
+  if (!bySession && (typeof threadId !== "string" || !threadId)) throw fail("invalid_params", "tab.give needs sessionId or threadId.");
+  // A blocked page is refused before any session is given it or opened for it.
+  const tab = await chrome.tabs.get(tabId);
+  const why = refusal(tab.url || tab.pendingUrl || "", { blockedHosts: await loadBlockedHosts() });
+  if (why) throw fail("blocked_url", why);
+  return shareTab(bySession ? sessionOrFail(sessionId).id : (await sessionForThread(threadId)).id, tabId);
+}
+
+/**
+ * Pause a conversation's use of the browser: its session keeps its tabs but
+ * every browser call is refused (sessions.stopSession), and a side-panel turn
+ * that is running stops too, so
+ * it does not go on failing at every browser call. A terminal's turn is the
+ * terminal's to stop; its browser calls are refused.
+ */
+async function pauseSession(sessionId) {
+  const session = sessionOrFail(sessionId);
+  await sessions.stopSession(session.id);
+  const threadId = session.client?.thread;
+  if (threadId && session.client?.name === sessions.PANEL_CLIENT && threadState.get(threadId)?.activeTurnId) {
+    await hostCall("turn.interrupt", { threadId, turnId: threadState.get(threadId).activeTurnId }).catch(() => {});
+  }
+  return true;
+}
+
+indicator.onPause((sessionId) => {
+  pauseSession(sessionId).catch((error) => console.warn("pause from the page failed:", error?.message ?? error));
+});
 
 /** Site and tab requests waiting for an answer, and how the last ones were answered. */
 const permitsPayload = (ids = []) => ({ pending: permissions.listPending(), answered: ids.map((id) => ({ id, choice: permissions.answerOf(id) })).filter((entry) => entry.choice) });
@@ -446,10 +498,13 @@ const OPS = {
   "host.connect": () => (connect(), hostSummary()),
   "permit.answer": (params) => permissions.answer(params?.id, params?.choice),
   "ask.answer": (params) => user.answerAsk(String(params?.id ?? ""), pick(params, ["kind", "text"])),
-  "browser.stop": (params) => sessions.stopSession(sessionOrFail(params?.sessionId).id).then(() => true),
+  "browser.stop": (params) => pauseSession(params?.sessionId),
   "browser.resume": (params) => (sessions.resumeSession(sessionOrFail(params?.sessionId).id), true),
   "tab.active": (params) => activeTab(params?.windowId),
   "tab.share": (params) => shareTab(sessionOrFail(params?.sessionId).id, Number(params?.tabId)),
+  "tab.give": (params) => giveTab({ sessionId: params?.sessionId, threadId: params?.threadId, tabId: Number(params?.tabId) }),
+  // The conversations' names as the panel words them: groups and the page's own UI use the same ones.
+  "sessions.names": (params) => (sessions.setNames(params?.names && typeof params.names === "object" && !Array.isArray(params.names) ? Object.fromEntries(Object.entries(params.names).filter(([key, value]) => typeof key === "string" && typeof value === "string").slice(0, 200)) : {}), true),
   "tab.release": (params) => releaseTab(Number(params?.tabId)),
   "tab.focus": (params) => focusTab(Number(params?.tabId)),
   "point.start": (params) => pointFor(typeof params?.threadId === "string" && params.threadId ? params.threadId : null, params?.windowId),

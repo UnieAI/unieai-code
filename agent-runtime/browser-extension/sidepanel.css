@@ -789,10 +789,25 @@ button.step:hover:not(:disabled) {
   min-width: 0;
 }
 
-.row .sub > span:first-child {
+.row .sub > span {
+  flex: none;
+}
+
+/* A narrow panel cuts the folder (and the first part generally), never the state at the end. */
+.row .sub > span:first-child:not(.src),
+.row .sub > .folder {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 1;
+  flex: 0 1 auto;
+}
+
+.row .sub > .state {
+  color: var(--fg-secondary);
+}
+
+.row.paused .sub > .state {
+  color: var(--fg);
 }
 
 .row .sub .sep::before {
@@ -852,8 +867,12 @@ button.step:hover:not(:disabled) {
   font-family: var(--mono);
 }
 
-.thistab .hint {
-  margin-top: 6px;
+/* One fact about the tab: whose it is. */
+.thistab .fact {
+  margin: 8px 0 0;
+  font-size: var(--fs-1);
+  color: var(--fg);
+  overflow-wrap: anywhere;
 }
 
 .thistab .hand {
@@ -869,9 +888,35 @@ button.step:hover:not(:disabled) {
   display: none;
 }
 
+.thistab .hand > button {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .thistab select {
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+/* A paused side-panel conversation: one line above its message field, with Resume. */
+.paused-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 6px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--fs-1);
+  color: var(--fg);
+  min-width: 0;
+}
+
+.paused-note > button {
+  flex: none;
 }
 
 /* ---------------------------------------------------------------------- */

@@ -11,7 +11,7 @@
  * builds DOM; page text (titles, element names) stays plain strings.
  */
 import { t } from "../ui-common.js";
-import { diffCounts, innerCommand, splitPointed } from "./transcript.js";
+import { diffCounts, innerCommand, splitPointed, toMs } from "./transcript.js";
 
 const ERROR_BADGES = {
   blocked_url: "stepBlocked",
@@ -210,10 +210,23 @@ export function elapsed(ms) {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+/**
+ * The language the panel's words are in (the messages Chrome picked, which
+ * fall back to English when the extension lacks Chrome's language), so times
+ * read in the same language as the words around them.
+ */
+function wordsLocale() {
+  try {
+    const locale = chrome.i18n.getMessage("wordsLocale");
+    if (locale && Intl.getCanonicalLocales(locale).length) return locale;
+  } catch {}
+  return chrome.i18n.getUILanguage();
+}
+
 /** "10 分鐘前", "昨天", in the UI language. */
 export function relativeTime(ms, now = Date.now()) {
   if (!Number.isFinite(ms)) return "";
-  const language = chrome.i18n.getUILanguage();
+  const language = wordsLocale();
   const format = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
   const diff = (ms - now) / 1000;
   const abs = Math.abs(diff);
@@ -235,20 +248,39 @@ export const tildePath = (path) => String(path ?? "").replace(HOME, "~");
 export const folderName = (path) => String(path ?? "").replace(/[/\\]+$/, "").split(/[/\\]/).pop() || String(path ?? "");
 
 /**
- * A conversation's name: its name, else its first message, else "Untitled".
- * A first message that began with pointing reads as the person's own words
- * (or what they pointed at), not as the lines the agent got.
+ * Whether `text` names something: two letters or digits in any script, or one
+ * Chinese character. "?" or "…" alone does not.
  */
-export function threadName(thread) {
-  const named = String(thread?.name ?? "").trim();
-  if (named) return named;
+export const namesSomething = (text) => /\p{Script=Han}/u.test(text) || (String(text).match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 2;
+
+/** "14:05 的對話" for a conversation started today, "12/8 14:05 的對話" before; "Untitled" without a time. */
+export function timeName(ms, now = Date.now()) {
+  if (!Number.isFinite(ms)) return t("panelUntitled");
+  const language = wordsLocale();
+  const when = new Date(ms);
+  const time = when.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const today = when.toDateString() === new Date(now).toDateString();
+  return t("panelConversationAt", today ? time : `${when.toLocaleDateString(language, { month: "numeric", day: "numeric" })} ${time}`);
+}
+
+/**
+ * A conversation's name, the one used everywhere (the lists, the tab menu,
+ * the tab group, the page's label): its own name, else its first message,
+ * else what that message pointed at, else when it started. A name or message
+ * that names nothing ("?") is passed over. A first message that began with
+ * pointing reads as the person's own words, not as the lines the agent got.
+ */
+export function threadName(thread, now = Date.now()) {
+  const named = String(thread?.name ?? "").replace(/\s+/g, " ").trim();
+  if (namesSomething(named)) return named;
   const { refs, text } = splitPointed(String(thread?.preview ?? ""));
   // A preview is cut short, often inside a pointing line that then does not parse: take what that line names.
   const cut = /^The user pointed at (.+?) \[ref=/.exec(text);
   const said = cut ? "" : text.replace(/\s+/g, " ").trim();
+  if (namesSomething(said)) return said;
   const first = refs[0]?.description ?? cut?.[1];
-  const name = said || (first ? spokenElement(first) : "");
-  return name || t("panelUntitled");
+  if (first) return spokenElement(first);
+  return timeName(toMs(thread?.createdAt), now);
 }
 
 /**

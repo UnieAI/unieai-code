@@ -22,6 +22,7 @@ import { cleanupLeftovers } from "./src/cdp.js";
 import { toWireError } from "./src/errors.js";
 import { dispatch } from "./src/handlers/index.js";
 import * as user from "./src/handlers/user.js";
+import * as indicator from "./src/indicator.js";
 import { connect, RECONNECT_ALARM, startNativePort } from "./src/native-port.js";
 import * as permissions from "./src/permissions.js";
 import * as panel from "./src/panel.js";
@@ -90,7 +91,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // For the service worker's DevTools console and the end-to-end tests: the live modules.
-globalThis.unieai = { sessions, permissions, user, panel, activity };
+globalThis.unieai = { sessions, permissions, user, panel, activity, indicator };
 
 startNativePort({
   dispatch: activity.observe(dispatch, sessions.getSession),

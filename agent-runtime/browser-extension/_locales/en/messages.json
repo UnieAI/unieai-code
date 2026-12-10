@@ -366,8 +366,8 @@
     "description": "A session that is working now."
   },
   "panelStopped": {
-    "message": "Tabs taken back",
-    "description": "A browser session the user stopped."
+    "message": "Paused",
+    "description": "A conversation whose browser use the user paused."
   },
   "panelTabOne": {
     "message": "1 tab",
@@ -398,8 +398,8 @@
     }
   },
   "panelStopLabel": {
-    "message": "Take back the tabs $session$ uses",
-    "description": "Accessible name of a Stop button.",
+    "message": "Pause “$session$”",
+    "description": "Accessible name of a Pause button.",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -408,7 +408,7 @@
     }
   },
   "panelResumeLabel": {
-    "message": "Give the tabs back to $session$",
+    "message": "Resume “$session$”",
     "description": "Accessible name of a Resume button.",
     "placeholders": {
       "session": {
@@ -418,12 +418,12 @@
     }
   },
   "panelStop": {
-    "message": "Take back tabs",
-    "description": "Button: stop a session using the browser."
+    "message": "Pause",
+    "description": "Button: pause a conversation's use of the browser (it cannot see or act in tabs until resumed)."
   },
   "panelResume": {
-    "message": "Give back",
-    "description": "Button: let a stopped session use the browser again."
+    "message": "Resume",
+    "description": "Button: let a paused conversation use the browser again."
   },
   "panelReconnecting": {
     "message": "Reconnecting…",
@@ -794,8 +794,8 @@
     "description": "Badge: the user did not allow the site."
   },
   "stepStoppedBadge": {
-    "message": "Stopped",
-    "description": "Badge: the user stopped the session."
+    "message": "Paused",
+    "description": "Badge: the step was refused because the conversation is paused."
   },
   "stepTimeout": {
     "message": "Timed out",
@@ -969,39 +969,17 @@
     "message": "This tab",
     "description": "Heading of the active tab section."
   },
-  "thisTabGiveTo": {
-    "message": "Give to",
-    "description": "Label of the session picker."
-  },
   "thisTabHandOver": {
-    "message": "Hand over",
-    "description": "Button: hand the tab to the chosen session."
+    "message": "Give",
+    "description": "Button next to the conversation menu: give the tab to the chosen conversation."
   },
   "thisTabTakeBack": {
-    "message": "Take back",
-    "description": "Button: take the tab back from the session."
-  },
-  "thisTabUsedBy": {
-    "message": "$session$ is using it",
-    "description": "The tab belongs to a session.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "x"
-      }
-    }
+    "message": "Take this tab back",
+    "description": "Button: take the tab back from the conversation that has it."
   },
   "thisTabBlocked": {
     "message": "UnieAI Code cannot work on this page.",
     "description": "The tab is on the never-list."
-  },
-  "thisTabNoSession": {
-    "message": "No conversation can take this tab.",
-    "description": "No session to hand the tab to."
-  },
-  "thisTabAllStopped": {
-    "message": "Every conversation's tabs are taken back; give one back to hand this tab over.",
-    "description": "Every session is stopped."
   },
   "thisTabPointing": {
     "message": "Pointing: click on the page.",
@@ -1248,8 +1226,8 @@
     "description": "Before the install command, under the not-connected message."
   },
   "panelStopHint": {
-    "message": "It can no longer act in this conversation's tabs until you give them back; the conversation does not end.",
-    "description": "Under a conversation's Take back tabs button: what it does."
+    "message": "While paused it cannot see or act in tabs; the conversation stays.",
+    "description": "Under the list of conversations using the browser: what Pause does."
   },
   "bannerAttach": {
     "message": "Attach",
@@ -1357,8 +1335,64 @@
     "message": "Allowed for this conversation",
     "description": "Badge on a command or change allowed for the whole conversation."
   },
-  "panelTabNone": {
-    "message": "No tabs now",
-    "description": "A conversation that uses the browser but holds no tab right now."
+  "thisTabHeld": {
+    "message": "“$session$” can act in this tab",
+    "description": "The tab in front of the panel belongs to this conversation.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabPaused": {
+    "message": "“$session$” is paused and cannot act in this tab now",
+    "description": "The tab in front of the panel belongs to this conversation, which is paused.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabNobody": {
+    "message": "Not given to any conversation",
+    "description": "No conversation has the tab in front of the panel."
+  },
+  "thisTabGiveOne": {
+    "message": "Give to “$session$”",
+    "description": "Button: give the tab to the only conversation that can take it.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabGiveLabel": {
+    "message": "Conversation to give it to",
+    "description": "Accessible name of the menu of conversations that can take the tab."
+  },
+  "threadPaused": {
+    "message": "Paused: it cannot see or act in tabs now.",
+    "description": "Above the message field of a paused conversation."
+  },
+  "panelConversationAt": {
+    "message": "Conversation from $when$",
+    "description": "Name of a conversation whose first message names nothing (\"?\"): when it started.",
+    "placeholders": {
+      "when": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "agentWorking": {
+    "message": "UnieAI Code is working here",
+    "description": "Label in the page while the agent works in it."
+  },
+  "wordsLocale": {
+    "message": "en",
+    "description": "Not shown: the BCP 47 language of these messages, for dates and times written among them. Keep it the locale of this file."
   }
 }

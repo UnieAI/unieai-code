@@ -277,14 +277,22 @@ the extension.
 A session is one MCP client connection: one agent session. The extension
 keeps, per session, the client it came from (`name`, `label`,
 `allowOrigins`, and `thread` when given), the tabs it may touch, which of them is *current* (the
-default target when a tool gives no `tab_id`), and a tab group named
-`UnieAI · <label>` that holds them, so the user can tell which terminal
-session owns which tabs.
+default target when a tool gives no `tab_id`), and a tab group that holds
+them. The group is titled `UnieAI` (blue); paused, `UnieAI · 已暫停`
+(`UnieAI · Paused`, grey). The tab strip shows up in screen shares, so it
+carries no conversation text unless it is needed: only while more than one
+session holds tabs does each add its conversation's name as the side panel
+shows it (sent with `sessions.names`; a terminal agent without a conversation
+uses its folder), cut to 16 columns (a CJK character counts two):
+`UnieAI · <name>`, paused `已暫停 · <name>`. Titles and colours follow at once
+as sessions come and go, names change and pauses happen. A tab taken back
+leaves the group at once (Chrome removes a group with its last tab); a closed
+session ungroups its tabs.
 
 - A session touches only tabs it opened, tabs those opened (a link with
   `target=_blank`, `window.open`: adopted through `openerTabId` and reported
   in the next action result), and tabs the user handed over in the side
-  panel's sessions view (*這個分頁* → *交給*). It never lists or reads the
+  panel's sessions view (*這個分頁* → *交給「X」*). It never lists or reads the
   user's other tabs.
 - `navigate` with no tab yet opens one; other tools answer `no_tab`.
 - New tabs open in the last focused normal window, in the background (the user
@@ -296,10 +304,29 @@ session owns which tabs.
   page behaves as focused while the user works in another window).
 - When the session closes the debugger is detached and the tabs stay open.
 - When the user cancels debugging from Chrome's infobar
-  (`onDetach` reason `canceled_by_user`) the session is *stopped*: every
+  (`onDetach` reason `canceled_by_user`) the session is *paused*: every
   later request answers `stopped_by_user` until the user resumes it from the
-  side panel's sessions view. That is the user's stop button (the panel's
-  Stop does the same) and the model is told to ask before trying again.
+  side panel. The panel's Pause and the page's own Pause do the same. The
+  message tells the model the person paused it, to resume it in the side
+  panel, not to try again, and to say so.
+- While a session acts in a tab, the page shows it (`src/indicator.js`,
+  `page/user-ui.js` `agentUi`): a hairline frame around the viewport, a label
+  at the bottom ("UnieAI Code 正在操作") with Pause, and the agent's pointer
+  (an arrow tagged "UnieAI") moved to where it clicks or types before the
+  input is sent. It lives in a closed shadow root in the `unieai_code` world,
+  on a host marked `data-unieai-ui` and `data-unieai-pass` (snapshots and
+  hit tests skip it), with `pointer-events: none` everywhere but the label;
+  for 1.2 s after each pointer move the label lets input through too, so the
+  agent's own click lands on the page. Pause takes only a real pointer click,
+  800 ms after the label appears, and reaches the worker through a CDP binding
+  added to that world, so the page cannot press it. A page that removes or
+  restyles the host gets it back (at most ten times a second). The worker
+  renews a 3.5 s lease every second while the session holds the tab and has
+  acted in the last 30 s (1.5 s after its turn ends in the panel); it is
+  taken down before the debugger detaches on pause, take-back or session end,
+  and is never shown on a page the policy refuses. It is hidden during the
+  agent's own screenshots. Honours `prefers-reduced-motion`; the label takes
+  the page's lightness.
 - When the service worker starts it detaches any debugger sessions left from
   a previous run; sessions do not survive it.
 
@@ -337,7 +364,7 @@ what to do next.
 | Code | Meaning |
 |---|---|
 | `extension_unavailable` | host has no extension connected |
-| `stopped_by_user` | the user stopped browser control |
+| `stopped_by_user` | the user paused this conversation's browser use |
 | `no_tab` | the session has no tab yet |
 | `tab_not_found` | the tab is closed or not this session's |
 | `blocked_url` | the URL is one the extension never opens or acts on (§9) |

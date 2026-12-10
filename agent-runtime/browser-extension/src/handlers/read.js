@@ -7,6 +7,7 @@
  * point click takes (see captureRegion for regions larger than the viewport).
  */
 import { fail, invalidParams } from "../errors.js";
+import * as indicator from "../indicator.js";
 import { callPage } from "../page-world.js";
 import * as sessions from "../sessions.js";
 import "../changes.js";
@@ -42,7 +43,14 @@ async function showForCapture(tabId, signal) {
 async function captureClip(tab, clip, { format, quality, scale, signal }) {
   const params = { format, clip: { ...clip, scale }, captureBeyondViewport: false, fromSurface: true };
   if (quality !== undefined) params.quality = quality;
-  const shot = await sessions.sendOrDialog(tab.tabId, "Page.captureScreenshot", params, { timeoutMs: 30_000, signal });
+  // The model sees the page as it is: the indicator (frame, label, pointer) is hidden for the capture.
+  const reveal = await indicator.conceal(tab.tabId);
+  let shot;
+  try {
+    shot = await sessions.sendOrDialog(tab.tabId, "Page.captureScreenshot", params, { timeoutMs: 30_000, signal });
+  } finally {
+    reveal();
+  }
   if (shot.interruptedByDialog) throw sessions.dialogOpenError(shot.interruptedByDialog);
   return shot.data;
 }

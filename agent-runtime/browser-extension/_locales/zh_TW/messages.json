@@ -366,8 +366,8 @@
     "description": "A session that is working now."
   },
   "panelStopped": {
-    "message": "分頁已收回",
-    "description": "A browser session the user stopped."
+    "message": "已暫停",
+    "description": "A conversation whose browser use the user paused."
   },
   "panelTabOne": {
     "message": "1 個分頁",
@@ -398,8 +398,8 @@
     }
   },
   "panelStopLabel": {
-    "message": "收回 $session$ 用的分頁",
-    "description": "Accessible name of a Stop button.",
+    "message": "暫停「$session$」",
+    "description": "Accessible name of a Pause button.",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -408,7 +408,7 @@
     }
   },
   "panelResumeLabel": {
-    "message": "把分頁交還給 $session$",
+    "message": "繼續「$session$」",
     "description": "Accessible name of a Resume button.",
     "placeholders": {
       "session": {
@@ -418,12 +418,12 @@
     }
   },
   "panelStop": {
-    "message": "收回分頁",
-    "description": "Button: stop a session using the browser."
+    "message": "暫停",
+    "description": "Button: pause a conversation's use of the browser (it cannot see or act in tabs until resumed)."
   },
   "panelResume": {
-    "message": "交還分頁",
-    "description": "Button: let a stopped session use the browser again."
+    "message": "繼續",
+    "description": "Button: let a paused conversation use the browser again."
   },
   "panelReconnecting": {
     "message": "正在重新連線…",
@@ -794,8 +794,8 @@
     "description": "Badge: the user did not allow the site."
   },
   "stepStoppedBadge": {
-    "message": "已停止",
-    "description": "Badge: the user stopped the session."
+    "message": "已暫停",
+    "description": "Badge: the step was refused because the conversation is paused."
   },
   "stepTimeout": {
     "message": "逾時",
@@ -969,39 +969,17 @@
     "message": "這個分頁",
     "description": "Heading of the active tab section."
   },
-  "thisTabGiveTo": {
-    "message": "交給",
-    "description": "Label of the session picker."
-  },
   "thisTabHandOver": {
-    "message": "交出",
-    "description": "Button: hand the tab to the chosen session."
+    "message": "交給",
+    "description": "Button next to the conversation menu: give the tab to the chosen conversation."
   },
   "thisTabTakeBack": {
-    "message": "收回",
-    "description": "Button: take the tab back from the session."
-  },
-  "thisTabUsedBy": {
-    "message": "$session$ 使用中",
-    "description": "The tab belongs to a session.",
-    "placeholders": {
-      "session": {
-        "content": "$1",
-        "example": "x"
-      }
-    }
+    "message": "拿回這個分頁",
+    "description": "Button: take the tab back from the conversation that has it."
   },
   "thisTabBlocked": {
     "message": "UnieAI Code 無法在這個頁面上操作。",
     "description": "The tab is on the never-list."
-  },
-  "thisTabNoSession": {
-    "message": "沒有對話可以接手這個分頁。",
-    "description": "No session to hand the tab to."
-  },
-  "thisTabAllStopped": {
-    "message": "每個對話的分頁都已收回；先交還一個，才能交出這個分頁。",
-    "description": "Every session is stopped."
   },
   "thisTabPointing": {
     "message": "指定中，請在頁面上點一下。",
@@ -1248,8 +1226,8 @@
     "description": "Before the install command, under the not-connected message."
   },
   "panelStopHint": {
-    "message": "收回後，它不能再操作這個對話的分頁，直到你交還；對話不會結束。",
-    "description": "Under a conversation's Take back tabs button: what it does."
+    "message": "暫停時它不能看也不能操作分頁；對話還在。",
+    "description": "Under the list of conversations using the browser: what Pause does."
   },
   "bannerAttach": {
     "message": "附上",
@@ -1357,8 +1335,64 @@
     "message": "這次對話都允許",
     "description": "Badge on a command or change allowed for the whole conversation."
   },
-  "panelTabNone": {
-    "message": "目前沒有分頁",
-    "description": "A conversation that uses the browser but holds no tab right now."
+  "thisTabHeld": {
+    "message": "「$session$」可以操作這個分頁",
+    "description": "The tab in front of the panel belongs to this conversation.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabPaused": {
+    "message": "「$session$」已暫停，現在不能操作這個分頁",
+    "description": "The tab in front of the panel belongs to this conversation, which is paused.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabNobody": {
+    "message": "沒有交給任何對話",
+    "description": "No conversation has the tab in front of the panel."
+  },
+  "thisTabGiveOne": {
+    "message": "交給「$session$」",
+    "description": "Button: give the tab to the only conversation that can take it.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabGiveLabel": {
+    "message": "交給哪個對話",
+    "description": "Accessible name of the menu of conversations that can take the tab."
+  },
+  "threadPaused": {
+    "message": "已暫停，現在不能看也不能操作分頁。",
+    "description": "Above the message field of a paused conversation."
+  },
+  "panelConversationAt": {
+    "message": "$when$ 的對話",
+    "description": "Name of a conversation whose first message names nothing (\"?\"): when it started.",
+    "placeholders": {
+      "when": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "agentWorking": {
+    "message": "UnieAI Code 正在操作",
+    "description": "Label in the page while the agent works in it."
+  },
+  "wordsLocale": {
+    "message": "zh-TW",
+    "description": "Not shown: the BCP 47 language of these messages, for dates and times written among them. Keep it the locale of this file."
   }
 }
