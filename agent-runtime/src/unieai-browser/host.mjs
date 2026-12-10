@@ -365,6 +365,16 @@ export async function startHost({
     log: (line) => log(`panel: ${line}`),
     instance: () => extension?.instance ?? null,
     onOwnedChange: writeRegistry,
+    hostPid: pid,
+    // A browser session the relay opened in this host (pointing before the thread existed) now serves `thread`.
+    bindThread: (sessionId, thread, label) => {
+      const client = sessions.get(sessionId);
+      if (!client || client.info?.pid !== pid || client.info?.name !== "unieai-panel") return false;
+      client.info = { ...client.info, thread, label: label ?? null };
+      if (extensionReady()) openSession(client);
+      writeRegistry();
+      return true;
+    },
     send: (message) => {
       if (closing) return false;
       try {

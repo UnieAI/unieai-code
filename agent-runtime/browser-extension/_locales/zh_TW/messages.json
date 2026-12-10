@@ -473,6 +473,34 @@
     "message": "請在頁面上點一下你要指的地方。",
     "description": "Status while the user points at something."
   },
+  "composerPointHint": {
+    "message": "點頁面上的東西，附在下一則訊息",
+    "description": "Tooltip of the Point button when it can be used."
+  },
+  "pointNoPage": {
+    "message": "這個分頁沒有網頁可以指。",
+    "description": "Why Point does nothing: the tab shows no web page."
+  },
+  "pointBrowserPage": {
+    "message": "瀏覽器自己的頁面不能指給它看。",
+    "description": "Why Point does nothing: a chrome:// or other browser page."
+  },
+  "pointStore": {
+    "message": "Chrome 線上應用程式商店不能指給它看。",
+    "description": "Why Point does nothing: the Chrome Web Store."
+  },
+  "pointBlocked": {
+    "message": "這個網站在你的封鎖清單上。",
+    "description": "Why Point does nothing: the site is on the user's block list."
+  },
+  "pointTaken": {
+    "message": "另一個工作階段正在用這個分頁。",
+    "description": "Why Point does nothing: another session has the tab."
+  },
+  "folderFixed": {
+    "message": "要換資料夾，請開新對話。",
+    "description": "How to change the folder once a conversation started."
+  },
   "composerRemoveAttachment": {
     "message": "移除",
     "description": "Button: remove what was pointed at from the message."

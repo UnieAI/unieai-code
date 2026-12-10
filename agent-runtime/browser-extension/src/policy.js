@@ -107,6 +107,27 @@ export function refusal(url, { blockedHosts = [] } = {}) {
   return null;
 }
 
+/**
+ * Why the side panel cannot offer `url` to a session, as a word it says in
+ * the person's language: "empty" (no page: a new tab, about:blank), "browser"
+ * (a browser page or any scheme but http and https), "store" (the Chrome Web
+ * Store) or "blocked" (the person's block list); null when it can.
+ */
+export function refusalKind(url, { blockedHosts = [] } = {}) {
+  if (!url || /^about:blank(?:[?#].*)?$/i.test(url)) return "empty";
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "browser";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return /^chrome:\/\/newtab\/?$/i.test(url) ? "empty" : "browser";
+  const hostname = parsed.hostname.toLowerCase();
+  if (WEB_STORE.some((store) => hostname === store.host && parsed.pathname.startsWith(store.path))) return "store";
+  const host = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+  return blockedHosts.some((pattern) => hostMatches(host, pattern)) ? "blocked" : null;
+}
+
 // ---------------------------------------------------------------------------
 // Sites a session may work on (after `refusal` has passed the URL)
 

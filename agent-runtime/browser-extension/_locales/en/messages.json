@@ -473,6 +473,34 @@
     "message": "Click the thing you mean on the page.",
     "description": "Status while the user points at something."
   },
+  "composerPointHint": {
+    "message": "Click something on the page to add it to your next message",
+    "description": "Tooltip of the Point button when it can be used."
+  },
+  "pointNoPage": {
+    "message": "This tab has no web page to point at.",
+    "description": "Why Point does nothing: the tab shows no web page."
+  },
+  "pointBrowserPage": {
+    "message": "Browser pages can't be pointed at.",
+    "description": "Why Point does nothing: a chrome:// or other browser page."
+  },
+  "pointStore": {
+    "message": "The Chrome Web Store can't be pointed at.",
+    "description": "Why Point does nothing: the Chrome Web Store."
+  },
+  "pointBlocked": {
+    "message": "This site is on your block list.",
+    "description": "Why Point does nothing: the site is on the user's block list."
+  },
+  "pointTaken": {
+    "message": "Another session is using this tab.",
+    "description": "Why Point does nothing: another session has the tab."
+  },
+  "folderFixed": {
+    "message": "To use another folder, start a new conversation.",
+    "description": "How to change the folder once a conversation started."
+  },
   "composerRemoveAttachment": {
     "message": "Remove",
     "description": "Button: remove what was pointed at from the message."

@@ -25,6 +25,10 @@
  *   "BIG"                a command whose output is 2 MB
  *   "BROWSE <url>"       calls the browser MCP server's navigate and get_text
  *                        through `browse(threadId, url)` (the test supplies it)
+ *   "LOOK"               asks the driving client to run the thread's client tools
+ *                        `mcp__unieai_browser__tabs` (use_active) and `…__get_text`
+ *                        (`item/tool/call`, as uac asks for `dynamicTools`), and answers
+ *                        with the start of the page text
  *   "SAY <text>"         answers <text> as is ("\n" in it is a new line)
  *   "RUN <cmd> => <out>" a command that prints <out>; "FAILRUN" the same, exit code 1
  *   "EDIT <path> +a -b"  a file change adding a lines and removing b
@@ -34,6 +38,13 @@
  * `scripts` maps a whole message to `{ name?, steps }`: the turn shows the
  * message as typed and runs `steps` (and names the thread), for pictures of
  * the panel that read like real use.
+ *
+ * As uac 0.0.49 does, the turn's whole input text is the user message (a
+ * `<browser_context>` block after the person's text included); the script is
+ * read from the text before that block, and the block is kept in
+ * `turn.context`. `threadConfig: true` answers `unieaiThreadConfig` and
+ * `unieaiClientToolImages` in `initialize` as a server that takes thread/start
+ * `config` does; `mcpServers` is what `config/read` reports.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -55,7 +66,7 @@ const sleep = (ms, signal) =>
  * stamped beside the path like the real server).
  * @param {{ socketPath: string, models?: object[], browse?: (threadId: string, url: string) => Promise<string>, scripts?: Record<string, { name?: string, steps: string }>, loopback?: boolean, watchOnly?: boolean }} options
  */
-export async function startFakeAppServer({ socketPath, models = null, browse = null, scripts = {}, loopback = process.platform === "win32", watchOnly = true } = {}) {
+export async function startFakeAppServer({ socketPath, models = null, browse = null, scripts = {}, loopback = process.platform === "win32", watchOnly = true, threadConfig = false, mcpServers = {} } = {}) {
   mkdirSync(path.dirname(socketPath), { recursive: true });
   rmSync(socketPath, { force: true });
   const threads = new Map();
@@ -117,6 +128,25 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       const ran = answer?.decision === "accept" || answer?.decision === "acceptForSession";
       finish(ran ? "completed" : "declined");
       await say(ran ? `ran ${match[1]}` : `did not run ${match[1]}`);
+      return;
+    }
+    if (step === "LOOK") {
+      const tool = async (name, args) => {
+        const finish = command(`mcp__unieai_browser__${name}`, null);
+        let response;
+        try {
+          response = await thread.clients.request("item/tool/call", { threadId: thread.id, turnId: turn.id, callId: randomUUID(), namespace: null, tool: `mcp__unieai_browser__${name}`, arguments: args }, { signal });
+        } catch (error) {
+          response = { contentItems: [{ type: "inputText", text: `client refused: ${error.message}` }], success: false };
+        }
+        turn.toolCalls.push({ tool: name, arguments: args, response });
+        finish();
+        return response;
+      };
+      const handed = await tool("tabs", { action: "use_active" });
+      const text = await tool("get_text", {});
+      const words = (response) => (response?.contentItems ?? []).map((part) => part.text ?? "").join(" ").replace(/\s+/g, " ").trim();
+      await say(handed?.success === false ? `could not look: ${words(handed).slice(0, 200)}` : `I see: ${words(text).slice(0, 300)}`);
       return;
     }
     if (step === "AUTHFAIL") {
@@ -199,18 +229,22 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
   };
 
   const runTurn = async (thread, turn, text) => {
+    // The person's words, before the side panel's context block (which the model would read too).
+    const at = text.indexOf("\n\n<browser_context>");
+    const spoken = at === -1 ? text : text.slice(0, at);
+    turn.context = at === -1 ? null : text.slice(at + 2);
     notify(thread, "thread/status/changed", { status: { type: "active", activeFlags: [] } });
     notify(thread, "turn/started", { turnId: turn.id, turn: { id: turn.id, items: [], itemsView: "notLoaded", status: "inProgress" } });
     const user = { type: "userMessage", id: randomUUID(), content: [{ type: "text", text, text_elements: [] }] };
     turn.items.push(user);
     notify(thread, "item/started", { turnId: turn.id, item: user });
     notify(thread, "item/completed", { turnId: turn.id, item: user });
-    const script = Object.hasOwn(scripts, text) ? scripts[text] : null;
+    const script = Object.hasOwn(scripts, spoken) ? scripts[spoken] : null;
     if (script?.name && thread.name !== script.name) {
       thread.name = script.name;
       notify(thread, "thread/name/updated", { threadName: script.name });
     }
-    for (const step of (script?.steps ?? text).split(" THEN ")) {
+    for (const step of (script?.steps ?? spoken).split(" THEN ")) {
       if (turn.abort.signal.aborted || turn.error) break;
       await runStep(thread, turn, step.trim());
     }
@@ -246,9 +280,13 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
     initialize(params, ctx) {
       ctx.name = params?.clientInfo?.name ?? null;
       const result = { userAgent: "fake-app-server/0.0.0", codexHome: "/fake", platformFamily: "unix", platformOs: "macos" };
-      if (!watchOnly) return result;
+      const extra = threadConfig ? { unieaiThreadConfig: ["mcp_servers"], unieaiClientToolImages: true } : {};
+      if (!watchOnly) return { ...result, ...extra };
       if (params?.capabilities?.unieaiWatchOnly === true) ctx.watchOnly = true;
-      return { ...result, unieaiWatchOnly: Boolean(ctx.watchOnly) };
+      return { ...result, unieaiWatchOnly: Boolean(ctx.watchOnly), ...extra };
+    },
+    "config/read"() {
+      return { config: { mcp_servers: mcpServers } };
     },
     initialized() {
       return null;
@@ -261,7 +299,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
     },
     "thread/start"(params, ctx) {
       const now = Math.floor(Date.now() / 1000);
-      const thread = { id: randomUUID(), cwd: params?.cwd, model: params?.model ?? "fake-default", effort: params?.effort ?? null, sandbox: params?.sandbox ?? null, approvalPolicy: params?.approvalPolicy ?? null, preview: "", createdAt: now, updatedAt: now, turns: [], active: null, calls: 0 };
+      const thread = { id: randomUUID(), cwd: params?.cwd, model: params?.model ?? "fake-default", effort: params?.effort ?? null, sandbox: params?.sandbox ?? null, approvalPolicy: params?.approvalPolicy ?? null, dynamicTools: params?.dynamicTools ?? null, config: params?.config ?? null, preview: "", createdAt: now, updatedAt: now, turns: [], active: null, calls: 0 };
       thread.clients = createThreadClients({ threadId: thread.id });
       thread.clients.attach(ctx, { drive: "claim" });
       threads.set(thread.id, thread);
@@ -285,7 +323,7 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       if (!thread.preview) thread.preview = text.slice(0, 120);
       thread.updatedAt = Math.floor(Date.now() / 1000);
       let done;
-      const turn = { id: randomUUID(), items: [], status: "inProgress", startedAt: Math.floor(Date.now() / 1000), completedAt: null, abort: new AbortController(), decisions: [], finished: new Promise((resolve) => (done = resolve)) };
+      const turn = { id: randomUUID(), items: [], status: "inProgress", startedAt: Math.floor(Date.now() / 1000), completedAt: null, abort: new AbortController(), decisions: [], toolCalls: [], context: null, finished: new Promise((resolve) => (done = resolve)) };
       turn.done = done;
       thread.turns.push(turn);
       thread.active = turn;

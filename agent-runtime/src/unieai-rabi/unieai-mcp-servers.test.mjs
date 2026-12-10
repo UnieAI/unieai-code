@@ -2,7 +2,7 @@
 // MCP servers for uac: codex's `[mcp_servers]` as ACP servers, plus Studio's.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acpMcpServers, attachOAuthTokens, blamedServer, sessionMcpServers, storedOAuthAccessToken, studioMcpServer, STUDIO_SERVER_NAME } from "./unieai-mcp-servers.mjs";
+import { acpMcpServers, applyMcpOverrides, attachOAuthTokens, blamedServer, sessionMcpServers, storedOAuthAccessToken, studioMcpServer, STUDIO_SERVER_NAME, threadMcpOverrides } from "./unieai-mcp-servers.mjs";
 
 const env = { PATH: "/opt/bin:/usr/bin", DOCS_TOKEN: "t0ken", TRACE_ID: "abc" };
 const exists = (path) => path === "/usr/bin/node";
@@ -111,4 +111,28 @@ test("only a current token is read from codex's file store, matched by name and 
   assert.equal(storedOAuthAccessToken({ home: "/h", name: "old", url: "https://old.example/mcp", now, read }), null, "expiring within the margin");
   assert.equal(storedOAuthAccessToken({ home: "/h", name: "none", url: "x", now, read }), null);
   assert.equal(storedOAuthAccessToken({ home: "/h", name: "space", url: "https://space.example/mcp", now, read: () => { throw new Error("ENOENT"); } }), null);
+});
+
+test("a thread's mcp_servers overrides, in upstream codex's dotted shapes, laid over config.toml's", () => {
+  assert.equal(threadMcpOverrides(null), null);
+  assert.equal(threadMcpOverrides({ model_reasoning_effort: "low" }), null);
+  const overrides = threadMcpOverrides({
+    "mcp_servers.unieai_browser.enabled": false,
+    "mcp_servers.extra": { command: "x", args: ["y"] },
+    mcp_servers: { docs: { enabled: false } },
+    "mcp_servers.__proto__.polluted": true,
+    "mcp_servers.a.b.c": 1,
+  });
+  assert.deepEqual(overrides, { unieai_browser: { enabled: false }, extra: { command: "x", args: ["y"] }, docs: { enabled: false } });
+  assert.equal({}.polluted, undefined);
+  const configured = { unieai_browser: { command: "unieai", args: ["browser", "mcp"] }, docs: { url: "https://d" }, other: { command: "o" } };
+  const merged = applyMcpOverrides(configured, overrides);
+  assert.deepEqual(merged.unieai_browser, { command: "unieai", args: ["browser", "mcp"], enabled: false });
+  assert.deepEqual(merged.docs, { url: "https://d", enabled: false });
+  assert.deepEqual(merged.other, { command: "o" });
+  assert.deepEqual(merged.extra, { command: "x", args: ["y"] });
+  // What rabi opens: the overridden-off servers are gone.
+  assert.deepEqual(acpMcpServers(merged, { env: { PATH: "/bin" }, exists: (p) => p === "/bin/o" || p === "/bin/x" }).servers.map((server) => server.name), ["other", "extra"]);
+  assert.equal(applyMcpOverrides(configured, null), configured);
+  assert.deepEqual(applyMcpOverrides(undefined, { a: { command: "z" } }), { a: { command: "z" } });
 });

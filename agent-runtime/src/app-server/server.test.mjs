@@ -44,6 +44,35 @@ test("initialize reports the platform and codex home", async () => {
   assert.match(res.userAgent, /9\.9\.9/);
 });
 
+test("initialize says that thread/start config may override mcp_servers, and that client tool images reach the model", async () => {
+  const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h", version: "9.9.9" });
+  const res = await h.initialize({}, {});
+  assert.deepEqual(res.unieaiThreadConfig, ["mcp_servers"]);
+  assert.equal(res.unieaiClientToolImages, true);
+});
+
+test("thread/start's mcp_servers overrides reach the engine and survive a restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uac-thread-config-"));
+  try {
+    const { createThreadStore } = await import("./unieai-thread-store.mjs");
+    let seen = null;
+    const factory = ({ mcpOverrides }) => ((seen = mcpOverrides), { send: async () => ({ text: "" }) });
+    const h = createHandlers({ createEngineFor: factory, codexHome: "/h", threadStore: createThreadStore(join(dir, "threads.json")) });
+    const ctx = { emit() {}, request: async () => ({}) };
+    const { thread } = await h["thread/start"]({ cwd: "/repo", config: { "mcp_servers.unieai_browser.enabled": false, model_reasoning_effort: "low" } }, ctx);
+    await h["turn/start"]({ threadId: thread.id, input: [{ type: "text", text: "hi" }] }, ctx);
+    assert.deepEqual(seen(), { unieai_browser: { enabled: false } });
+    const again = createHandlers({ createEngineFor: factory, codexHome: "/h", threadStore: createThreadStore(join(dir, "threads.json")) });
+    await again["turn/start"]({ threadId: thread.id, input: [{ type: "text", text: "again" }] }, ctx);
+    assert.deepEqual(seen(), { unieai_browser: { enabled: false } });
+    const plain = await h["thread/start"]({ cwd: "/repo" }, ctx);
+    await h["turn/start"]({ threadId: plain.thread.id, input: [{ type: "text", text: "x" }] }, ctx);
+    assert.equal(seen(), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("initialize says whether the connection is watch-only", async () => {
   const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h", version: "9.9.9" });
   const plain = {};

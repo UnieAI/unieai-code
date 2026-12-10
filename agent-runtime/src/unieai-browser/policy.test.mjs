@@ -2,7 +2,7 @@
 // The extension's URL policy (browser-extension/src/policy.js is pure apart from loadBlockedHosts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostMatches, normalizeUrl, parseBlockList, refusal } from "../../browser-extension/src/policy.js";
+import { hostMatches, normalizeUrl, parseBlockList, refusal, refusalKind } from "../../browser-extension/src/policy.js";
 
 test("a URL without a scheme gets https://, or http:// for localhost, loopback and a bare host:port", () => {
   const cases = {
@@ -73,4 +73,27 @@ test("block list: one pattern per line, subdomains covered, * as a wildcard", ()
   assert.match(refusal("http://localhost:9999/", blocked), /block list/);
   assert.equal(refusal("http://localhost:3000/", blocked), null);
   assert.equal(refusal("https://example.com/", blocked), null);
+});
+
+test("why a tab cannot be pointed at or handed over, in a word, agreeing with refusal", () => {
+  const blockedHosts = ["bank.example"];
+  const cases = {
+    "": "empty",
+    "about:blank": "empty",
+    "chrome://newtab/": "empty",
+    "chrome://settings/": "browser",
+    "chrome-extension://abc/page.html": "browser",
+    "file:///Users/x/a.html": "browser",
+    "not a url": "browser",
+    "https://chromewebstore.google.com/detail/x": "store",
+    "https://chrome.google.com/webstore/detail/x": "store",
+    "https://www.bank.example/login": "blocked",
+    "https://example.com/": null,
+    "http://localhost:3000/app?x=1": null,
+  };
+  for (const [url, kind] of Object.entries(cases)) {
+    assert.equal(refusalKind(url, { blockedHosts }), kind, url);
+    if (kind && kind !== "empty") assert.ok(refusal(url, { blockedHosts }), `refusal agrees on ${url}`);
+    if (!kind) assert.equal(refusal(url, { blockedHosts }), null, url);
+  }
 });

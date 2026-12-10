@@ -920,6 +920,21 @@ button.pill.on,
   padding-left: 2px;
 }
 
+/* The conversation's folder: information, not a control; a press only says how to change it. */
+button.pill.static {
+  cursor: default;
+}
+
+button.pill.static:hover {
+  color: var(--fg);
+}
+
+.composer-note {
+  margin: 0;
+  font-size: var(--fs-1);
+  color: var(--fg-secondary);
+}
+
 .pill[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;

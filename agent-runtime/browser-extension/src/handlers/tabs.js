@@ -6,8 +6,8 @@
 import * as cdp from "../cdp.js";
 import { fail, invalidParams } from "../errors.js";
 import { browserInfo } from "../native-port.js";
-import { askForTab, checkSite } from "../permissions.js";
-import { loadBlockedHosts, normalizeUrl, refusal } from "../policy.js";
+import { askForTab, checkSite, grantForSession } from "../permissions.js";
+import { loadBlockedHosts, normalizeUrl, refusal, siteOf } from "../policy.js";
 import * as sessions from "../sessions.js";
 import { pendingNotes } from "./user.js";
 
@@ -169,13 +169,16 @@ export default {
     const url = active.url || active.pendingUrl || "";
     if (refusal(url, { blockedHosts: await loadBlockedHosts() })) throw fail("blocked_url", NOT_OFFERED);
     const owner = sessions.listSessions().find((entry) => entry.tabIds.includes(active.id));
-    if (owner && owner.id !== session.id) throw fail("invalid_params", "The tab the user is looking at belongs to another UnieAI Code session. Ask the user to pick another tab.");
-    if (!owner) {
+    // Another of the person's side-panel conversations may have the tab: handing it over moves it here.
+    const moving = Boolean(owner) && owner.id !== session.id && sessions.movableTab(active.id, session.id);
+    if (owner && owner.id !== session.id && !moving) throw fail("invalid_params", "The tab the user is looking at belongs to another UnieAI Code session. Ask the user to pick another tab.");
+    if (!owner || moving) {
       const yes = await askForTab(session, { tabId: active.id, title: active.title ?? "", url }, { signal });
       if (!yes) {
         throw fail("origin_denied", "The user chose not to hand over the tab they are looking at. Do not ask again right away; ask the user in the conversation what they want, or open the page yourself with navigate.");
       }
       try {
+        if (moving) await sessions.takeFromPanelSession(active.id, session.id);
         await sessions.shareTab(session.id, active.id);
       } catch (error) {
         if (error?.code) throw error;
@@ -183,6 +186,9 @@ export default {
       }
       // The caller learns about this tab from this answer, not as a new tab in the next result.
       session.newTabs = session.newTabs.filter((id) => id !== active.id);
+      // The card said the session will read and act on this tab: that is the site's answer too, for this session
+      // (as when the person gives the tab from the side panel), so reading it asks nothing more.
+      grantForSession(session.id, siteOf(url)?.origin ?? null);
     }
     await sessions.selectTab(session, active.id);
     return { tab: await sessions.tabInfo(session, active.id) };

@@ -48,9 +48,10 @@
           <textarea id="input" class="input" rows="2"></textarea>
         </div>
         <p id="composer-error" class="error hidden" role="alert"></p>
+        <p id="composer-note" class="composer-note hidden" role="status"></p>
         <div class="controls">
           <button type="button" id="folder" class="pill" aria-haspopup="true" aria-expanded="false"><span data-icon="folder" data-size="14"></span><span id="folder-label" class="label"></span><span data-icon="down" data-size="12"></span></button>
-          <span id="folder-static" class="pill static hidden"><span data-icon="folder" data-size="14"></span><span id="folder-static-label" class="label"></span></span>
+          <button type="button" id="folder-static" class="pill static hidden" aria-describedby="composer-note"><span data-icon="folder" data-size="14"></span><span id="folder-static-label" class="label"></span></button>
           <button type="button" id="point" class="pill" aria-disabled="true"><span data-icon="point" data-size="14"></span><span class="label" data-i18n="composerPoint"></span></button>
           <div class="right">
             <button type="button" id="stop" class="send stop hidden" data-i18n-label="composerStop"><span data-icon="stop" data-size="12"></span></button>

@@ -36,7 +36,7 @@ import { fail } from "./errors.js";
 import * as user from "./handlers/user.js";
 import { connect, connectionState, post } from "./native-port.js";
 import * as permissions from "./permissions.js";
-import { loadBlockedHosts, refusal, siteOf } from "./policy.js";
+import { loadBlockedHosts, refusal, refusalKind, siteOf } from "./policy.js";
 import * as sessions from "./sessions.js";
 
 export const PANEL_PORT = "unieai-panel";
@@ -252,26 +252,49 @@ function hostSummary() {
 // ---------------------------------------------------------------------------
 // The browser sessions, the user's tab, and the extension's own questions
 
-/** The user's tab in the last focused window, and what can be done with it. */
-async function activeTab() {
+/**
+ * The tab in front of `windowId` (the side panel's own window), else of the
+ * last focused window, and what can be done with it. `unreadable` says why no
+ * session may have it (policy.js `refusalKind`), null when one may.
+ */
+async function activeTab(windowId = null) {
   try {
-    const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-    const [tab] = await chrome.tabs.query({ active: true, windowId: window.id });
+    const id = Number.isInteger(windowId) ? windowId : (await chrome.windows.getLastFocused({ windowTypes: ["normal"] })).id;
+    const [tab] = await chrome.tabs.query({ active: true, windowId: id });
     if (!tab) return null;
     const url = tab.url || tab.pendingUrl || "";
     const owner = user.sessionOfTab(tab.id);
+    const blockedHosts = await loadBlockedHosts();
     return {
       tabId: tab.id,
       title: tab.title ?? "",
       host: siteOf(url)?.hostname ?? "",
       url,
       sessionId: owner?.id ?? null,
-      blocked: Boolean(refusal(url, { blockedHosts: await loadBlockedHosts() })),
+      threadId: owner?.client?.thread ?? null,
+      // Held by another of the person's side-panel conversations: pointing here moves it.
+      movable: Boolean(owner) && owner.client?.name === sessions.PANEL_CLIENT,
+      blocked: Boolean(refusal(url, { blockedHosts })),
+      unreadable: refusalKind(url, { blockedHosts }),
       pointing: user.isShowing(tab.id),
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * The tab in front of the panel as a turn of `threadId` describes it to the
+ * agent (panel-relay.mjs `browserContext`): its title and address, and what
+ * the thread's browser session already has of it.
+ */
+async function turnTab(threadId, windowId) {
+  const tab = await activeTab(windowId);
+  if (!tab || tab.unreadable === "empty") return { state: "none" };
+  if (tab.unreadable) return { state: "unreadable", title: tab.title, url: "" };
+  const owner = tab.sessionId ? sessions.getSession(tab.sessionId) : null;
+  if (owner && threadId && owner.client?.thread === threadId) return { state: owner.currentTabId === tab.tabId ? "current" : "session", title: tab.title, url: tab.url, tabId: tab.tabId };
+  return { state: "open", title: tab.title, url: tab.url };
 }
 
 /** Hand the user's tab to a session; the session may then work on the tab's site. */
@@ -304,17 +327,31 @@ async function focusTab(tabId) {
 }
 
 /**
- * Point at something for the session of `threadId`: in the user's tab when
- * that session works in it, else in the session's current tab.
+ * Point at something in the tab in front of the panel, for the conversation
+ * of `threadId` (none yet: a new conversation). The tab goes to that
+ * conversation's browser session as when the person gives it from the
+ * sessions view: a live session of the thread, else the one the host opens
+ * for it (`point.session`; before the thread exists, one its start takes
+ * over). Then the person picks an element there (handlers/user.js).
  */
-async function pointFor(threadId) {
-  const live = sessions.listSessions().filter((entry) => entry.thread === threadId && !entry.stopped);
-  if (!live.length) throw fail("no_browser_session", "This session has not opened a page yet.");
-  const active = await activeTab();
-  const own = active && live.find((entry) => entry.id === active.sessionId);
-  const tabId = own ? active.tabId : live.map((entry) => entry.currentTabId ?? entry.tabIds[0]).find((id) => id != null);
-  if (tabId == null) throw fail("no_browser_session", "This session has no tab to point in.");
-  return user.startPointing(tabId);
+async function pointFor(threadId, windowId) {
+  const tab = await activeTab(windowId);
+  if (!tab) throw fail("tab_unreadable", "empty");
+  if (tab.unreadable) throw fail("tab_unreadable", tab.unreadable);
+  if (tab.pointing) throw fail("invalid_params", "Something is already being asked in this tab.");
+  if (tab.sessionId) {
+    if (threadId && tab.threadId === threadId) return { ...(await user.startPointing(tab.tabId)), tabId: tab.tabId };
+    if (!tab.movable) throw fail("tab_taken", "Another session works in this tab.");
+  }
+  const live = threadId ? sessions.listSessions().find((entry) => entry.thread === threadId && !entry.stopped) : null;
+  const sessionId = live?.id ?? (await hostCall("point.session", threadId ? { threadId } : {}, LONG_CALL_TIMEOUT_MS)).sessionId;
+  const session = sessions.getSession(sessionId);
+  if (!session) throw fail("no_browser_session", "The browser session for this conversation did not open.");
+  if (session.stopped) throw sessions.stoppedError();
+  if (session.id !== tab.sessionId) await sessions.takeFromPanelSession(tab.tabId, session.id);
+  await sessions.shareTab(session.id, tab.tabId);
+  permissions.grantForSession(session.id, siteOf(tab.url)?.origin ?? null);
+  return { ...(await user.startPointing(tab.tabId)), tabId: tab.tabId };
 }
 
 /** Site and tab requests waiting for an answer, and how the last ones were answered. */
@@ -395,8 +432,9 @@ const OPS = {
   "folder.check": (params) => hostCall("folder.check", pick(params, ["path"])),
   // The system's folder dialog stays open while the person looks; the host times it out first.
   "folder.browse": (params) => hostCall("folder.browse", pick(params, ["start", "title", "button"]), DIALOG_CALL_TIMEOUT_MS),
-  "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort"]), LONG_CALL_TIMEOUT_MS),
-  "turn.send": (params) => hostCall("turn.start", pick(params, ["threadId", "text"])),
+  "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort", "pointSession"]), LONG_CALL_TIMEOUT_MS),
+  // Each turn says which tab is in front of the panel now (the agent reads "this page" as that tab).
+  "turn.send": async (params) => hostCall("turn.start", { ...pick(params, ["threadId", "text"]), tab: await turnTab(String(params?.threadId ?? ""), params?.windowId) }),
   "turn.steer": (params) => hostCall("turn.steer", pick(params, ["threadId", "text", "expectedTurnId"])),
   "turn.stop": (params) => hostCall("turn.interrupt", pick(params, ["threadId", "turnId"])),
   "thread.watch": (params) => hostCall("thread.watch", pick(params, ["threadId"])),
@@ -410,11 +448,11 @@ const OPS = {
   "ask.answer": (params) => user.answerAsk(String(params?.id ?? ""), pick(params, ["kind", "text"])),
   "browser.stop": (params) => sessions.stopSession(sessionOrFail(params?.sessionId).id).then(() => true),
   "browser.resume": (params) => (sessions.resumeSession(sessionOrFail(params?.sessionId).id), true),
-  "tab.active": () => activeTab(),
+  "tab.active": (params) => activeTab(params?.windowId),
   "tab.share": (params) => shareTab(sessionOrFail(params?.sessionId).id, Number(params?.tabId)),
   "tab.release": (params) => releaseTab(Number(params?.tabId)),
   "tab.focus": (params) => focusTab(Number(params?.tabId)),
-  "point.start": (params) => pointFor(String(params?.threadId ?? "")),
+  "point.start": (params) => pointFor(typeof params?.threadId === "string" && params.threadId ? params.threadId : null, params?.windowId),
   "notes.take": (params) => user.takeNotes(sessionOrFail(params?.sessionId)),
 };
 

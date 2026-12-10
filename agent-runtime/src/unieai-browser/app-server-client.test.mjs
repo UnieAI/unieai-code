@@ -81,7 +81,7 @@ test("handshake, requests, notifications and a server request over the fake serv
   assert.ok(notes.some((n) => n.method === "item/agentMessage/delta"));
   assert.equal(server.threads.get(started.thread.id).turns[0].decisions[0], "accept");
 
-  await assert.rejects(client.request("config/read", {}), (error) => error instanceof AppServerError && error.code === "server_error" && error.rpcCode === -32601);
+  await assert.rejects(client.request("fs/readFile", {}), (error) => error instanceof AppServerError && error.code === "server_error" && error.rpcCode === -32601);
 });
 
 test("a large answer arrives whole; a ping is answered with a pong", async (t) => {

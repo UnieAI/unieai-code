@@ -54,6 +54,9 @@ const STICK_PX = 48;
 const KEEP_GOING_KEY = "panelKeepGoingShown";
 const FOLDER_KEY = "panelFolder";
 const VIEW_KEY = "panelThread";
+/** Where what the person points at before a conversation's first message waits (state.notes). */
+const NEW_NOTES = "@new";
+const NOTE_MS = 6000;
 
 const channel = createChannel();
 const call = channel.call;
@@ -79,9 +82,13 @@ const state = {
   /** threadId -> [{ sessionId, description, url, line }] picked in a page and not sent yet. */
   notes: new Map(),
   folder: null,
+  /** The window this panel belongs to: "this page" is the tab in front of it. */
+  windowId: null,
   activeTab: null,
   current: null,
   pointing: false,
+  /** The browser session the host opened for pointing before the conversation's thread exists. */
+  pointSession: null,
   reconnecting: false,
   /** Keys of the cards the sessions view has shown since it opened. */
   shownCards: new Set(),
@@ -293,7 +300,7 @@ function blockerBlock(code) {
 
 /** The first message while its session is being made, then either the session or why not. */
 function pendingBlock(pending) {
-  const parts = [el("div", { class: "you" }, [el("div", { class: "you-text", text: pending.text })])];
+  const parts = [userBlock({ text: pending.text })];
   if (pending.phase === "failed") {
     const failure = failureFor("server", pending.error?.code, pending.error?.message);
     parts.push(el("div", { class: "setup inline" }, [problemBlock(failure, { big: false })]));
@@ -543,11 +550,12 @@ function renderThisTab() {
 
 const refreshActiveTab = debounce(async () => {
   try {
-    state.activeTab = await call("tab.active");
+    state.activeTab = await call("tab.active", state.windowId != null ? { windowId: state.windowId } : {});
   } catch {
     state.activeTab = null;
   }
   if (state.view === "sessions") renderThisTab();
+  else if (state.view === "ready" || state.view === "thread") renderComposer();
 }, 120);
 
 // --- thread -------------------------------------------------------------------
@@ -575,6 +583,7 @@ async function loadThread(current, { refresh = false } = {}) {
     if (state.current !== current) return;
     current.owned = Boolean(watched.owned);
     current.thread = watched.thread ?? current.thread;
+    current.browserTools = watched.browserTools ?? current.browserTools ?? null;
     if (watched.activeTurnId) state.running.set(current.threadId, watched.activeTurnId);
     const [page, entries] = await Promise.all([call("history.page", { threadId: current.threadId, limit: refresh ? 5 : HISTORY_PAGE }), call("activity", { threadId: current.threadId }).catch(() => [])]);
     if (state.current !== current) return;
@@ -1358,27 +1367,69 @@ function renderComposer() {
   else $("#send").removeAttribute("aria-describedby");
   $("#stop").classList.toggle("hidden", !running);
   $("#steer").classList.toggle("hidden", !running);
-  // The folder: a menu before the session starts, its name after.
+  // The folder: a menu before the session starts; after, its name, which says how to change it (the engine
+  // keeps a thread's folder for its whole life).
   const cwd = mode === "new" ? state.folder : state.current?.thread?.cwd ?? threadById(state.current?.threadId)?.cwd ?? null;
   $("#folder").classList.toggle("hidden", mode !== "new");
-  $("#folder-static").classList.toggle("hidden", mode === "new" || !cwd);
+  $("#folder-static").classList.toggle("hidden", mode === "new");
   $("#folder-label").textContent = cwd ? folderName(cwd) : t("composerNoFolder");
   $("#folder").title = cwd ? tildePath(cwd) : "";
   $("#folder").setAttribute("aria-label", cwd ? t("composerFolderLabel", tildePath(cwd)) : t("composerNoFolder"));
-  $("#folder-static-label").textContent = cwd ? folderName(cwd) : "";
-  $("#folder-static").title = cwd ? tildePath(cwd) : "";
-  // Pointing needs a browser session of this conversation.
-  const canPoint = mode !== "new" && sessionsOfThread(state.current.threadId).some((session) => !session.stopped);
+  $("#folder-static-label").textContent = cwd ? folderName(cwd) : t("composerNoFolder");
+  $("#folder-static").title = cwd ? `${tildePath(cwd)}\n${t("folderFixed")}` : t("folderFixed");
+  $("#folder-static").setAttribute("aria-label", cwd ? t("composerFolderLabel", tildePath(cwd)) : t("composerNoFolder"));
   const point = $("#point");
-  point.setAttribute("aria-disabled", canPoint ? "false" : "true");
-  point.title = canPoint ? (state.pointing ? t("composerPointing") : "") : t("composerPointUnavailable");
+  const why = pointBlocker(mode);
+  point.setAttribute("aria-disabled", why ? "true" : "false");
+  point.title = state.pointing ? t("composerPointing") : why ?? t("composerPointHint");
   point.classList.toggle("on", state.pointing);
   renderAttachments();
 }
 
+/**
+ * Why the person cannot point at something in the tab in front of the panel
+ * now, in their words; null when they can. Pointing hands that tab to the
+ * conversation, so a tab the extension may not act on, or another session's,
+ * says so here (on hover, and when pressed) instead of doing nothing.
+ */
+function pointBlocker(mode) {
+  const tab = state.activeTab;
+  const reasons = { empty: "pointNoPage", browser: "pointBrowserPage", store: "pointStore", blocked: "pointBlocked" };
+  if (!tab) return t("pointNoPage");
+  if (tab.unreadable) return t(reasons[tab.unreadable] ?? "pointBrowserPage");
+  const threadId = mode === "new" ? null : state.current?.threadId ?? null;
+  if (tab.sessionId && !tab.movable && !(threadId ? tab.threadId === threadId : tab.sessionId === state.pointSession)) return t("pointTaken");
+  // A thread whose browser tools come from config.toml has no session here until the agent opens a page.
+  if (threadId && state.current?.browserTools !== "client" && !sessionsOfThread(threadId).some((session) => !session.stopped)) return t("composerPointUnavailable");
+  return null;
+}
+
+/** What the host or worker said when pointing could not start, in the person's words. */
+function pointFailure(error) {
+  const reasons = { empty: "pointNoPage", browser: "pointBrowserPage", store: "pointStore", blocked: "pointBlocked" };
+  if (error?.code === "tab_unreadable") return t(reasons[error.message] ?? "pointBrowserPage");
+  if (error?.code === "tab_taken") return t("pointTaken");
+  if (error?.code === "browser_tools_elsewhere" || error?.code === "no_browser_session") return t("composerPointUnavailable");
+  return t("errorLine", errorText(error));
+}
+
+let noteTimer = null;
+/** One quiet line under the message field, gone after a few seconds or once the person types. */
+function showNote(text) {
+  const node = $("#composer-note");
+  clearTimeout(noteTimer);
+  node.textContent = text ?? "";
+  node.classList.toggle("hidden", !text);
+  if (text) noteTimer = setTimeout(() => showNote(null), NOTE_MS);
+}
+
+/** The key of the notes the composer shows: the conversation's, or a new one's. */
+const notesKey = () => (composerMode() === "new" ? NEW_NOTES : state.current?.threadId ?? null);
+
 function renderAttachments() {
   const box = $("#attachments");
-  const notes = state.view === "thread" && state.current ? state.notes.get(state.current.threadId) ?? [] : [];
+  const key = state.view === "thread" || state.view === "ready" ? notesKey() : null;
+  const notes = key ? state.notes.get(key) ?? [] : [];
   box.replaceChildren(
     ...notes.map((note, index) =>
       el("div", { class: "attach" }, [
@@ -1390,7 +1441,7 @@ function renderAttachments() {
           title: t("composerRemoveAttachment"),
           "aria-label": t("composerRemoveAttachment"),
           onclick: () => {
-            const list = state.notes.get(state.current.threadId) ?? [];
+            const list = state.notes.get(key) ?? [];
             list.splice(index, 1);
             call("notes.take", { sessionId: note.sessionId }).catch(() => {});
             renderAttachments();
@@ -1454,12 +1505,12 @@ async function submit() {
   const typed = field.value.replace(/\s+$/, "");
   const mode = composerMode();
   const current = state.current;
-  const notes = mode !== "new" ? state.notes.get(current.threadId) ?? [] : [];
+  const notes = state.notes.get(mode === "new" ? NEW_NOTES : current.threadId) ?? [];
   if (!typed.trim() && !notes.length) return;
   if (mode === "new" && blocker()) return;
   if (mode === "new") {
     // The message shows at once; the session (and, if need be, UnieAI Code) starts under it.
-    state.pending = { text: typed, folder: state.folder, phase: "starting", error: null };
+    state.pending = { text: withNotes(notes, typed), typed, notes, folder: state.folder, phase: "starting", error: null };
     field.value = "";
     autosize();
     showComposerError(null);
@@ -1501,11 +1552,15 @@ async function sendPending() {
   if (state.view === "ready") renderReady();
   try {
     const cwd = pending.folder ? (await call("folder.check", { path: pending.folder })).path : null;
-    const started = await call("thread.start", cwd ? { cwd } : {});
+    // A tab pointed at before this message stays with the conversation: its session becomes the thread's.
+    const pointSession = state.pointSession;
+    const started = await call("thread.start", { ...(cwd ? { cwd } : {}), ...(pointSession ? { pointSession } : {}) });
+    if (state.pointSession === pointSession) state.pointSession = null;
     if (state.pending !== pending) return;
-    const thread = { ...started.thread, cwd: started.cwd ?? null, owned: true, preview: started.thread?.preview || pending.text.slice(0, 200) };
+    const thread = { ...started.thread, cwd: started.cwd ?? null, owned: true, preview: started.thread?.preview || (pending.typed ?? pending.text).slice(0, 200) };
     state.threads.list = [thread, ...state.threads.list.filter((entry) => entry.id !== thread.id)];
     const fresh = newCurrent(thread.id, { owned: true, thread });
+    fresh.browserTools = started.browserTools ?? null;
     fresh.loaded = true;
     state.current = fresh;
     state.pending = null;
@@ -1513,10 +1568,12 @@ async function sendPending() {
     resetFeed();
     setView("thread");
     try {
-      await sendTurn(fresh, pending.text, [], { first: true });
+      const notes = pending.notes ?? [];
+      if (notes.length) state.notes.delete(NEW_NOTES);
+      await sendTurn(fresh, pending.typed ?? pending.text, notes, { first: true });
     } catch (error) {
       dropLocal(fresh);
-      if (!input().value) input().value = pending.text;
+      if (!input().value) input().value = pending.typed ?? pending.text;
       showComposerError(SERVER_FAILURES.has(error.code) ? { message: failureFor("server", error.code, errorText(error)).title } : error);
     }
   } catch (error) {
@@ -1525,7 +1582,7 @@ async function sendPending() {
       // The folder went away: back to the field with the message, and the menu to choose again.
       state.pending = null;
       if (state.view === "ready") renderReady();
-      if (!input().value) input().value = pending.text;
+      if (!input().value) input().value = pending.typed ?? pending.text;
       showComposerError(error);
       openFolderMenu();
     } else {
@@ -1556,7 +1613,7 @@ async function sendTurn(current, typed, notes, { first = false } = {}) {
   input().value = "";
   autosize();
   stick = true;
-  const { turnId } = await call("turn.send", { threadId: current.threadId, text });
+  const { turnId } = await call("turn.send", { threadId: current.threadId, text, ...(state.windowId != null ? { windowId: state.windowId } : {}) });
   if (turnId) {
     if (!state.running.get(current.threadId)) state.running.set(current.threadId, turnId);
     // The local turn becomes the real one unless the server's notifications already made it.
@@ -1951,17 +2008,19 @@ function syncApprovals(approvals) {
 }
 
 function onNote(data) {
+  // A pick before the conversation's first message comes from the session opened for it, with no thread yet.
+  const key = data.threadId ?? (data.sessionId && data.sessionId === state.pointSession ? NEW_NOTES : null);
   if (data.action === "added") {
-    if (!data.threadId) return;
-    const list = state.notes.get(data.threadId) ?? [];
+    if (!key) return;
+    const list = state.notes.get(key) ?? [];
     list.push(data);
-    state.notes.set(data.threadId, list);
+    state.notes.set(key, list);
     state.pointing = false;
-  } else if (data.action === "taken" && data.threadId) {
+  } else if (data.action === "taken" && key) {
     // Delivered with the agent's next action: no longer the user's to send.
-    state.notes.set(data.threadId, (state.notes.get(data.threadId) ?? []).filter((note) => note.sessionId !== data.sessionId));
+    state.notes.set(key, (state.notes.get(key) ?? []).filter((note) => note.sessionId !== data.sessionId));
   }
-  if (state.view === "thread") renderComposer();
+  if (state.view === "thread" || state.view === "ready") renderComposer();
 }
 
 channel.onEvent((event, data) => {
@@ -2168,13 +2227,32 @@ function wire() {
   $("#stop").addEventListener("click", (event) => stopTurn(event.currentTarget));
   $("#folder").addEventListener("click", () => ($("#folder-menu").classList.contains("hidden") ? openFolderMenu() : closeFolderMenu({ focus: true })));
   $("#point").addEventListener("click", async (event) => {
-    if (event.currentTarget.getAttribute("aria-disabled") === "true" || !state.current) return;
+    const button = event.currentTarget;
+    const mode = composerMode();
+    if (mode === "readonly" || button.disabled) return;
+    const why = pointBlocker(mode);
+    if (why) {
+      showNote(why);
+      return;
+    }
+    showNote(null);
+    showComposerError(null);
     state.pointing = true;
     renderComposer();
-    const ok = await runButton(event.currentTarget, () => call("point.start", { threadId: state.current.threadId }));
-    if (!ok) state.pointing = false;
+    button.disabled = true;
+    try {
+      const started = await call("point.start", { threadId: mode === "new" ? null : state.current.threadId, ...(state.windowId != null ? { windowId: state.windowId } : {}) });
+      if (mode === "new" && started?.sessionId) state.pointSession = started.sessionId;
+    } catch (error) {
+      state.pointing = false;
+      showNote(pointFailure(error));
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
     renderComposer();
+    refreshActiveTab();
   });
+  $("#folder-static").addEventListener("click", () => showNote($("#composer-note").textContent === t("folderFixed") ? null : t("folderFixed")));
   $("#readonly-stop").addEventListener("click", (event) => {
     const button = event.currentTarget;
     const sessions = sessionsOfThread(state.current?.threadId);
@@ -2200,6 +2278,7 @@ function wire() {
   field.addEventListener("input", () => {
     autosize();
     if ($("#composer-error").textContent) showComposerError(null);
+    if ($("#composer-note").textContent) showNote(null);
   });
   field.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -2258,6 +2337,9 @@ function newConversation() {
 async function start() {
   applyI18n();
   wire();
+  try {
+    state.windowId = (await chrome.windows.getCurrent()).id ?? null;
+  } catch {}
   try {
     // The last choice, including "no folder" (stored as "").
     const stored = await chrome.storage.local.get(FOLDER_KEY);

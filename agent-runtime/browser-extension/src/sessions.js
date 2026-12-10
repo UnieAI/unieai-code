@@ -109,7 +109,9 @@ const sessionClient = (client) => ({
 export function openSession(id, client = {}) {
   const existing = sessions.get(id);
   if (existing) {
+    // The host names the thread later for a session the side panel opened before its thread existed.
     existing.client = sessionClient(client);
+    changed();
     return existing;
   }
   const session = {
@@ -321,6 +323,27 @@ export async function shareTab(sessionId, tabId) {
   if (!session.newTabs.includes(tabId)) session.newTabs.push(tabId);
   await addToGroup(session, info);
   return tab;
+}
+
+/** The client name of the sessions the native host opens for side-panel conversations (panel-relay.mjs). */
+export const PANEL_CLIENT = "unieai-panel";
+
+/**
+ * Whether the person may move `tabId` from the session holding it to another
+ * by handing it over again (a card, or Point): only between their own
+ * side-panel conversations; a terminal agent's tab stays its own.
+ */
+export function movableTab(tabId, toSessionId) {
+  const owner = tabs.get(tabId);
+  if (!owner || owner.sessionId === toSessionId) return false;
+  return sessions.get(owner.sessionId)?.client?.name === PANEL_CLIENT;
+}
+
+/** Take `tabId` from the side-panel session holding it, for another one (movableTab). */
+export async function takeFromPanelSession(tabId, toSessionId) {
+  if (!movableTab(tabId, toSessionId)) return false;
+  await releaseTab(sessions.get(tabs.get(tabId).sessionId), tabId);
+  return true;
 }
 
 /** Give a tab back: detach, and take a shared tab out of the group. The tab stays open. */

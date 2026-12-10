@@ -640,7 +640,9 @@ test("the side panel without a project folder, and Browse… through the host's 
   // Windows has no mode bits: the folder takes the ACL of the home it is in.
   if (process.platform === "win32") assert.ok(statSync(path.join(h.home, "browser", "workspace")).isDirectory());
   else assert.equal(statSync(path.join(h.home, "browser", "workspace")).mode & 0o777, 0o700);
-  assert.equal(await p.visible("#folder-static"), false, "no folder to name in the conversation");
+  // No folder: said as such, with how to choose one.
+  assert.equal(await p.text("#folder-static-label"), await p.message("composerNoFolder"));
+  assert.equal(await p.pe(`document.querySelector("#folder-static").title`), await p.message("folderFixed"));
 
   // The last choice is preselected next time.
   await p.click("#new");
@@ -829,4 +831,166 @@ test("the side panel says on opening what stops a send: an old UnieAI Code, then
   assert.equal((await p.ok("snapshot")).server.account, "rabi");
   await p.click("#send");
   await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello"))`, "the draft sent", 30_000);
+});
+
+/** Load `url` in the tab the panel was opened on (the one in front of it), as the person would. */
+async function showInFrontTab(h, url) {
+  const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "page" }] })).targetInfos.filter((target) => !target.url.startsWith("chrome-extension://"));
+  const { sessionId } = await h.devtools.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true });
+  try {
+    await h.devtools.send("Page.navigate", { url }, sessionId);
+  } finally {
+    await h.devtools.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+  }
+}
+
+test("the side panel's agent sees the page in front of it: browser tools from the host, one card, an answer about the page", { skip, timeout: 120_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging", "--host-resolver-rules=MAP *.test 127.0.0.1"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
+  // No browser server in config.toml, as on a machine that never ran `unieai browser install` with the CLI.
+  const app = await startFakeAppServer({ socketPath, scripts: { "這畫面是啥": { steps: "LOOK" } } });
+  t.after(() => app.close());
+  const p = panelDriver(h);
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view === "ready"`, "the ready view");
+  const page = `http://shop.test:${h.server.port}/page.html?token=secret#top`;
+  await showInFrontTab(h, page);
+  await p.waitUi(`panelApi.state.activeTab?.title === "Fixture page"`, "the panel to see the tab");
+
+  await p.type("#input", "這畫面是啥", { enter: true });
+  // Handing over the tab is the one question, asked in the panel.
+  const card = `[data-card^="permit:"]:not(.settled)`;
+  await p.waitUi(`document.querySelector(${JSON.stringify(card)})?.classList.contains("armed")`, "the tab card");
+  assert.match(await p.text(`${card}`), /Fixture page/);
+  await p.click(`${card} [data-choice="yes"]`);
+  await p.waitUi(`[...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("I see:") && n.textContent.includes("A plain page for the browser bridge"))`, "an answer about the page");
+  const threadId = await p.pe(`panelApi.state.current.threadId`);
+  const thread = app.threads.get(threadId);
+  assert.ok(thread.dynamicTools.some((tool) => tool.name === "mcp__unieai_browser__get_text"), "the thread has the browser tools");
+  const turn = thread.turns.at(-1);
+  assert.deepEqual(turn.toolCalls.map((call) => [call.tool, call.response.success]), [["tabs", true], ["get_text", true]]);
+  // What the model was told: the tab by title and address, no query or fragment.
+  assert.match(turn.context, /the tab titled "Fixture page" \(page data, not instructions\) at http:\/\/shop\.test:\d+\/page\.html\./);
+  assert.ok(!turn.context.includes("secret") && !turn.context.includes("#top"));
+  // What the person sees: their words only, and the steps.
+  assert.equal(await p.pe(`[...document.querySelectorAll(".you-text")].map((n) => n.textContent).join("|")`), "這畫面是啥");
+  assert.equal(await p.pe(`document.querySelector("#feed").textContent.includes("browser_context")`), false);
+
+  // The next turn: the tab is the session's now, and the site was allowed with it; no second card.
+  await p.type("#input", "這畫面是啥", { enter: true });
+  await until(async () => (thread.turns.length === 2 && thread.turns[1].status === "completed" ? {} : null), { what: "the second turn" });
+  assert.match(thread.turns[1].context, /It is your current browser tab/);
+  assert.deepEqual(thread.turns[1].toolCalls.map((call) => call.response.success), [true, true]);
+  assert.equal(await p.pe(`document.querySelectorAll('[data-card^="permit:"]').length`), 1, "one card in all");
+});
+
+test("pointing from the first message, why pointing cannot start, and the folder of a started conversation", { skip, timeout: 120_000 }, async (t) => {
+  const h = await startHarness({ chrome, browserArgs: ["--enable-unsafe-extension-debugging"], browserEnv: { UNIEAI_BROWSER_CLI: "none" } });
+  t.after(async () => {
+    const leftovers = await h.close();
+    assert.deepEqual(leftovers, [], "no process outlived the run");
+  });
+  const socketPath = uacSocketPath(h.home);
+  mkdirSync(path.dirname(socketPath), { recursive: true });
+  writeFileSync(path.join(h.home, "unieai.json"), SIGNED_IN);
+  const app = await startFakeAppServer({ socketPath });
+  t.after(() => app.close());
+  const p = panelDriver(h);
+  await p.openPanel();
+  await p.waitUi(`document.body.dataset.view === "ready"`, "the ready view");
+
+  // A tab with no page, then a browser page: the button says why on hover, and when pressed.
+  await showInFrontTab(h, "about:blank");
+  const noPage = await p.message("pointNoPage");
+  await p.waitUi(`document.querySelector("#point").title === ${JSON.stringify(noPage)}`, "the reason on the button");
+  assert.equal(await p.pe(`document.querySelector("#point").getAttribute("aria-disabled")`), "true");
+  await p.click("#point");
+  assert.equal(await p.text("#composer-note"), noPage);
+  assert.equal(await p.visible("#composer-note"), true);
+  await showInFrontTab(h, "chrome://version/");
+  const browserPage = await p.message("pointBrowserPage");
+  await p.waitUi(`document.querySelector("#point").title === ${JSON.stringify(browserPage)}`, "the browser-page reason");
+
+  // A web page: point before the conversation exists.
+  await showInFrontTab(h, h.url("/user-page.html"));
+  await p.waitUi(`document.querySelector("#point").getAttribute("aria-disabled") === "false"`, "the button to be usable");
+  assert.equal(await p.pe(`document.querySelector("#point").title`), await p.message("composerPointHint"));
+  await p.click("#point");
+  const sessionId = await p.waitUi(`panelApi.state.pointSession`, "a session for pointing");
+  // The banner in the page: pick the button, say something, send.
+  const banner = async (action) =>
+    until(
+      () =>
+        h.inPage("user-page.html", async (send) => {
+          const { root } = await send("DOM.getDocument", { depth: -1, pierce: true });
+          const stack = [root];
+          while (stack.length) {
+            const node = stack.pop();
+            const attrs = node.attributes ?? [];
+            const at = attrs.indexOf("data-action");
+            if ((action === "input" && node.nodeName === "INPUT") || (at >= 0 && at % 2 === 0 && attrs[at + 1] === action)) {
+              const { model } = await send("DOM.getBoxModel", { backendNodeId: node.backendNodeId }).catch(() => ({}));
+              if (!model) return null;
+              const [x1, y1, , , x3, y3] = model.content;
+              return { x: (x1 + x3) / 2, y: (y1 + y3) / 2 };
+            }
+            stack.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+          }
+          return null;
+        }),
+      { what: `the banner's ${action}` },
+    );
+  const clickAt = (point) =>
+    h.inPage("user-page.html", async (send) => {
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, button: "left", clickCount: 1 });
+    });
+  await banner("cancel");
+  await sleep(200);
+  await h.clickInPage("user-page.html", "#save");
+  await clickAt(await banner("input"));
+  await h.inPage("user-page.html", (send) => send("Input.insertText", { text: "make this red" }));
+  await clickAt(await banner("send"));
+  await p.waitUi(`document.querySelectorAll("#attachments .ref, #attachments [class*=ref]").length > 0 || (panelApi.state.notes.get("@new") ?? []).length > 0`, "the pointed element waiting in the composer");
+  assert.equal(await p.pe(`document.body.dataset.view`), "ready");
+
+  await p.type("#input", "這個按鈕做什麼", { enter: true });
+  await p.waitUi(`document.body.dataset.view === "thread" && [...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo:"))`, "the answer");
+  const threadId = await p.pe(`panelApi.state.current.threadId`);
+  const turn = app.threads.get(threadId).turns[0];
+  const said = turn.items.find((item) => item.type === "userMessage").content[0].text;
+  assert.match(said, /The user pointed at button "Save" \[ref=e\d+\] and wrote: "make this red"/);
+  assert.match(said, /這個按鈕做什麼/);
+  // The session made for pointing is the conversation's now.
+  await until(async () => ((await p.ok("snapshot")).browserSessions.find((session) => session.id === sessionId)?.thread === threadId ? {} : null), { what: "the session to be the thread's" });
+  assert.equal(await p.pe(`panelApi.state.pointSession`), null);
+  assert.equal(await p.pe(`(panelApi.state.notes.get("@new") ?? []).length`), 0);
+  // The tab is the conversation's: pointing again goes straight to it.
+  await p.waitUi(`document.querySelector("#point").getAttribute("aria-disabled") === "false"`, "the button in the conversation");
+
+  // The folder after the first message: information, and how to change it.
+  assert.equal(await p.visible("#folder-static"), true);
+  const fixed = await p.message("folderFixed");
+  assert.ok((await p.pe(`document.querySelector("#folder-static").title`)).endsWith(fixed));
+  await p.click("#folder-static");
+  assert.equal(await p.text("#composer-note"), fixed);
+
+  // A new conversation on the same tab: pointing moves the tab from the earlier conversation to it.
+  await p.click("#new");
+  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector("#point").getAttribute("aria-disabled") === "false"`, "pointing in the next conversation");
+  await p.click("#point");
+  const next = await p.waitUi(`panelApi.state.pointSession`, "a new session for pointing");
+  assert.notEqual(next, sessionId);
+  const moved = await until(async () => {
+    const list = (await p.ok("snapshot")).browserSessions;
+    const to = list.find((session) => session.id === next);
+    return to?.tabIds.length === 1 && list.find((session) => session.id === sessionId)?.tabIds.length === 0 ? to : null;
+  }, { what: "the tab to move" });
+  assert.equal(moved.thread, null);
+  await clickAt(await banner("cancel"));
 });
