@@ -11,7 +11,7 @@
  * builds DOM; page text (titles, element names) stays plain strings.
  */
 import { t } from "../ui-common.js";
-import { diffCounts, innerCommand } from "./transcript.js";
+import { diffCounts, innerCommand, splitPointed } from "./transcript.js";
 
 const ERROR_BADGES = {
   blocked_url: "stepBlocked",
@@ -29,6 +29,33 @@ export function elementName(target) {
   const named = /^(?:[\w-]+\s+)?"(.*)"$/s.exec(text);
   const name = named ? named[1] : text;
   return name ? t("quoted", name) : "";
+}
+
+const flat = (text, max = 60) => {
+  const value = String(text ?? "").replace(/\s+/g, " ").trim();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+};
+
+/** Roles whose name alone says what the thing is (its text): no noun after it. */
+const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "input", "textarea", "spinbutton", "listbox"]);
+
+/**
+ * What the person pointed at, in their words, from the description the agent
+ * gets (`button "Save"`, `span "通話"`, `span`): the “Save” button, 「通話」,
+ * an element with no text. Tag and role names never show; page/user-ui.js
+ * words its banner the same way.
+ */
+export function spokenElement(description) {
+  const match = /^(\S+)(?: "((?:[^"\\]|\\.)*)")?$/.exec(String(description ?? "").trim());
+  if (!match) return description ? t("quoted", flat(description)) : t("pointNounUnnamed");
+  const [, role, raw] = match;
+  const name = raw ? flat(raw.replace(/\\(.)/g, "$1")) : "";
+  if (role === "button" && name) return t("bannerNounButton", name);
+  if (role === "link" && name) return t("bannerNounLink", name);
+  if (role === "heading" && name) return t("pointNounHeading", name);
+  if (FIELD_ROLES.has(role)) return name ? t("pointNounField", name) : t("bannerNounField");
+  if ((role === "img" || role === "image") && !name) return t("bannerNounImage");
+  return name ? t("quoted", name) : t("pointNounUnnamed");
 }
 
 /** `localhost:3000/login` for a URL. */
@@ -118,11 +145,18 @@ export function issueStep(entry, count) {
 /** A step that waits for the user's answer: no spinner and no clock, the waiting icon. */
 const waitingStep = (step, verbKey) => Object.assign(step, { icon: "pause", verb: t(verbKey), running: false, waiting: true, failed: false, since: null });
 
+/** What the person allowed, on the step it was for: the answered card folds into it. */
+const allowedBadge = (step, approval) => {
+  if (approval === "allowed") step.badge = { text: t("stepAllowed"), bad: false };
+  else if (approval === "allowedSession") step.badge = { text: t("stepAllowedSession"), bad: false };
+};
+
 /**
  * The step for a command item. A command wrapped in a shell (`bash -lc '…'`)
  * shows the command inside, as its approval card does. `approval` is how its
  * approval stands: "waiting" while the card waits for the user, "declined"
- * once they said no (the item itself ends a moment later), else null.
+ * once they said no (the item itself ends a moment later), "allowed" or
+ * "allowedSession" once they said yes, else null.
  */
 export function commandStep(item, { approval = null } = {}) {
   const declined = item.status === "declined" || (approval === "declined" && !item.done && item.status !== "completed" && item.status !== "failed");
@@ -130,6 +164,7 @@ export function commandStep(item, { approval = null } = {}) {
   const failed = declined || item.status === "failed" || (Number.isInteger(item.exitCode) && item.exitCode !== 0);
   const step = { icon: "terminal", verb: t(declined ? "stepNotRun" : running ? "stepRunning" : "stepRan"), target: innerCommand(item.command), mono: true, running, failed, since: item.at };
   if (running && approval === "waiting") return waitingStep(step, "stepWaitingRun");
+  allowedBadge(step, approval);
   if (failed) step.badge = { text: declined ? t("stepDenied") : Number.isInteger(item.exitCode) && item.exitCode !== 0 ? t("stepExitCode", item.exitCode) : t("stepFailed"), bad: !declined };
   const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput.replace(/\s+$/, "") : "";
   if (output) step.details = { text: output };
@@ -152,6 +187,7 @@ export function fileStep(item, change, { approval = null } = {}) {
     since: item.at,
   };
   if (running && approval === "waiting") return waitingStep(step, "stepWaitingEdit");
+  allowedBadge(step, approval);
   if (counts && !declined) step.delta = counts;
   if (change?.diff && kind === "update" && !declined) step.details = { diff: change.diff };
   if (step.failed) step.badge = { text: t(declined ? "stepDenied" : "stepFailed"), bad: !declined };
@@ -197,9 +233,20 @@ export const tildePath = (path) => String(path ?? "").replace(HOME, "~");
 /** The last part of a path: `shop-frontend`. */
 export const folderName = (path) => String(path ?? "").replace(/[/\\]+$/, "").split(/[/\\]/).pop() || String(path ?? "");
 
-/** A session's name: its name, else its first message, else "Untitled". */
+/**
+ * A conversation's name: its name, else its first message, else "Untitled".
+ * A first message that began with pointing reads as the person's own words
+ * (or what they pointed at), not as the lines the agent got.
+ */
 export function threadName(thread) {
-  const name = String(thread?.name ?? "").trim() || String(thread?.preview ?? "").replace(/\s+/g, " ").trim();
+  const named = String(thread?.name ?? "").trim();
+  if (named) return named;
+  const { refs, text } = splitPointed(String(thread?.preview ?? ""));
+  // A preview is cut short, often inside a pointing line that then does not parse: take what that line names.
+  const cut = /^The user pointed at (.+?) \[ref=/.exec(text);
+  const said = cut ? "" : text.replace(/\s+/g, " ").trim();
+  const first = refs[0]?.description ?? cut?.[1];
+  const name = said || (first ? spokenElement(first) : "");
   return name || t("panelUntitled");
 }
 

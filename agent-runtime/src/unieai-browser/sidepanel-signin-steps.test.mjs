@@ -110,3 +110,45 @@ test("the new words are in both languages", () => {
     for (const key of keys) assert.ok(messages[key]?.message, `${locale} ${key}`);
   }
 });
+
+test("what the person pointed at reads as the thing, never as a tag name", async () => {
+  const { spokenElement } = await import("../../browser-extension/sidepanel/words.js");
+  assert.equal(spokenElement('button "寫入 Space"'), "bannerNounButton(寫入 Space)");
+  assert.equal(spokenElement('link "Help"'), "bannerNounLink(Help)");
+  assert.equal(spokenElement('textbox "Email"'), "pointNounField(Email)");
+  assert.equal(spokenElement("textbox"), "bannerNounField");
+  assert.equal(spokenElement('heading "Orders"'), "pointNounHeading(Orders)");
+  assert.equal(spokenElement('span "通話"'), "quoted(通話)");
+  assert.equal(spokenElement('clickable "Menu"'), "quoted(Menu)");
+  assert.equal(spokenElement("span"), "pointNounUnnamed");
+  assert.equal(spokenElement("img"), "bannerNounImage");
+  assert.equal(spokenElement(""), "pointNounUnnamed");
+  for (const description of ['span "通話"', "span", 'div "x"', "clickable"]) assert.doesNotMatch(spokenElement(description), /\b(span|div|clickable)\b/);
+});
+
+test("a command or change the person allowed says so on its step; an answered card is a step line", async () => {
+  const { groupRows } = await import("../../browser-extension/sidepanel/transcript.js");
+  const item = { id: "c1", type: "commandExecution", command: "npm test", status: "completed", exitCode: 0, done: true };
+  assert.equal(commandStep(item, { approval: "allowed" }).badge.text, "stepAllowed");
+  assert.equal(commandStep(item, { approval: "allowedSession" }).badge.text, "stepAllowedSession");
+  assert.equal(commandStep({ ...item, exitCode: 1 }, { approval: "allowed" }).badge.text, "stepExitCode(1)", "a failure outranks the decision");
+  assert.equal(fileStep({ id: "f", status: "completed", done: true }, { path: "a.js", kind: { type: "update" }, diff: "" }, { approval: "allowedSession" }).badge.text, "stepAllowedSession");
+  const rows = [
+    { kind: "activity", key: "a:1" },
+    { kind: "card", key: "permit:1", card: { settled: true } },
+    { kind: "activity", key: "a:2" },
+    { kind: "card", key: "permit:2", card: { settled: false } },
+  ];
+  assert.deepEqual(groupRows(rows).map((block) => (block.kind === "steps" ? block.rows.map((row) => row.key) : block.key)), [["a:1", "permit:1", "a:2"], "permit:2"]);
+});
+
+test("a conversation that began by pointing is named by the person's words, not the lines the agent got", async () => {
+  const { threadName } = await import("../../browser-extension/sidepanel/words.js");
+  assert.equal(threadName({ preview: 'The user pointed at span "通話" [ref=e2] in tab 5 ("Rabi") and wrote: "asd"\n\n這些是什麼？' }), "這些是什麼？");
+  assert.equal(threadName({ preview: 'The user pointed at button "Save" [ref=e2] in tab 5 ("Rabi").' }), "bannerNounButton(Save)");
+  // Cut short inside the second line, as previews are.
+  assert.equal(threadName({ preview: 'The user pointed at span "通話" [ref=e2] in tab 5 ("Rabi") and wrote: "asd"\nThe user pointed at span [ref=e3] in' }), "quoted(通話)");
+  assert.equal(threadName({ preview: 'The user pointed at button "Save" [ref=e3] in' }), "bannerNounButton(Save)");
+  assert.equal(threadName({ name: "Named", preview: "x" }), "Named");
+  assert.equal(threadName({ preview: "" }), "panelUntitled");
+});

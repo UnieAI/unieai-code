@@ -88,7 +88,7 @@
     }
   },
   "permitTabBody": {
-    "message": "它會讀取並操作這個分頁。隨時可從側邊欄的「工作階段」停止。",
+    "message": "它會讀取並操作這個分頁。隨時可在側邊欄的「所有對話」收回。",
     "description": "Explains what handing over a tab means."
   },
   "permitTabYes": {
@@ -302,11 +302,11 @@
     "description": "Button: open the side panel."
   },
   "panelSessions": {
-    "message": "工作階段",
+    "message": "所有對話",
     "description": "Header button: the sessions list."
   },
   "panelSessionsWaiting": {
-    "message": "工作階段，$count$ 個等你回答",
+    "message": "所有對話，$count$ 個等你回答",
     "description": "Accessible name of the Sessions button when something waits.",
     "placeholders": {
       "count": {
@@ -366,7 +366,7 @@
     "description": "A session that is working now."
   },
   "panelStopped": {
-    "message": "已停止",
+    "message": "分頁已收回",
     "description": "A browser session the user stopped."
   },
   "panelTabOne": {
@@ -384,7 +384,7 @@
     }
   },
   "panelUntitled": {
-    "message": "未命名的工作階段",
+    "message": "未命名的對話",
     "description": "A session without a name or first message."
   },
   "panelOpenLabel": {
@@ -398,7 +398,7 @@
     }
   },
   "panelStopLabel": {
-    "message": "停止 $session$ 使用瀏覽器",
+    "message": "收回 $session$ 用的分頁",
     "description": "Accessible name of a Stop button.",
     "placeholders": {
       "session": {
@@ -408,7 +408,7 @@
     }
   },
   "panelResumeLabel": {
-    "message": "讓 $session$ 繼續使用瀏覽器",
+    "message": "把分頁交還給 $session$",
     "description": "Accessible name of a Resume button.",
     "placeholders": {
       "session": {
@@ -418,11 +418,11 @@
     }
   },
   "panelStop": {
-    "message": "停止",
+    "message": "收回分頁",
     "description": "Button: stop a session using the browser."
   },
   "panelResume": {
-    "message": "恢復",
+    "message": "交還分頁",
     "description": "Button: let a stopped session use the browser again."
   },
   "panelReconnecting": {
@@ -446,7 +446,7 @@
     "description": "Placeholder of the message field for a new task."
   },
   "composerMore": {
-    "message": "補充指示…",
+    "message": "補充指示，會加進正在進行的工作…",
     "description": "Placeholder of the message field while it works."
   },
   "composerSend": {
@@ -454,11 +454,11 @@
     "description": "Button: send the message."
   },
   "composerStop": {
-    "message": "停止",
+    "message": "停止目前的工作",
     "description": "Button: stop the running task."
   },
   "composerSteer": {
-    "message": "插話",
+    "message": "加進正在進行的工作",
     "description": "Button: send a message to the running task."
   },
   "composerPoint": {
@@ -494,7 +494,7 @@
     "description": "Why Point does nothing: the site is on the user's block list."
   },
   "pointTaken": {
-    "message": "另一個工作階段正在用這個分頁。",
+    "message": "另一個對話正在用這個分頁。",
     "description": "Why Point does nothing: another session has the tab."
   },
   "folderFixed": {
@@ -564,11 +564,11 @@
     "description": "Folder check failed: relative path."
   },
   "terminalNote": {
-    "message": "終端機開始的工作階段，請在終端機補充指示。",
+    "message": "這是終端機的對話，請在終端機補充指示。",
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "這版 UnieAI Code 還不能顯示終端機的工作階段。",
+    "message": "這版 UnieAI Code 還不能顯示終端機的對話。",
     "description": "A terminal session on a server that cannot watch it safely; the update may not be released yet."
   },
   "watchUpdateLater": {
@@ -858,7 +858,7 @@
     "description": "Button: run the command."
   },
   "cardAllowSession": {
-    "message": "這個工作階段都允許",
+    "message": "這次對話都允許",
     "description": "Button: allow this kind of action for the rest of the session."
   },
   "cardDont": {
@@ -954,15 +954,15 @@
     "description": "Heading of the cards waiting for an answer."
   },
   "sessionsBrowser": {
-    "message": "使用瀏覽器中",
+    "message": "正在用瀏覽器",
     "description": "Heading of the browser sessions."
   },
   "sessionsNoBrowser": {
-    "message": "目前沒有工作階段在用瀏覽器。",
+    "message": "目前沒有對話在用瀏覽器。",
     "description": "Empty browser sessions list."
   },
   "sessionsNoRecent": {
-    "message": "還沒有工作階段。",
+    "message": "還沒有對話。",
     "description": "Empty recent sessions list."
   },
   "thisTab": {
@@ -996,11 +996,11 @@
     "description": "The tab is on the never-list."
   },
   "thisTabNoSession": {
-    "message": "沒有執行中的工作階段可以接手這個分頁。",
+    "message": "沒有對話可以接手這個分頁。",
     "description": "No session to hand the tab to."
   },
   "thisTabAllStopped": {
-    "message": "先恢復一個工作階段，才能交出這個分頁。",
+    "message": "每個對話的分頁都已收回；先交還一個，才能交出這個分頁。",
     "description": "Every session is stopped."
   },
   "thisTabPointing": {
@@ -1164,7 +1164,7 @@
     "description": "The host needs a newer extension."
   },
   "setupExtensionOldBody": {
-    "message": "重新載入後就能開始新的工作階段。",
+    "message": "重新載入後就能開始新的對話。",
     "description": "Setup instruction."
   },
   "setupTimeoutTitle": {
@@ -1246,5 +1246,119 @@
   "setupNotInstalledLead": {
     "message": "還沒安裝的話：",
     "description": "Before the install command, under the not-connected message."
+  },
+  "panelStopHint": {
+    "message": "收回後，它不能再操作這個對話的分頁，直到你交還；對話不會結束。",
+    "description": "Under a conversation's Take back tabs button: what it does."
+  },
+  "bannerAttach": {
+    "message": "附上",
+    "description": "Banner button after pointing: attach the pick to the next message."
+  },
+  "pointNounField": {
+    "message": "「$name$」欄位",
+    "description": "A pointed-at text field with a name.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounHeading": {
+    "message": "「$name$」標題",
+    "description": "A pointed-at heading.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounUnnamed": {
+    "message": "一個沒有文字的元素",
+    "description": "A pointed-at element with no text."
+  },
+  "doneTabYes": {
+    "message": "你交出了分頁 $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneTabNo": {
+    "message": "你沒有交出分頁 $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneSiteSession": {
+    "message": "你允許它在 $site$ 操作（這次對話）",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteAlways": {
+    "message": "你一律允許它在 $site$ 操作",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteNo": {
+    "message": "你不允許它在 $site$ 操作",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneElsewhere": {
+    "message": "已在別處回答：$what$",
+    "description": "A card answered elsewhere, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "doneGone": {
+    "message": "不再等待：$what$",
+    "description": "A card that no longer waits, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "stepAllowed": {
+    "message": "你允許了",
+    "description": "Badge on a command or change the person allowed."
+  },
+  "stepAllowedSession": {
+    "message": "這次對話都允許",
+    "description": "Badge on a command or change allowed for the whole conversation."
+  },
+  "panelTabNone": {
+    "message": "目前沒有分頁",
+    "description": "A conversation that uses the browser but holds no tab right now."
   }
 }

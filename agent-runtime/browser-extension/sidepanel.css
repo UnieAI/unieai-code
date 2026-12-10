@@ -192,15 +192,43 @@ svg.i.fill {
   display: none;
 }
 
+/* What the person pointed at: the thing in words, their note under it. */
+.you .refs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.you .refs:last-child {
+  margin-bottom: 0;
+}
+
 .you .ref {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  margin-bottom: 3px;
-  font-size: var(--fs-2);
+  font-size: var(--fs-1);
   font-weight: 400;
-  color: var(--fg-secondary);
   min-width: 0;
+}
+
+.you .ref > svg {
+  margin-top: 4px;
+  color: var(--fg-secondary);
+}
+
+.ref-what {
+  color: var(--fg);
+}
+
+.ref-page {
+  color: var(--fg-secondary);
+}
+
+.ref-said {
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
 }
 
 .meta-line {
@@ -510,19 +538,35 @@ button.step:hover:not(:disabled) {
   margin-top: 8px;
 }
 
+/* Answered: a quiet line, as the steps are (in a conversation it is one of them). */
 .card.settled {
-  border-color: var(--border);
-  background: transparent;
+  border: 0;
+  background: none;
+  padding: 0;
 }
 
 .card .done {
   color: var(--fg-secondary);
   font-size: var(--fs-1);
-  margin-top: 4px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+}
+
+.card.settled .from {
+  margin: 0 0 0 22px;
+}
+
+/* The question an answered line stood for, when opened. */
+.output.answered {
+  font-family: var(--font);
+  font-size: var(--fs-1);
+  color: var(--fg-secondary);
+}
+
+.output.answered .q {
+  color: var(--fg);
 }
 
 /* Guarded choices wait a moment before a click counts; until then they look inert. */
@@ -647,7 +691,7 @@ button.step:hover:not(:disabled) {
   margin-left: -4px;
 }
 
-.group h3 {
+.group h2 {
   margin: 0 0 6px 2px;
   font-size: var(--fs-2);
   font-weight: 600;
@@ -656,6 +700,12 @@ button.step:hover:not(:disabled) {
 
 .sessions-feed {
   gap: 18px;
+}
+
+.group-hint {
+  margin: 6px 2px 0;
+  font-size: var(--fs-2);
+  color: var(--fg-secondary);
 }
 
 .feed .row {
@@ -785,7 +835,7 @@ button.step:hover:not(:disabled) {
   min-width: 0;
 }
 
-.thistab h3 {
+.thistab h2 {
   margin: 0 0 4px;
   font-size: var(--fs-2);
   font-weight: 600;
@@ -983,18 +1033,6 @@ button.send.stop:hover:not(:disabled) {
   background: var(--hover);
 }
 
-button.send.steer {
-  width: auto;
-  padding: 0 10px;
-  background: transparent;
-  color: var(--fg);
-  border: 1px solid var(--border-strong);
-  font-size: var(--fs-1);
-}
-
-button.send.steer:hover:not(:disabled) {
-  background: var(--hover);
-}
 
 .attachments {
   display: flex;
@@ -1019,8 +1057,12 @@ button.send.steer:hover:not(:disabled) {
 }
 
 .attach .t {
-  font-family: var(--mono);
+  font-size: var(--fs-1);
   color: var(--fg);
+}
+
+.attach .said {
+  color: var(--fg-secondary);
 }
 
 /* Folder menu */

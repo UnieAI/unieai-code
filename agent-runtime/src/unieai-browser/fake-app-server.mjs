@@ -29,6 +29,8 @@
  *                        `mcp__unieai_browser__tabs` (use_active) and `…__get_text`
  *                        (`item/tool/call`, as uac asks for `dynamicTools`), and answers
  *                        with the start of the page text
+ *   "TOOL <name> <json>" asks the driving client to run the client tool
+ *                        `mcp__unieai_browser__<name>` with the JSON arguments (as LOOK does)
  *   "SAY <text>"         answers <text> as is ("\n" in it is a new line)
  *   "RUN <cmd> => <out>" a command that prints <out>; "FAILRUN" the same, exit code 1
  *   "EDIT <path> +a -b"  a file change adding a lines and removing b
@@ -130,19 +132,23 @@ export async function startFakeAppServer({ socketPath, models = null, browse = n
       await say(ran ? `ran ${match[1]}` : `did not run ${match[1]}`);
       return;
     }
+    const tool = async (name, args) => {
+      const finish = command(`mcp__unieai_browser__${name}`, null);
+      let response;
+      try {
+        response = await thread.clients.request("item/tool/call", { threadId: thread.id, turnId: turn.id, callId: randomUUID(), namespace: null, tool: `mcp__unieai_browser__${name}`, arguments: args }, { signal });
+      } catch (error) {
+        response = { contentItems: [{ type: "inputText", text: `client refused: ${error.message}` }], success: false };
+      }
+      turn.toolCalls.push({ tool: name, arguments: args, response });
+      finish();
+      return response;
+    };
+    if ((match = /^TOOL (\w+)(?: (.+))?$/s.exec(step))) {
+      await tool(match[1], match[2] ? JSON.parse(match[2]) : {});
+      return;
+    }
     if (step === "LOOK") {
-      const tool = async (name, args) => {
-        const finish = command(`mcp__unieai_browser__${name}`, null);
-        let response;
-        try {
-          response = await thread.clients.request("item/tool/call", { threadId: thread.id, turnId: turn.id, callId: randomUUID(), namespace: null, tool: `mcp__unieai_browser__${name}`, arguments: args }, { signal });
-        } catch (error) {
-          response = { contentItems: [{ type: "inputText", text: `client refused: ${error.message}` }], success: false };
-        }
-        turn.toolCalls.push({ tool: name, arguments: args, response });
-        finish();
-        return response;
-      };
       const handed = await tool("tabs", { action: "use_active" });
       const text = await tool("get_text", {});
       const words = (response) => (response?.contentItems ?? []).map((part) => part.text ?? "").join(" ").replace(/\s+/g, " ").trim();

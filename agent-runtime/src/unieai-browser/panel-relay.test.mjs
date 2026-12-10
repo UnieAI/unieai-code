@@ -15,7 +15,8 @@ import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
 let nextPid = 4_200_000;
 const INSTANCE = "inst-0123456789abcdef";
 
-async function setup(t, { home = null, server = null, instance = INSTANCE, panel = {}, pid = null } = {}) {
+/** `waitMs`: how long a call or an event may take; tests that move megabytes give it room, so a busy machine does not fail them. */
+async function setup(t, { home = null, server = null, instance = INSTANCE, panel = {}, pid = null, waitMs = 5000 } = {}) {
   const temp = home ? null : tempDir("ub-panel-");
   const root = home ?? temp.dir;
   mkdirSync(path.join(root, "work"), { recursive: true });
@@ -45,11 +46,11 @@ async function setup(t, { home = null, server = null, instance = INSTANCE, panel
   const call = async (method, params = {}) => {
     const id = ++seq;
     ext.send({ type: "panel_request", id, method, params });
-    const reply = await ext.next((m) => m.type === "panel_response" && m.id === id, 5000);
+    const reply = await ext.next((m) => m.type === "panel_response" && m.id === id, waitMs);
     if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
     return reply.result;
   };
-  const event = (predicate, timeoutMs = 5000) => ext.next((m) => m.type === "panel_event" && predicate(m), timeoutMs);
+  const event = (predicate, timeoutMs = waitMs) => ext.next((m) => m.type === "panel_event" && predicate(m), timeoutMs);
   t.after(async () => {
     await host.close("test over");
     if (!server) await app.close();
@@ -325,7 +326,9 @@ test("odd answers are reduced to a decline; questions keep only string answers",
 });
 
 test("every frame to the extension stays under the native messaging limit", async (t) => {
-  const { call, event, work, ext } = await setup(t);
+  // Five turns of 2 MB output each go through the fake server's WebSocket, the relay's fitting and the frame decoder:
+  // CPU-bound work whose time depends on the machine, not on what this test checks (frame sizes), so no 5 s limit.
+  const { call, event, work, ext } = await setup(t, { waitMs: 120_000 });
   const { thread } = await call("thread.start", { cwd: work });
   await call("turn.start", { threadId: thread.id, text: "BIG" });
   const big = await event((m) => m.event === "notification" && m.data.method === "item/completed" && m.data.params.item.type === "commandExecution");
@@ -337,6 +340,7 @@ test("every frame to the extension stays under the native messaging limit", asyn
   const page = await call("turns.list", { threadId: thread.id, limit: 20 });
   assert.equal(page.data.length, 5);
   assert.ok(page.data[0].items.some((item) => item.type === "commandExecution"));
+  assert.ok(frameBodyLength(page) <= MAX_HOST_TO_EXTENSION_BYTES);
   assert.ok(await ext.none((m) => m.type === "panel_response" && frameBodyLength(m) > MAX_HOST_TO_EXTENSION_BYTES, 50));
 });
 
@@ -586,6 +590,8 @@ test("the context block: the tab's title as plain page data, its address without
   assert.ok(!open.includes("session=abc"));
   assert.match(open, /mcp__unieai_browser__tabs with action "use_active"/);
   assert.match(open, /這畫面/);
+  // Ids are for the tools: the model is told to talk about tabs and elements as the person sees them.
+  for (const state of ["open", "current", "session", "unreadable", "none"]) assert.match(browserContext({ state, title: "a", url: "http://localhost:3000/", tabId: 7 }), /name tabs by their title and page elements by their visible text; tab ids and refs \(e14\) are for the tools only\./);
   assert.match(browserContext({ state: "current", title: "a", url: "http://localhost:3000/" }), /It is your current browser tab: read it with mcp__unieai_browser__get_text/);
   assert.match(browserContext({ state: "session", title: "a", url: "http://localhost:3000/", tabId: 7 }), /action "select" with tab_id 7/);
   const unreadable = browserContext({ state: "unreadable", title: "Settings", url: "" });

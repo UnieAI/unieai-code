@@ -120,6 +120,16 @@ test("diff counts and the pointed-at prefix of a message", () => {
   assert.deepEqual(diffCounts({ kind: { type: "add" }, diff: "a\nb\n" }), { added: 2, removed: 0 });
   assert.equal(diffCounts({ kind: { type: "update" } }), null);
   const split = splitPointed('The user pointed at button "Save" [ref=e5] and wrote: "make it red".\n\nfix this');
-  assert.deepEqual(split, { refs: [{ description: 'button "Save"', said: "make it red" }], text: "fix this" });
+  assert.deepEqual(split, { refs: [{ description: 'button "Save"', said: "make it red", tabId: null, page: null }], text: "fix this" });
+  // Lines name the tab by id and title, so picks from two tabs can be told apart.
+  const two = splitPointed('The user pointed at span "通話" [ref=e3] in tab 12 ("Rabi") and wrote: "asd"\nThe user pointed at span [ref=e4] in tab 12 ("Rabi").\nThe user pointed at button "寫入 Space" [ref=e9] in tab 40 ("UnieAI Space") and wrote: "page2"\n\n這些是什麼');
+  assert.deepEqual(two.refs, [
+    { description: 'span "通話"', said: "asd", tabId: 12, page: "Rabi" },
+    { description: "span", said: "", tabId: 12, page: "Rabi" },
+    { description: 'button "寫入 Space"', said: "page2", tabId: 40, page: "UnieAI Space" },
+  ]);
+  assert.equal(two.text, "這些是什麼");
+  // A line from before the title was added still reads.
+  assert.equal(splitPointed('The user pointed at link "Help" [ref=e2] in tab 7.\n\nhi').refs[0].tabId, 7);
   assert.deepEqual(splitPointed("plain"), { refs: [], text: "plain" });
 });

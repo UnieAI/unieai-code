@@ -263,7 +263,8 @@ export function turnRows(turn, entries = [], { cards = [] } = {}) {
 export function groupRows(rows) {
   const blocks = [];
   for (const row of rows) {
-    const step = STEP_KINDS.has(row.kind) || row.kind === "working";
+    // An answered card is one quiet line among the steps.
+    const step = STEP_KINDS.has(row.kind) || row.kind === "working" || (row.kind === "card" && row.card?.settled);
     const last = blocks.at(-1);
     if (step && last?.kind === "steps") last.rows.push(row);
     else if (step) blocks.push({ kind: "steps", key: `s:${row.key}`, rows: [row] });
@@ -292,15 +293,17 @@ export function diffCounts(change) {
 
 /**
  * Split the note lines the panel put in front of a message (pointing at an
- * element) from what the user wrote: `{ refs: [{ description, said }], text }`.
+ * element) from what the user wrote: `{ refs: [{ description, said, tabId,
+ * page }], text }` (`tabId` and `page`, the tab's title, null on lines that
+ * do not name them).
  */
 export function splitPointed(text) {
   const lines = String(text ?? "").split("\n");
   const refs = [];
   while (lines.length) {
-    const match = /^The user pointed at (.+?) \[ref=[^\]]+\](?: in tab \d+)?(?: and wrote: "(.*)")?\.?$/.exec(lines[0]);
+    const match = /^The user pointed at (.+?) \[ref=[^\]]+\](?: in tab (\d+)(?: \("([^"]*)"\))?)?(?: and wrote: "(.*)")?\.?$/.exec(lines[0]);
     if (!match) break;
-    refs.push({ description: match[1], said: match[2] ?? "" });
+    refs.push({ description: match[1], said: match[4] ?? "", tabId: match[2] ? Number(match[2]) : null, page: match[3] ?? null });
     lines.shift();
   }
   if (refs.length && lines[0] === "") lines.shift();

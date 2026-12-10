@@ -66,7 +66,7 @@
     "description": "Explains what allowing a site means."
   },
   "permitAllowSession": {
-    "message": "This session",
+    "message": "This conversation",
     "description": "Button: allow the site for this session only."
   },
   "permitAllowAlways": {
@@ -88,7 +88,7 @@
     }
   },
   "permitTabBody": {
-    "message": "It reads and acts in this tab. You can stop it any time under Sessions in the side panel.",
+    "message": "It reads and acts in this tab. You can take it back any time under Conversations in the side panel.",
     "description": "Explains what handing over a tab means."
   },
   "permitTabYes": {
@@ -124,7 +124,7 @@
     "description": "Switch label."
   },
   "optionsAllowAllHint": {
-    "message": "Sessions won't ask first. The block list still applies.",
+    "message": "It won't ask first. The block list still applies.",
     "description": "Switch explanation."
   },
   "optionsAllowedHeading": {
@@ -302,11 +302,11 @@
     "description": "Button: open the side panel."
   },
   "panelSessions": {
-    "message": "Sessions",
+    "message": "Conversations",
     "description": "Header button: the sessions list."
   },
   "panelSessionsWaiting": {
-    "message": "Sessions, $count$ waiting for you",
+    "message": "Conversations, $count$ waiting for you",
     "description": "Accessible name of the Sessions button when something waits.",
     "placeholders": {
       "count": {
@@ -366,7 +366,7 @@
     "description": "A session that is working now."
   },
   "panelStopped": {
-    "message": "Stopped",
+    "message": "Tabs taken back",
     "description": "A browser session the user stopped."
   },
   "panelTabOne": {
@@ -384,7 +384,7 @@
     }
   },
   "panelUntitled": {
-    "message": "Untitled session",
+    "message": "Untitled conversation",
     "description": "A session without a name or first message."
   },
   "panelOpenLabel": {
@@ -398,7 +398,7 @@
     }
   },
   "panelStopLabel": {
-    "message": "Stop $session$ using the browser",
+    "message": "Take back the tabs $session$ uses",
     "description": "Accessible name of a Stop button.",
     "placeholders": {
       "session": {
@@ -408,7 +408,7 @@
     }
   },
   "panelResumeLabel": {
-    "message": "Let $session$ use the browser again",
+    "message": "Give the tabs back to $session$",
     "description": "Accessible name of a Resume button.",
     "placeholders": {
       "session": {
@@ -418,11 +418,11 @@
     }
   },
   "panelStop": {
-    "message": "Stop",
+    "message": "Take back tabs",
     "description": "Button: stop a session using the browser."
   },
   "panelResume": {
-    "message": "Resume",
+    "message": "Give back",
     "description": "Button: let a stopped session use the browser again."
   },
   "panelReconnecting": {
@@ -446,7 +446,7 @@
     "description": "Placeholder of the message field for a new task."
   },
   "composerMore": {
-    "message": "Add a note…",
+    "message": "Add to the running task…",
     "description": "Placeholder of the message field while it works."
   },
   "composerSend": {
@@ -454,11 +454,11 @@
     "description": "Button: send the message."
   },
   "composerStop": {
-    "message": "Stop",
+    "message": "Stop the current task",
     "description": "Button: stop the running task."
   },
   "composerSteer": {
-    "message": "Interject",
+    "message": "Add to the running task",
     "description": "Button: send a message to the running task."
   },
   "composerPoint": {
@@ -494,7 +494,7 @@
     "description": "Why Point does nothing: the site is on the user's block list."
   },
   "pointTaken": {
-    "message": "Another session is using this tab.",
+    "message": "Another conversation is using this tab.",
     "description": "Why Point does nothing: another session has the tab."
   },
   "folderFixed": {
@@ -564,11 +564,11 @@
     "description": "Folder check failed: relative path."
   },
   "terminalNote": {
-    "message": "Started in a terminal; add instructions there.",
+    "message": "This conversation runs in a terminal; add instructions there.",
     "description": "Replaces the message field for a session started in a terminal."
   },
   "watchNeedsUpdate": {
-    "message": "This version of UnieAI Code can't show terminal sessions here yet.",
+    "message": "This version of UnieAI Code can't show terminal conversations here yet.",
     "description": "A terminal session on a server that cannot watch it safely; the update may not be released yet."
   },
   "watchUpdateLater": {
@@ -858,7 +858,7 @@
     "description": "Button: run the command."
   },
   "cardAllowSession": {
-    "message": "Allow for this session",
+    "message": "Allow for this conversation",
     "description": "Button: allow this kind of action for the rest of the session."
   },
   "cardDont": {
@@ -958,11 +958,11 @@
     "description": "Heading of the browser sessions."
   },
   "sessionsNoBrowser": {
-    "message": "No session is using the browser.",
+    "message": "No conversation is using the browser.",
     "description": "Empty browser sessions list."
   },
   "sessionsNoRecent": {
-    "message": "No sessions yet.",
+    "message": "No conversations yet.",
     "description": "Empty recent sessions list."
   },
   "thisTab": {
@@ -996,11 +996,11 @@
     "description": "The tab is on the never-list."
   },
   "thisTabNoSession": {
-    "message": "No running session can take this tab.",
+    "message": "No conversation can take this tab.",
     "description": "No session to hand the tab to."
   },
   "thisTabAllStopped": {
-    "message": "Resume a session to hand this tab over.",
+    "message": "Every conversation's tabs are taken back; give one back to hand this tab over.",
     "description": "Every session is stopped."
   },
   "thisTabPointing": {
@@ -1164,7 +1164,7 @@
     "description": "The host needs a newer extension."
   },
   "setupExtensionOldBody": {
-    "message": "After a reload you can start new sessions.",
+    "message": "After a reload you can start new conversations.",
     "description": "Setup instruction."
   },
   "setupTimeoutTitle": {
@@ -1246,5 +1246,119 @@
   "setupNotInstalledLead": {
     "message": "Not installed yet:",
     "description": "Before the install command, under the not-connected message."
+  },
+  "panelStopHint": {
+    "message": "It can no longer act in this conversation's tabs until you give them back; the conversation does not end.",
+    "description": "Under a conversation's Take back tabs button: what it does."
+  },
+  "bannerAttach": {
+    "message": "Attach",
+    "description": "Banner button after pointing: attach the pick to the next message."
+  },
+  "pointNounField": {
+    "message": "the “$name$” field",
+    "description": "A pointed-at text field with a name.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounHeading": {
+    "message": "the “$name$” heading",
+    "description": "A pointed-at heading.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounUnnamed": {
+    "message": "an element with no text",
+    "description": "A pointed-at element with no text."
+  },
+  "doneTabYes": {
+    "message": "You handed over the tab $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneTabNo": {
+    "message": "You kept the tab $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneSiteSession": {
+    "message": "You let it work on $site$ (this conversation)",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteAlways": {
+    "message": "You always let it work on $site$",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteNo": {
+    "message": "You did not let it work on $site$",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneElsewhere": {
+    "message": "Answered elsewhere: $what$",
+    "description": "A card answered elsewhere, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "doneGone": {
+    "message": "No longer waiting: $what$",
+    "description": "A card that no longer waits, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "stepAllowed": {
+    "message": "You allowed",
+    "description": "Badge on a command or change the person allowed."
+  },
+  "stepAllowedSession": {
+    "message": "Allowed for this conversation",
+    "description": "Badge on a command or change allowed for the whole conversation."
+  },
+  "panelTabNone": {
+    "message": "No tabs now",
+    "description": "A conversation that uses the browser but holds no tab right now."
   }
 }

@@ -563,9 +563,9 @@ describe("the person in the loop", { skip: chrome ? false : "no Chrome for Testi
     assert.equal(await evalIn("note=1", "document.title"), "User page", "pointing did not press the button");
 
     const list = await h.call("tabs", { action: "list" });
-    assert.match(list.text, /From the user:\n- The user pointed at button "Save" \[ref=e\d+\] and wrote: "make this red"/);
+    assert.match(list.text, /From the user:\n- The user pointed at button "Save" \[ref=e\d+\] in tab \d+ \("[^"]*"\) and wrote: "make this red"/);
     const next = await h.call("navigate", { action: "reload" });
-    assert.match(next.text, /From the user:\n- The user pointed at button "Save" \[ref=e\d+\] and wrote: "make this red"/);
+    assert.match(next.text, /From the user:\n- The user pointed at button "Save" \[ref=e\d+\] in tab \d+ \("[^"]*"\) and wrote: "make this red"/);
     const after = await h.call("navigate", { action: "reload" });
     assert.doesNotMatch(after.text, /From the user/, "delivered once");
     assert.doesNotMatch((await h.call("tabs", { action: "list" })).text, /From the user/);

@@ -292,10 +292,11 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   assert.deepEqual(turnsOf(threadId).at(-1).decisions, [], "a script's click, an early click and keys did not answer");
   assert.equal(await p.pe(`document.querySelector(${JSON.stringify(`${card} .key-hint`)}).classList.contains("alert")`), true, "the hint is stressed after a key");
   await p.click(`${card} [data-choice="accept"]`);
-  await p.waitUi(`document.querySelector('[data-card^="approval:"].settled .done')?.textContent.includes(chrome.i18n.getMessage("cardRun"))`, "the card to settle in place");
+  // Answered, the card folds into its step: the command and what the person allowed, on one line.
+  await p.waitUi(`[...document.querySelectorAll(".turn:last-of-type .step")].some((n) => n.textContent.includes("touch made.txt") && n.querySelector(".badge")?.textContent === chrome.i18n.getMessage("stepAllowed")) && !document.querySelector('.turn:last-of-type [data-card^="approval:"]')`, "the card to fold into its step");
   await lastTurnDone(threadId);
   assert.equal(turnsOf(threadId).at(-1).decisions[0], "accept");
-  await p.waitUi(`[...document.querySelectorAll(".turn:last-of-type .step")].some((n) => n.textContent === chrome.i18n.getMessage("stepRan") + " touch made.txt" && !n.classList.contains("waiting"))`, "the step to read as run");
+  await p.waitUi(`[...document.querySelectorAll(".turn:last-of-type .step")].some((n) => n.querySelector(".what")?.textContent === chrome.i18n.getMessage("stepRan") + " touch made.txt" && !n.classList.contains("waiting"))`, "the step to read as run");
   assert.equal(await worker(`chrome.action.getBadgeText({})`), "");
   assert.equal(await p.visible("#pending-count"), false);
 
@@ -312,7 +313,12 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   assert.equal((await worker("globalThis.unieai.permissions.listPending()")).length, 1, "a script's click did not answer");
   await p.click(`${site} [data-choice="session"]`);
   await lastTurnDone(threadId);
-  await p.waitUi(`document.querySelector('[data-card^="permit:"].settled .done')?.textContent.includes("perm.test")`, "the site card's outcome");
+  // Answered, the site card is one line among the steps that names the site and the choice, and opens to the question.
+  const siteLine = `[data-card^="permit:"].settled`;
+  await p.waitUi(`document.querySelector('${siteLine}')?.textContent === chrome.i18n.getMessage("doneSiteSession", "perm.test")`, "the site card's outcome");
+  assert.equal(await p.pe(`document.querySelector('${siteLine}').classList.contains("step")`), true);
+  await p.click(siteLine);
+  await p.waitUi(`document.querySelector('${siteLine}').nextElementSibling?.textContent.startsWith(chrome.i18n.getMessage("cardSiteTitle"))`, "the question under the opened line");
   assert.match(app.threads.get(threadId).turns.at(-1).items.at(-1).text, /clicked/);
   assert.equal((await h.targets()).filter((target) => target.url.includes("permit.html")).length, 0);
 
@@ -326,7 +332,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   assert.match(await p.text(`[data-card^="ask:"] .tabref`), /User page/);
   await p.click(`[data-card^="ask:"]:not(.settled) button.primary`);
   assert.match((await asking).text, /pressed Continue/);
-  await p.waitUi(`document.querySelector('[data-card^="ask:"].settled .done')?.textContent === chrome.i18n.getMessage("bannerContinue")`, "the ask card's outcome");
+  await p.waitUi(`document.querySelector('[data-card^="ask:"].settled')?.textContent === chrome.i18n.getMessage("bannerContinue")`, "the ask card's outcome");
 
   // --- The gateway refuses the sign-in: the turn says to sign in again, in place of a raw failure; Retry sends the message again.
   progress("The gateway refuses the sign-in: the turn says to sign in again.");
@@ -353,9 +359,10 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   // --- Interject while it works.
   progress("Interject while it works.");
   await p.type("#input", "SLOW 2500", { enter: true });
-  await p.waitUi(`!document.querySelector("#steer").classList.contains("hidden")`, "the interject button");
+  // While it works, the send arrow adds to the running task, next to Stop.
+  await p.waitUi(`!document.querySelector("#stop").classList.contains("hidden") && document.querySelector("#send").getAttribute("aria-label") === chrome.i18n.getMessage("composerSteer")`, "the send arrow to add to the running task");
   await p.type("#input", "more please");
-  await p.click("#steer");
+  await p.click("#send");
   await until(async () => ((app.threads.get(threadId).steers ?? []).includes("more please") ? {} : null), { what: "the steer to arrive" });
   await lastTurnDone(threadId);
   await idle();
@@ -554,8 +561,17 @@ test("the side panel on a server that cannot keep a watcher from driving: says t
   await p.openPanel();
   await p.click("#open-sessions");
   await p.waitUi(`document.body.dataset.view === "sessions"`, "the sessions view");
+  // Opened with the mouse: no focus moved by script, so no keyboard ring on Back.
+  assert.equal(await p.pe(`document.activeElement === document.querySelector("#back")`), false, "a pointer press does not move focus to Back");
   await p.waitUi(`Boolean(document.querySelector('#sessions [data-focus="thread:${terminalId}"]'))`, "the terminal's session in the list");
-  assert.equal(await p.text(`#sessions [data-focus^="stop:"]`), await p.message("panelStop"), "its browser session can be stopped from the list");
+  assert.equal(await p.text(`#sessions [data-focus^="stop:"]`), await p.message("panelStop"), "its browser tabs can be taken back from the list");
+  assert.equal(await p.text("#browser-hint"), await p.message("panelStopHint"), "the list says what taking tabs back does");
+  // From the keyboard, focus goes on to Back.
+  await p.click("#back");
+  await p.waitUi(`document.body.dataset.view !== "sessions"`, "back from the sessions view");
+  await p.pe(`document.querySelector("#open-sessions").focus(), true`);
+  await p.press("Enter");
+  await p.waitUi(`document.body.dataset.view === "sessions" && document.activeElement === document.querySelector("#back")`, "keyboard focus on Back");
   await p.click(`#sessions [data-focus="thread:${terminalId}"]`);
   // The update that adds watching may not be released: the notice says what is missing, the command is only a footnote.
   const notice = await p.waitUi(`(() => { const box = document.querySelector("#feed .watch-notice"); return box ? { text: box.querySelector(".subtitle").textContent, command: box.querySelector(".cmdline code").textContent, quiet: box.querySelector(".cmdline").classList.contains("quiet"), lead: box.querySelector(".cmdline .lead")?.textContent } : null; })()`, "the update notice");
@@ -887,7 +903,9 @@ test("the side panel's agent sees the page in front of it: browser tools from th
   await until(async () => (thread.turns.length === 2 && thread.turns[1].status === "completed" ? {} : null), { what: "the second turn" });
   assert.match(thread.turns[1].context, /It is your current browser tab/);
   assert.deepEqual(thread.turns[1].toolCalls.map((call) => call.response.success), [true, true]);
-  assert.equal(await p.pe(`document.querySelectorAll('[data-card^="permit:"]').length`), 1, "one card in all");
+  // One hand-over in all; answered and taken, it reads as the step that took the tab.
+  assert.equal(await p.pe(`document.querySelectorAll('[data-card^="permit:"]:not(.settled)').length`), 0, "no card waits");
+  assert.equal(await p.pe(`[...document.querySelectorAll(".turn:first-of-type .step .what")].filter((n) => n.textContent.startsWith(chrome.i18n.getMessage("stepTookTab"))).length`), 1, "the hand-over reads as the step that took the tab");
 });
 
 test("pointing from the first message, why pointing cannot start, and the folder of a started conversation", { skip, timeout: 120_000 }, async (t) => {
@@ -964,7 +982,10 @@ test("pointing from the first message, why pointing cannot start, and the folder
   const threadId = await p.pe(`panelApi.state.current.threadId`);
   const turn = app.threads.get(threadId).turns[0];
   const said = turn.items.find((item) => item.type === "userMessage").content[0].text;
-  assert.match(said, /The user pointed at button "Save" \[ref=e\d+\] and wrote: "make this red"/);
+  assert.match(said, /The user pointed at button "Save" \[ref=e\d+\] in tab \d+ \("User page"\) and wrote: "make this red"/);
+  // The bubble says it in words: no tag or role name, no ref.
+  const bubble = await p.pe(`document.querySelector(".you .refs")?.innerText ?? ""`);
+  assert.equal(bubble, `${await p.message("bannerNounButton", "Save")}\nmake this red`);
   assert.match(said, /這個按鈕做什麼/);
   // The session made for pointing is the conversation's now.
   await until(async () => ((await p.ok("snapshot")).browserSessions.find((session) => session.id === sessionId)?.thread === threadId ? {} : null), { what: "the session to be the thread's" });

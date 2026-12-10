@@ -41,6 +41,7 @@ test("initialize answers the client's version when spoken, else the newest", asy
   assert.deepEqual(future.result.capabilities, { tools: {} });
   assert.deepEqual(future.result.serverInfo, { name: "unieai-browser", version: BROWSER_VERSION });
   assert.match(future.result.instructions, /navigate.*snapshot or find.*refs.*new snapshot/s);
+  assert.match(future.result.instructions, /name tabs by their title and elements by their visible text/);
   assert.equal(negotiateVersion(undefined), "2025-06-18");
 });
 

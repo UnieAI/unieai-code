@@ -121,7 +121,20 @@ const STYLE = `
   /* Browser-level UI on any page, light or dark: a firm edge and a shadow towards the page. */
   border-bottom: 1px solid var(--u-border-strong);
   box-shadow: 0 2px 12px var(--u-shadow);
+  pointer-events: auto;
 }
+/*
+ * While picking: a pill with the page showing around it, so what sits at the
+ * top of a page (its own header, often what is meant) stays in reach. The
+ * host lets clicks through; only the pill takes them.
+ */
+.bar.compact {
+  width: auto; max-width: min(560px, calc(100vw - 16px)); margin: 8px auto 0;
+  border: 1px solid var(--u-border-strong); border-radius: 10px;
+}
+.bar.compact.bottom { margin: 0 auto 8px; border: 1px solid var(--u-border-strong); }
+.bar.compact .inner { padding: 6px 6px 6px 12px; flex-wrap: nowrap; }
+.bar.compact .text { flex: 0 1 auto; }
 .bar.bottom { border-bottom: 0; border-top: 1px solid var(--u-border-strong); box-shadow: 0 -2px 12px var(--u-shadow); }
 .inner { box-sizing: border-box; padding: 8px 12px 8px 16px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; }
 .who { display: inline-flex; align-items: center; gap: 6px; font-size: var(--u-fs-1); font-weight: 600; white-space: nowrap; flex: none; min-height: 30px; }
@@ -195,7 +208,7 @@ const HOST_RULES = [
   "transform: none",
   "opacity: 1",
   "visibility: visible",
-  "pointer-events: auto",
+  "pointer-events: none",
 ];
 const hostStyle = (position) => [...HOST_RULES, position === "bottom" ? "bottom: 0" : "top: 0"].map((rule) => `${rule} !important`).join("; ");
 
@@ -318,7 +331,7 @@ function buildBar(state) {
   shadow.append(el("style", { text: STYLE }));
   const inner = el("div", { class: "inner" });
   const name = labels.who ? `${labels.brand} · ${labels.who}` : labels.brand;
-  const bar = el("div", { class: "bar", role: "region", "aria-label": name }, [inner]);
+  const bar = el("div", { class: state.phase === "picking" ? "bar compact" : "bar", role: "region", "aria-label": name }, [inner]);
   shadow.append(bar);
   state.outline = el("div", { class: "outline" });
   shadow.append(state.outline);
@@ -387,7 +400,8 @@ function buildBar(state) {
   } else {
     // A note: the element is picked, an optional sentence goes with it.
     const submit = () => finish({ kind: "note", text: state.els.input.value, ref: state.picked.ref, description: state.picked.description });
-    actions = [input(labels.notePlaceholder, submit), cancel(labels.cancel), button("send", labels.send, false, submit)];
+    // It goes with the person's next message, not to the agent now: "Attach", not "Send".
+    actions = [input(labels.notePlaceholder, submit), cancel(labels.cancel), button("send", labels.attach || labels.send, false, submit)];
   }
   const wide = actions.some((node) => node.tagName === "INPUT");
   inner.append(el("div", { class: wide ? "actions wide" : "actions" }, [...actions, move]));
@@ -421,9 +435,11 @@ function pick(element) {
     return { done: true, ...picked };
   }
   state.picked = picked;
+  state.pickedEl = element;
   state.phase = "input";
   stopPagePicker();
   buildBar(state);
+  framePicked(state);
   // The person just clicked: the sentence is next.
   state.els.input?.focus();
   return { done: false, ...picked };
@@ -461,6 +477,35 @@ function startPagePicker() {
   };
 }
 
+/** While the note is typed, the picked element keeps its frame, so the person sees what the note is about. */
+function framePicked(state) {
+  // A full-width bar over the picked element would hide it and lay the frame over the bar's buttons:
+  // the bar goes to the other edge for this note (not kept as the person's choice).
+  const covered = (bar, rect) => rect.bottom > bar.top && rect.top < bar.bottom;
+  const element = state.pickedEl;
+  const bar = state.els.bar?.getBoundingClientRect();
+  if (bar && element?.isConnected && covered(bar, element.getBoundingClientRect())) {
+    state.position = state.position === "bottom" ? "top" : "bottom";
+    place(state);
+  }
+  const frame = () => {
+    const element = state.pickedEl;
+    if (!state.outline || !element?.isConnected) {
+      if (state.outline) state.outline.style.display = "none";
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    Object.assign(state.outline.style, { display: "block", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  };
+  frame();
+  window.addEventListener("scroll", frame, true);
+  window.addEventListener("resize", frame);
+  state.unframe = () => {
+    window.removeEventListener("scroll", frame, true);
+    window.removeEventListener("resize", frame);
+  };
+}
+
 function stopPagePicker() {
   if (ui?.pagePicker) {
     ui.pagePicker();
@@ -483,6 +528,7 @@ function teardown() {
   watchdog = null;
   if (!ui) return;
   stopPagePicker();
+  ui.unframe?.();
   window.removeEventListener("keydown", onKey, true);
   ui.host.remove();
   ui = null;

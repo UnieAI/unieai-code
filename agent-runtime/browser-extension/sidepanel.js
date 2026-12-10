@@ -45,7 +45,7 @@ import { createChannel } from "./sidepanel/channel.js";
 import { icon } from "./sidepanel/icons.js";
 import { parseMarkdown, renderMarkdown } from "./sidepanel/markdown.js";
 import { applyNotification, assignToTurns as assignWithoutTimes, groupRows, innerCommand, isSignInFailure, splitPointed, turnFromHistory, turnRows, toMs, userText } from "./sidepanel/transcript.js";
-import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, threadName, tildePath } from "./sidepanel/words.js";
+import { activityStep, browserCallStep, causeKey, commandStep, elapsed, fileStep, folderName, issueStep, relativeTime, shortUrl, spokenElement, threadName, tildePath } from "./sidepanel/words.js";
 
 const ARM_DELAY_MS = 800;
 const HISTORY_PAGE = 10;
@@ -273,11 +273,11 @@ function renderReady() {
   const blocked = blocker();
   let block;
   if (blocked) {
-    block = el("div", {}, [blockerBlock(blocked), state.threads.loaded && recent.length ? el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]) : null]);
+    block = el("div", {}, [blockerBlock(blocked), state.threads.loaded && recent.length ? el("section", { class: "group" }, [el("h2", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]) : null]);
   } else if (!state.threads.loaded && state.threads.loading) {
-    block = el("section", { class: "group" }, [el("h3", { text: t("panelRecent") }), skeletonRows(2)]);
+    block = el("section", { class: "group" }, [el("h2", { text: t("panelRecent") }), skeletonRows(2)]);
   } else if (state.threads.loaded && recent.length) {
-    block = el("section", { class: "group" }, [el("h3", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
+    block = el("section", { class: "group" }, [el("h2", { id: "recent-heading", text: t("panelRecent") }), el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading" }, recent.map((thread) => el("div", { role: "listitem" }, [threadRow(thread)])))]);
   } else {
     // Nothing to list (or nothing reachable yet): one quiet line, the composer below says the rest.
     block = el("div", { class: "empty" }, [el("h2", { class: "lead", text: t("panelLead") })]);
@@ -457,7 +457,8 @@ function browserRow(session) {
   const name = sessionName(session);
   const thread = session.thread ? threadById(session.thread) : null;
   const running = !session.stopped && (session.thread ? isRunning(session.thread) || thread?.status?.type === "active" : true);
-  const tabs = session.tabIds.length === 1 ? t("panelTabOne") : t("panelTabMany", session.tabIds.length);
+  const count = session.tabIds.length;
+  const tabs = count === 0 ? t("panelTabNone") : count === 1 ? t("panelTabOne") : t("panelTabMany", count);
   const action = session.stopped ? ["resume", "panelResume", "panelResumeLabel"] : ["stop", "panelStop", "panelStopLabel"];
   const open = thread
     ? el("button", { type: "button", class: "row-open", "data-focus": `open:${session.id}`, "aria-label": t("panelOpenLabel", name), onclick: () => openThread(thread.id) }, [el("div", { class: "name ellipsis", text: name, title: name })])
@@ -487,7 +488,7 @@ function renderSessions() {
   for (const card of waiting) state.shownCards.add(card.key);
   const groups = [];
   if (waiting.length) {
-    groups.push(el("section", { class: "group" }, [el("h3", { text: t("sessionsWaiting") }), el("div", { class: "cards" }, waiting.map((card) => {
+    groups.push(el("section", { class: "group" }, [el("h2", { text: t("sessionsWaiting") }), el("div", { class: "cards" }, waiting.map((card) => {
       const node = cardBlock(card, sessionCardNodes.get(card.key), { outside: true });
       sessionCardNodes.set(card.key, node);
       return node;
@@ -496,8 +497,10 @@ function renderSessions() {
   const browser = state.browserSessions;
   groups.push(
     el("section", { class: "group" }, [
-      el("h3", { id: "browser-heading", text: t("sessionsBrowser") }),
-      browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading" }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
+      el("h2", { id: "browser-heading", text: t("sessionsBrowser") }),
+      browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading", "aria-describedby": "browser-hint" }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
+      // What "Take back tabs" does, once under the list: it is not the composer's Stop, and the conversation stays.
+      browser.length ? el("p", { class: "group-hint", id: "browser-hint", text: t("panelStopHint") }) : null,
     ]),
   );
   let recent;
@@ -505,7 +508,7 @@ function renderSessions() {
   else if (state.threads.error) recent = listError(state.threads.error, () => loadThreads());
   else if (!state.threads.list.length) recent = el("p", { class: "empty-line", text: t("sessionsNoRecent") });
   else recent = el("div", { class: "list", role: "list", "aria-labelledby": "recent-heading-s" }, state.threads.list.map((thread) => el("div", { role: "listitem" }, [threadRow(thread, { lead: false })])));
-  groups.push(el("section", { class: "group" }, [el("h3", { id: "recent-heading-s", text: t("panelRecent") }), recent]));
+  groups.push(el("section", { class: "group" }, [el("h2", { id: "recent-heading-s", text: t("panelRecent") }), recent]));
   box.replaceChildren(...groups);
   renderThisTab();
   restoreFocus(focus);
@@ -805,9 +808,22 @@ function scrollToBottom() {
   stick = true;
 }
 
+/**
+ * An answered card whose step already says the decision: an allowed or
+ * refused command or change (its step carries the badge), or a tab handed
+ * over that the agent then took ("Took over your tab"). No line of
+ * its own then; the step says it.
+ */
+function foldedInto(turn, entries, card) {
+  if (!card.settled) return false;
+  if (card.kind === "approval") return Boolean(card.outcome?.decision && card.data.itemId && turn.items.some((item) => item.id === card.data.itemId));
+  if (card.kind === "permit" && card.data.kind === "tab" && card.outcome?.ok) return entries.some((entry) => entry.kind === "tab" && entry.args?.action === "useActive" && entry.status === "ok" && (entry.tabId == null || card.data.tab?.tabId == null || entry.tabId === card.data.tab.tabId));
+  return false;
+}
+
 function renderTurn(section, turn, { entries, cards }) {
   const current = state.current;
-  const rows = turnRows(turn, entries, { cards });
+  const rows = turnRows(turn, entries, { cards: cards.filter((card) => !foldedInto(turn, entries, card)) });
   const blocks = groupRows(rows);
   // The one-time line under the first task started here.
   if (current.keepGoingTurn === turn.id) {
@@ -892,12 +908,29 @@ function userBlock(block, node) {
   const sig = `${block.text}`;
   if (node?._sig === sig) return node;
   const { refs, text } = splitPointed(block.text);
-  const fresh = el("div", { class: "you" }, [
-    ...refs.map((ref) => el("div", { class: "ref" }, [icon("point", 12), el("span", { class: "ellipsis", text: ref.said ? `${ref.description} · ${ref.said}` : ref.description })])),
-    el("div", { class: "you-text", text }),
-  ]);
+  const fresh = el("div", { class: "you" }, [refs.length ? el("div", { class: "refs" }, pointedRows(refs)) : null, el("div", { class: "you-text", text })]);
   fresh._sig = sig;
   return fresh;
+}
+
+/**
+ * What the person pointed at, one row each: the thing in words, their note
+ * under it, and the page's title when the picks come from more than one tab.
+ */
+function pointedRows(refs) {
+  const tabs = new Set(refs.map((ref) => ref.tabId ?? ref.page ?? null));
+  const showPage = tabs.size > 1;
+  return refs.map((ref) => {
+    const what = spokenElement(ref.description);
+    const page = showPage && ref.page ? ref.page : "";
+    return el("div", { class: "ref" }, [
+      icon("point", 12),
+      el("div", { class: "grow" }, [
+        el("div", { class: "ref-what ellipsis", title: page ? `${what} · ${page}` : what }, [document.createTextNode(what), page ? el("span", { class: "ref-page", text: ` · ${page}` }) : null]),
+        ref.said ? el("div", { class: "ref-said", text: ref.said }) : null,
+      ]),
+    ]);
+  });
 }
 
 function agentBlock(block, node) {
@@ -919,7 +952,9 @@ function approvalOf(item) {
   for (const card of state.cards.values()) {
     if (card.kind !== "approval" || !item?.id || card.data.itemId !== item.id) continue;
     if (!card.settled) return "waiting";
-    return card.outcome?.decision === "decline" || card.outcome?.decision === "cancel" ? "declined" : null;
+    const decision = card.outcome?.decision;
+    if (decision === "decline" || decision === "cancel") return "declined";
+    return decision === "accept" ? "allowed" : decision === "acceptForSession" ? "allowedSession" : null;
   }
   return null;
 }
@@ -933,6 +968,7 @@ function stepRowsFor(row) {
   else if (row.kind === "file") step = fileStep(row.item, row.change, { approval: approvalOf(row.item) });
   else if (row.kind === "browser") step = browserCallStep(row.item);
   else if (row.kind === "working") step = { icon: null, verb: t("stepWorking"), target: "", running: true, since: row.since };
+  else if (row.kind === "card") step = settledStep(row.card);
   else return [];
   const expandable = Boolean(step.details && (step.details.text || step.details.lines?.length || step.details.diff));
   const open = expandable && state.current.expanded.has(row.key);
@@ -946,7 +982,8 @@ function renderStepRow(row, node) {
     const sig = JSON.stringify(row.output);
     if (node?._sig === sig) return node;
     const box = el("div", { class: "output", id: `out-${cssId(row.key)}` });
-    if (row.output.lines) box.append(...row.output.lines.map((line) => el("div", { text: line })));
+    if (row.output.card) box.classList.add("answered");
+    if (row.output.lines) box.append(...row.output.lines.map((line, index) => el("div", { class: row.output.card && index === 0 ? "q" : null, text: line })));
     else if (row.output.diff) box.append(...diffLines(row.output.diff));
     else box.textContent = row.output.text;
     box._sig = sig;
@@ -967,7 +1004,8 @@ function renderStepRow(row, node) {
     parts.push(icon("right", 12, `chev${row.open ? " open" : ""}`));
     fresh = el("button", {
       type: "button",
-      class: `step expandable${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}`,
+      class: `step expandable${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}${step.answered ? " settled" : ""}`,
+      "data-card": step.answered ? row.key : null,
       "aria-expanded": row.open ? "true" : "false",
       "aria-controls": row.open ? `out-${cssId(row.key)}` : null,
       "data-focus": `step:${row.key}`,
@@ -981,7 +1019,7 @@ function renderStepRow(row, node) {
       },
     }, parts);
   } else {
-    fresh = el("div", { class: `step${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}` }, parts);
+    fresh = el("div", { class: `step${step.running ? " running" : ""}${step.waiting ? " waiting" : ""}${step.failed ? " failed" : ""}${step.answered ? " settled" : ""}`, "data-card": step.answered ? row.key : null }, parts);
   }
   fresh._sig = sig;
   if (node && document.activeElement === node) queueMicrotask(() => fresh.focus({ preventScroll: true }));
@@ -1075,6 +1113,40 @@ function arm(node) {
   else setTimeout(() => node.classList.add("armed"), left);
 }
 
+/** What a card was about, for its answered line and that line's details. */
+function cardSubject(card) {
+  const { kind, data } = card;
+  if (kind === "permit" && data.kind === "site") {
+    const site = data.host ?? data.origin ?? "";
+    return { question: t("cardSiteTitle"), name: site, lines: [site, siteExtras(data.origin ?? "").text].filter(Boolean) };
+  }
+  if (kind === "permit") {
+    const title = data.tab?.title || data.host || shortUrl(data.tab?.url ?? "");
+    return { question: t("cardTabTitle"), name: title, lines: [data.tab?.title, data.host || shortUrl(data.tab?.url ?? "")].filter(Boolean) };
+  }
+  if (kind === "approval" && data.method !== "item/tool/requestUserInput") {
+    const command = data.method === "item/commandExecution/requestApproval";
+    const subject = command ? innerCommand(data.command ?? "") : tildePath(data.grantRoot ?? "");
+    return { question: t(command ? "cardCommandTitle" : "cardFileTitle"), name: subject, lines: [command ? `$ ${subject}` : subject, data.cwd ? t("cardCommandIn", tildePath(data.cwd)) : ""].filter(Boolean) };
+  }
+  const question = kind === "approval" ? data.questions?.[0]?.question || data.questions?.[0]?.header || t("cardQuestionTitle") : data.message ?? "";
+  return { question, name: question, lines: [] };
+}
+
+/** An answered card as a step: the decision and what it was about, with the question and its details when opened. */
+function settledStep(card) {
+  const subject = cardSubject(card);
+  const outcome = card.outcome ?? {};
+  const short = String(subject.name ?? "").replace(/\s+/g, " ").trim();
+  let verb;
+  if (outcome.how === "elsewhere") verb = t("doneElsewhere", short);
+  else if (outcome.how === "gone") verb = t("doneGone", short);
+  else if (card.kind === "permit" && card.data.kind === "site") verb = t({ session: "doneSiteSession", always: "doneSiteAlways", deny: "doneSiteNo" }[outcome.choice] ?? "doneSiteSession", short);
+  else if (card.kind === "permit") verb = t(outcome.ok === false ? "doneTabNo" : "doneTabYes", short);
+  else verb = outcome.text ?? t("outcomeElsewhere");
+  return { icon: outcome.ok === false ? "x" : "check", verb, target: "", running: false, failed: false, answered: true, details: { card: true, lines: [subject.question, ...subject.lines] } };
+}
+
 const outcomeLine = (ok, text) => el("div", { class: "done" }, [icon(ok ? "check" : "x", 14), el("span", { class: "ellipsis", text, title: text })]);
 
 function choiceButton(card, { label, choice, primary = false, push = false, guarded = true, run }) {
@@ -1143,9 +1215,9 @@ function cardElement(card, { outside = false } = {}) {
   if (outside && from && kind !== "permit") parts.push(el("p", { class: "from", text: t("cardFrom", from) }));
 
   if (card.settled) {
-    parts.push(outcomeLine(card.outcome?.ok !== false, card.outcome?.text ?? t("outcomeElsewhere")));
-    const node = el("div", { class: "card settled", role: "group", "aria-labelledby": titleId, "data-card": card.key }, parts);
-    return node;
+    // Answered: one quiet line that names what was decided; the question itself stays a hover away.
+    const step = settledStep(card);
+    return el("div", { class: "card settled", "data-card": card.key, title: step.details.lines.join("\n") }, [outcomeLine(card.outcome?.ok !== false, step.verb), from ? el("p", { class: "from", text: t("cardFrom", from) }) : null]);
   }
 
   if (kind === "permit" && data.kind === "site") {
@@ -1153,7 +1225,7 @@ function cardElement(card, { outside = false } = {}) {
     const extras = siteExtras(data.origin ?? "");
     parts.push(el("div", { class: "detail host" }, [el("div", { text: data.host ?? data.origin }), extras.text ? el("div", { class: extras.insecure ? "extra warn" : "extra muted", text: extras.text }) : null]));
     parts.push(el("p", { class: "reason", text: t("permitSiteBody") }));
-    const answer = (choice, label) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice !== "deny", text: `${label} · ${data.host ?? data.origin}` });
+    const answer = (choice, label) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice !== "deny", choice, text: `${label} · ${data.host ?? data.origin}` });
     parts.push(
       el("div", { class: "actions" }, [
         choiceButton(card, { label: t("permitAllowSession"), choice: "session", primary: true, run: answer("session", t("permitAllowSession")) }),
@@ -1178,7 +1250,7 @@ function cardElement(card, { outside = false } = {}) {
       ]),
     );
     parts.push(el("p", { class: "reason", text: t("permitTabBody") }));
-    const answer = (choice) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice === "yes", text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") });
+    const answer = (choice) => () => call("permit.answer", { id: data.id, choice }).then((ok) => ok && { ok: choice === "yes", choice, text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") });
     parts.push(el("div", { class: "actions" }, [choiceButton(card, { label: t("permitTabYes"), choice: "yes", primary: true, run: answer("yes") }), choiceButton(card, { label: t("permitTabNo"), choice: "no", push: true, run: answer("no") })]));
   } else if (kind === "approval" && data.method !== "item/tool/requestUserInput") {
     guarded = true;
@@ -1359,14 +1431,15 @@ function renderComposer() {
   const running = mode === "running";
   field.placeholder = running ? t("composerMore") : mode === "new" ? t("composerNew") : t("composerAsk");
   field.setAttribute("aria-label", field.placeholder);
-  $("#send").classList.toggle("hidden", running);
+  // While it works, the same arrow adds the typed text to the running task (turn.steer); Stop sits before it.
+  $("#send").setAttribute("aria-label", t(running ? "composerSteer" : "composerSend"));
+  $("#send").title = t(running ? "composerSteer" : "composerSend");
   // Nothing can be sent while the ready view says why (blockerBlock); the line above Send says what to do.
   const blocked = mode === "new" && Boolean(blocker());
   $("#send").disabled = blocked;
   if (blocked) $("#send").setAttribute("aria-describedby", "blocker");
   else $("#send").removeAttribute("aria-describedby");
   $("#stop").classList.toggle("hidden", !running);
-  $("#steer").classList.toggle("hidden", !running);
   // The folder: a menu before the session starts; after, its name, which says how to change it (the engine
   // keeps a thread's folder for its whole life).
   const cwd = mode === "new" ? state.folder : state.current?.thread?.cwd ?? threadById(state.current?.threadId)?.cwd ?? null;
@@ -1430,11 +1503,15 @@ function renderAttachments() {
   const box = $("#attachments");
   const key = state.view === "thread" || state.view === "ready" ? notesKey() : null;
   const notes = key ? state.notes.get(key) ?? [] : [];
+  const manyTabs = new Set(notes.map((note) => note.tabId ?? note.url)).size > 1;
   box.replaceChildren(
     ...notes.map((note, index) =>
       el("div", { class: "attach" }, [
         icon("point", 14),
-        el("div", { class: "grow" }, [el("div", { class: "t ellipsis", text: note.description || note.line, title: note.description }), note.url ? el("div", { class: "muted ellipsis", text: shortUrl(note.url), title: note.url }) : null, note.text ? el("div", { class: "ellipsis", text: note.text }) : null]),
+        el("div", { class: "grow" }, [
+          el("div", { class: "t ellipsis", title: note.url || null }, [document.createTextNode(spokenElement(note.description)), manyTabs && (note.title || note.url) ? el("span", { class: "ref-page", text: ` · ${note.title || shortUrl(note.url)}` }) : null]),
+          note.text ? el("div", { class: "said ellipsis", text: note.text, title: note.text }) : null,
+        ]),
         el("button", {
           type: "button",
           class: "icon",
@@ -1955,15 +2032,15 @@ function onApproval(data) {
       const decision = data.answer.decision;
       const label = { accept: card.data.method === "item/commandExecution/requestApproval" ? t("cardRun") : t("cardAllow"), acceptForSession: t("cardAllowSession"), decline: t("cardDont"), cancel: t("cardDont") }[decision];
       settleCard(key, { ok: decision.startsWith("accept"), decision, text: label });
-    } else if (data.reason === "answered" && data.answer?.answers) settleCard(key, { ok: true, text: t("outcomeElsewhere") });
-    else settleCard(key, { ok: data.reason === "answered", text: data.reason === "answered" ? t("outcomeElsewhere") : t("outcomeGone") });
+    } else if (data.reason === "answered" && data.answer?.answers) settleCard(key, { ok: true, how: "elsewhere", text: t("outcomeElsewhere") });
+    else settleCard(key, { ok: data.reason === "answered", how: data.reason === "answered" ? "elsewhere" : "gone", text: data.reason === "answered" ? t("outcomeElsewhere") : t("outcomeGone") });
   }
 }
 
 function permitChoiceText(request, choice) {
-  if (request.kind === "tab") return { ok: choice === "yes", text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") };
+  if (request.kind === "tab") return { ok: choice === "yes", choice, text: t(choice === "yes" ? "outcomeTabYes" : "outcomeTabNo") };
   const label = { session: t("permitAllowSession"), always: t("permitAllowAlways"), deny: t("permitDeny") }[choice] ?? t("outcomeElsewhere");
-  return { ok: choice !== "deny", text: `${label} · ${request.host ?? request.origin}` };
+  return { ok: choice !== "deny", choice, text: `${label} · ${request.host ?? request.origin}` };
 }
 
 function syncPermits(pending, answered = []) {
@@ -1976,7 +2053,7 @@ function syncPermits(pending, answered = []) {
   for (const card of state.cards.values()) {
     if (card.kind !== "permit" || card.settled || live.has(card.key)) continue;
     const choice = answered.find((entry) => entry.id === card.id)?.choice;
-    settleCard(card.key, choice ? permitChoiceText(card.data, choice) : { ok: false, text: t("outcomeGone") });
+    settleCard(card.key, choice ? permitChoiceText(card.data, choice) : { ok: false, how: "gone", text: t("outcomeGone") });
   }
 }
 
@@ -1990,21 +2067,21 @@ function onAsks(data) {
     if (!card || card.settled) return;
     const outcome = data.outcome ?? {};
     const text =
-      outcome.kind === "continue" ? t("bannerContinue") : outcome.kind === "text" ? t("outcomeAnswered", outcome.text ?? "") : outcome.kind === "picked" ? t("outcomePicked", outcome.description ?? "") : outcome.kind === "cancel" ? t("bannerCannot") : t("outcomeGone");
-    settleCard(key, { ok: ["continue", "text", "picked"].includes(outcome.kind), text });
+      outcome.kind === "continue" ? t("bannerContinue") : outcome.kind === "text" ? t("outcomeAnswered", outcome.text ?? "") : outcome.kind === "picked" ? t("outcomePicked", spokenElement(outcome.description)) : outcome.kind === "cancel" ? t("bannerCannot") : t("outcomeGone");
+    settleCard(key, { ok: ["continue", "text", "picked"].includes(outcome.kind), how: ["continue", "text", "picked", "cancel"].includes(outcome.kind) ? null : "gone", text });
   }
 }
 
 function syncAsks(asks) {
   const live = new Set(asks.map((ask) => `ask:${ask.id}`));
   for (const ask of asks) addCard("ask", ask.id, ask, ask.threadId ?? threadOfSession(ask.sessionId));
-  for (const card of state.cards.values()) if (card.kind === "ask" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, text: t("outcomeGone") });
+  for (const card of state.cards.values()) if (card.kind === "ask" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, how: "gone", text: t("outcomeGone") });
 }
 
 function syncApprovals(approvals) {
   const live = new Set(approvals.map((approval) => `approval:${approval.requestId}`));
   for (const approval of approvals) addCard("approval", approval.requestId, approval, approval.threadId);
-  for (const card of state.cards.values()) if (card.kind === "approval" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, text: t("outcomeGone") });
+  for (const card of state.cards.values()) if (card.kind === "approval" && !card.settled && !live.has(card.key)) settleCard(card.key, { ok: false, how: "gone", text: t("outcomeGone") });
 }
 
 function onNote(data) {
@@ -2213,17 +2290,18 @@ function wire() {
       newConversation();
     }
   });
-  $("#open-sessions").addEventListener("click", () => {
+  $("#open-sessions").addEventListener("click", (event) => {
     refreshActiveTab();
-    // Sessions started elsewhere (a terminal) since the list was loaded show up; this also starts UnieAI Code if need be.
+    // Conversations started elsewhere (a terminal) since the list was loaded show up; this also starts UnieAI Code if need be.
     loadThreads();
     setView("sessions");
-    $("#back").focus();
+    // The button pressed goes away with the view. From the keyboard, focus goes on to Back; a pointer press leaves it
+    // where it falls, since a scripted focus would draw the keyboard ring for a mouse user.
+    if (event.detail === 0) $("#back").focus();
   });
   $("#new").addEventListener("click", () => newConversation());
   $("#settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
   $("#send").addEventListener("click", () => submit());
-  $("#steer").addEventListener("click", () => submit());
   $("#stop").addEventListener("click", (event) => stopTurn(event.currentTarget));
   $("#folder").addEventListener("click", () => ($("#folder-menu").classList.contains("hidden") ? openFolderMenu() : closeFolderMenu({ focus: true })));
   $("#point").addEventListener("click", async (event) => {

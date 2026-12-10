@@ -89,6 +89,7 @@ const labels = (who = "") => ({
   continue: msg("bannerContinue"),
   cannot: msg("bannerCannot"),
   send: msg("bannerSend"),
+  attach: msg("bannerAttach"),
   cancel: msg("bannerCancel"),
   pickHint: msg("bannerPickHint"),
   pointedAt: msg("bannerPointedAt"),
@@ -149,8 +150,16 @@ export function pruneNotes(isOpen) {
 
 const quote = (text) => `"${String(text).replace(/\s+/g, " ").trim().slice(0, MAX_TEXT)}"`;
 
-function addNote(session, tabId, { ref, description, text }) {
-  const where = session.tabIds.size > 1 ? ` in tab ${tabId}` : "";
+/** A tab title inside the note line: one line, no double quotes (the line's own delimiter), cut short. */
+const titleForLine = (title) => String(title ?? "").replace(/["\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+/**
+ * The note line names the tab (id for the tools, title for the person and
+ * for talking about it), so picks from several tabs stay apart.
+ */
+async function addNote(session, tabId, { ref, description, text }) {
+  const title = titleForLine(await chrome.tabs.get(tabId).then((tab) => tab.title, () => ""));
+  const where = ` in tab ${tabId}${title ? ` ("${title}")` : ""}`;
   const said = String(text ?? "").trim();
   const line = `The user pointed at ${description || "an element"} [ref=${ref}]${where}${said ? ` and wrote: ${quote(said)}` : "."}`;
   const list = notes.get(session.id) ?? [];
@@ -396,7 +405,7 @@ export async function startPointing(tabId) {
   const run = runBanner(tabId, { mode: "note", message: "", who: whoOf(session), sessionId: session.id, timeoutMs: NOTE_PICK_MS, signal: session.controller.signal, onShown: shownNow });
   run.then(
     (answer) => {
-      if (answer.kind === "note" && answer.ref) addNote(session, tabId, answer);
+      if (answer.kind === "note" && answer.ref) return addNote(session, tabId, answer);
     },
     () => {},
   );
