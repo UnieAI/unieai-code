@@ -21,6 +21,8 @@ test("macOS: an NSOpenPanel for folders from osascript's JavaScript, brought for
   }
   assert.equal(MAC_SCRIPT.split("activateIgnoringOtherApps").length, 2, "activated once, after the panel exists");
   assert.match(MAC_SCRIPT, /canChooseDirectories = true/);
+  // Shown before runModal, the panel is not centered for us.
+  assert.ok(MAC_SCRIPT.indexOf("panel.center;") > 0 && MAC_SCRIPT.indexOf("panel.center;") < MAC_SCRIPT.indexOf("panel.makeKeyAndOrderFront"), "centered before it is shown");
   // AppleScript's `activate` costs about two seconds before the dialog shows; another app's activation needs permission.
   assert.doesNotMatch(MAC_SCRIPT, /System Events|\bactivate\b(?!IgnoringOtherApps)/);
   // The folder is never spliced into the script.

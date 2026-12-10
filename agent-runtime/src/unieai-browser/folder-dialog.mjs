@@ -114,6 +114,8 @@ function run(argv) {
   // Above the browser, which is another app's window and would otherwise cover it.
   panel.level = $.NSModalPanelWindowLevel;
   $.NSApp.activateIgnoringOtherApps(true);
+  // A panel shown before runModal keeps its initial frame, which lies partly below the screen; runModal centers only a panel it shows itself.
+  panel.center;
   panel.makeKeyAndOrderFront(null);
   if (panel.runModal != $.NSModalResponseOK) return "";
   var chosen = panel.URL.isNil() ? panel.directoryURL : panel.URL;
