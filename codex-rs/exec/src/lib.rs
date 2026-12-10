@@ -14,6 +14,7 @@ pub(crate) mod event_processor_with_jsonl_output;
 pub(crate) mod exec_events;
 mod mcp_log_filter;
 mod remote;
+mod unieai_engine;
 mod worktree;
 
 pub use cli::Cli;
@@ -234,6 +235,7 @@ impl RequestIdSequencer {
 
 struct ExecRunArgs {
     in_process_start_args: InProcessClientStartArgs,
+    engine: unieai_engine::ExecEngine,
     state_db: Option<StateDbHandle>,
     command: Option<ExecCommand>,
     config: Config,
@@ -760,6 +762,25 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         .await;
     }
 
+    // The engine the interactive CLI would use: uac (Rabi Harness) unless the
+    // user chose codex, and always uac for an account codex cannot serve.
+    let engine = unieai_engine::choose_exec_engine(
+        &codex_home,
+        codex_app_server_client::unieai_uac::resolve_engine(&codex_home),
+        &config.model_provider_id,
+        unieai_engine::uac_unsupported_option(
+            matches!(command, Some(ExecCommand::Review(_))),
+            output_schema_path.is_some(),
+            !overrides.additional_writable_roots.is_empty(),
+            cyber_access_program.is_some(),
+        ),
+    )
+    .map_err(anyhow::Error::msg)?;
+    #[allow(clippy::print_stderr)]
+    if let Some(note) = &engine.note {
+        eprintln!("note: {note}");
+    }
+
     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         codex_core::otel_init::build_provider(
             &config,
@@ -879,6 +900,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     };
     run_exec_session(ExecRunArgs {
         in_process_start_args,
+        engine,
         state_db,
         command,
         config,
@@ -946,6 +968,7 @@ async fn load_bootstrap_config_or_exit(
 async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     let ExecRunArgs {
         in_process_start_args,
+        engine,
         state_db,
         command,
         config,
@@ -1127,13 +1150,20 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         .transpose()?;
 
     let mut request_ids = RequestIdSequencer::new();
-    let client = AppServerClient::InProcess(
-        InProcessAppServerClient::start(in_process_start_args)
-            .await
-            .map_err(|err| {
-                anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
-            })?,
-    );
+    let client = match connect_uac_engine(&config.codex_home, &engine).await? {
+        Some(client) => client,
+        None => AppServerClient::InProcess(
+            InProcessAppServerClient::start(in_process_start_args)
+                .await
+                .map_err(|err| {
+                    anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
+                })?,
+        ),
+    };
+    let on_uac = matches!(client, AppServerClient::Remote(_));
+    // The uac server's own threads are not in the codex state db: look them
+    // up through it instead.
+    let state_db = if on_uac { None } else { state_db };
 
     // An overridden endpoint may supply credentials upstream. Only reject a
     // confirmed missing login for the built-in provider's default endpoint.
@@ -1188,18 +1218,25 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             )
             .await
             .map_err(anyhow::Error::msg)?;
-            let AppServerClient::InProcess(embedded_client) = &client else {
-                unreachable!("local exec uses an embedded app-server");
-            };
             let thread_id = ThreadId::from_string(&response.thread.id)
                 .map_err(|err| anyhow::anyhow!("invalid resumed thread id: {err}"))?;
-            let permissions = embedded_client.thread_permissions(thread_id).await?;
+            let (profile, workspace_roots) = match &client {
+                AppServerClient::InProcess(embedded_client) => {
+                    let permissions = embedded_client.thread_permissions(thread_id).await?;
+                    (permissions.profile, permissions.workspace_roots)
+                }
+                // The uac server applies the thread's own -s; report this launch's.
+                _ => (
+                    config.permissions.effective_permission_profile(),
+                    config.effective_workspace_roots(),
+                ),
+            };
             let session_configured =
-                session_configured_from_thread_resume_response(&response, permissions.profile)
+                session_configured_from_thread_resume_response(&response, profile)
                     .map_err(anyhow::Error::msg)?;
             // Resume already chose the cwd and environments, including any explicit -C.
             first_turn_cwd = None;
-            resumed_workspace_roots = Some(permissions.workspace_roots);
+            resumed_workspace_roots = Some(workspace_roots);
             if !overrides.additional_writable_roots.is_empty() {
                 let mut roots = response
                     .runtime_workspace_roots
@@ -1216,7 +1253,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 .unwrap_or(false);
             (response.thread.history_mode, session_configured)
         } else {
-            let response = start_thread(&client, &mut request_ids, &config, &thread_source)
+            let response = start_thread(&client, &mut request_ids, &config, &thread_source, on_uac)
                 .await
                 .map_err(anyhow::Error::msg)?;
             let session_configured =
@@ -1308,7 +1345,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             .unwrap_or(false);
         (response.thread.history_mode, session_configured)
     } else {
-        let response = start_thread(&client, &mut request_ids, &config, &thread_source)
+        let response = start_thread(&client, &mut request_ids, &config, &thread_source, on_uac)
             .await
             .map_err(anyhow::Error::msg)?;
         let session_configured = session_configured_from_thread_start_response(&response, &config)
@@ -1457,10 +1494,8 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             )
             .await
             .map_err(anyhow::Error::msg)?;
-            if summary_after_turn_start {
-                let AppServerClient::InProcess(embedded_client) = &client else {
-                    unreachable!("local exec uses an embedded app-server");
-                };
+            if summary_after_turn_start && let AppServerClient::InProcess(embedded_client) = &client
+            {
                 let permissions = embedded_client
                     .thread_permissions(primary_thread_id)
                     .await?;
@@ -1510,7 +1545,11 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         ExecTurn {
             thread_id: primary_thread_id.to_string(),
             turn_id: task_id,
-            ephemeral: config.ephemeral,
+            // No backfill from the uac server's history: it rebuilds items
+            // from rabi's log under new ids, so the turn's last message came
+            // out twice. Its socket does not drop live items, which is what
+            // the backfill recovers on the embedded engine.
+            ephemeral: config.ephemeral || on_uac,
             history_mode,
         },
         event_processor,
@@ -1518,6 +1557,60 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         interrupt_rx,
     )
     .await
+}
+
+/// A connection to the uac (Rabi Harness) server when this exec runs on it,
+/// starting the server if needed; None for the embedded codex engine.
+///
+/// A uac that does not start sends the run to codex when the account can use
+/// codex, as the TUI does; otherwise it is the error, said plainly.
+async fn connect_uac_engine(
+    codex_home: &Path,
+    engine: &unieai_engine::ExecEngine,
+) -> anyhow::Result<Option<AppServerClient>> {
+    use codex_app_server_client::RemoteAppServerClient;
+    use codex_app_server_client::RemoteAppServerConnectArgs;
+    use codex_app_server_client::unieai_uac;
+
+    if engine.engine != unieai_uac::EngineKind::Uac {
+        return Ok(None);
+    }
+    let uac = unieai_uac::EngineKind::Uac.display_name();
+    let connected = match unieai_uac::ensure_uac_server(codex_home).await {
+        Ok(socket) => RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
+            required_human_approval: false,
+            endpoint: unieai_uac::uac_endpoint(socket),
+            client_name: "codex_exec".to_string(),
+            client_version: env!("CARGO_PKG_VERSION").to_string(),
+            experimental_api: true,
+            mcp_server_openai_form_elicitation: false,
+            opt_out_notification_methods: Vec::new(),
+            channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
+        })
+        .await
+        .map_err(|err| {
+            std::io::Error::other(format!("could not connect to the {uac} server: {err}"))
+        }),
+        Err(err) => Err(err),
+    };
+    match (connected, &engine.codex_unavailable) {
+        (Ok(client), _) => Ok(Some(AppServerClient::Remote(client))),
+        (Err(err), Some(reason)) => anyhow::bail!(
+            "This account runs on the uac engine ({uac}), which did not start: {} \
+             The codex engine cannot be used instead: {reason}",
+            unieai_uac::uac_failure_details(codex_home, &err)
+        ),
+        (Err(err), None) => {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!(
+                    "warning: {}",
+                    unieai_uac::uac_unavailable_warning(codex_home, &err)
+                );
+            }
+            Ok(None)
+        }
+    }
 }
 
 struct ExecTurn {
@@ -1701,8 +1794,14 @@ async fn start_thread(
     request_ids: &mut RequestIdSequencer,
     config: &Config,
     thread_source: &ThreadSource,
+    on_uac: bool,
 ) -> Result<ThreadStartResponse, String> {
     let mut params = thread_start_params_from_config(config, thread_source);
+    if on_uac {
+        // The uac server fixes a thread's working directory when it starts
+        // it; without one it would use its own.
+        params.cwd = Some(config.cwd.to_string_lossy().to_string());
+    }
     loop {
         match client
             .request_typed(ClientRequest::ThreadStart {
