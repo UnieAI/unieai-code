@@ -324,6 +324,8 @@ export const withBrowserContext = (text, tab) => `${text}\n\n${browserContext(ta
 /** The person's own text: the context block (or the start of one, in a cut preview) taken off. */
 export function stripBrowserContext(text) {
   if (typeof text !== "string") return text;
+  // The server prefixes a message steered into a running turn with a bracketed note for the model.
+  text = text.replace(/^\[Sent while you were working\.[^\]]*\]\s*/, "");
   const whole = text.trimEnd().endsWith(CONTEXT_CLOSE);
   const at = whole ? text.lastIndexOf(`\n\n${CONTEXT_OPEN}\n`) : text.indexOf(`\n\n${CONTEXT_OPEN}`);
   if (at !== -1) return text.slice(0, at);

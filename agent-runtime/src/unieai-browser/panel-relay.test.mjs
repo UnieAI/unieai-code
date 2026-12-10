@@ -701,3 +701,10 @@ test("point.session refuses a thread whose browser tools come from config.toml",
   const started = await call("thread.start", { cwd: work });
   await assert.rejects(call("point.session", { threadId: started.thread.id }), (error) => error.code === "browser_tools_elsewhere");
 });
+
+test("a steered message shows without the note the server puts before it for the model", async () => {
+  const { stripBrowserContext } = await import("./panel-relay.mjs");
+  assert.equal(stripBrowserContext("[Sent while you were working. Before you act on it, decide. If not, finish the step you are on before you start it.]\n點擊網頁的研究"), "點擊網頁的研究");
+  assert.equal(stripBrowserContext("[Sent while you were working. x]\nhi\n\n<browser_context>\na\n</browser_context>"), "hi");
+  assert.equal(stripBrowserContext("[note] kept"), "[note] kept");
+});
