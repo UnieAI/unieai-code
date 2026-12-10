@@ -20,7 +20,7 @@ through a browser extension. Four parts take part:
 ```
 
 The toolbar button opens the extension's side panel, where the user starts
-and follows sessions, stops and resumes the ones using the browser, hands a
+and follows sessions, stops them, pauses and resumes a terminal's browser use, hands a
 tab over and answers the agent's questions. The panel's channel to the app
 server runs through the same native host; it is described in
 `browser-sidepanel.md`.
@@ -278,8 +278,8 @@ A session is one MCP client connection: one agent session. The extension
 keeps, per session, the client it came from (`name`, `label`,
 `allowOrigins`, and `thread` when given), the tabs it may touch, which of them is *current* (the
 default target when a tool gives no `tab_id`), and a tab group that holds
-them. The group is titled `UnieAI` (blue); paused, `UnieAI · 已暫停`
-(`UnieAI · Paused`, grey). The tab strip shows up in screen shares, so it
+them. The group is titled `UnieAI` (blue); a paused terminal session's,
+`UnieAI · 已暫停` (`UnieAI · Paused`, grey). The tab strip shows up in screen shares, so it
 carries no conversation text unless it is needed: only while more than one
 session holds tabs does each add its conversation's name as the side panel
 shows it (sent with `sessions.names`; a terminal agent without a conversation
@@ -303,21 +303,34 @@ session ungroups its tabs.
   `Log.enable`, `Emulation.setFocusEmulationEnabled({ enabled: true })` (the
   page behaves as focused while the user works in another window).
 - When the session closes the debugger is detached and the tabs stay open.
-- When the user cancels debugging from Chrome's infobar
-  (`onDetach` reason `canceled_by_user`) the session is *paused*: every
-  later request answers `stopped_by_user` until the user resumes it from the
-  side panel. The panel's Pause and the page's own Pause do the same. The
-  message tells the model the person paused it, to resume it in the side
-  panel, not to try again, and to say so.
+- Pause is for a terminal's session only (`sessions.isPanelConversation`
+  false). When the user cancels debugging from Chrome's infobar
+  (`onDetach` reason `canceled_by_user`) a terminal's session is *paused*:
+  every later request answers `stopped_by_user` until the user resumes it
+  from the side panel. The panel's Pause and the page's own Pause do the same.
+  The message tells the model the person paused it, to resume it in the side
+  panel, not to try again, and to say so. A session serving a side-panel
+  conversation (the host's own, or config.toml's server bound to one of the
+  panel's threads, which the worker learns from the relay's `state`) is never
+  paused: the infobar and the page's Stop end its running calls
+  (`cancelled`) and interrupt its turn (`turn.interrupt`, as the composer's
+  Stop), and nothing is refused afterwards.
 - While a session acts in a tab, the page shows it (`src/indicator.js`,
-  `page/user-ui.js` `agentUi`): a hairline frame around the viewport, a label
-  at the bottom ("UnieAI Code 正在操作") with Pause, and the agent's pointer
-  (an arrow tagged "UnieAI") moved to where it clicks or types before the
-  input is sent. It lives in a closed shadow root in the `unieai_code` world,
+  `page/user-ui.js` `agentUi`), in one fixed accent whatever the page's
+  theme, `#ff5f1f` (3.0:1 against white, 6.9:1 against black; on a mid-grey
+  page a dark keyline inside the band carries the edge): a 4 px solid band
+  around the viewport with a soft inward glow that breathes (1.6 s) while an
+  action is in flight and holds still between actions; a label at the bottom
+  centre, 44 px high, in the accent with near-black text (#1a0e05, 6.2:1),
+  "UnieAI Code 正在操作", with one button, 停止 (Stop) for a side-panel
+  conversation and 暫停 (Pause) for a terminal's; and the agent's pointer (a
+  26 × 32 px accent arrow with a dark outline, tagged "UnieAI", and a 40 px
+  ring on a click) moved to where it clicks or types before the input is
+  sent. It lives in a closed shadow root in the `unieai_code` world,
   on a host marked `data-unieai-ui` and `data-unieai-pass` (snapshots and
   hit tests skip it), with `pointer-events: none` everywhere but the label;
   for 1.2 s after each pointer move the label lets input through too, so the
-  agent's own click lands on the page. Pause takes only a real pointer click,
+  agent's own click lands on the page. The button takes only a real pointer click,
   800 ms after the label appears, and reaches the worker through a CDP binding
   added to that world, so the page cannot press it. A page that removes or
   restyles the host gets it back (at most ten times a second). The worker
@@ -325,8 +338,8 @@ session ungroups its tabs.
   acted in the last 30 s (1.5 s after its turn ends in the panel); it is
   taken down before the debugger detaches on pause, take-back or session end,
   and is never shown on a page the policy refuses. It is hidden during the
-  agent's own screenshots. Honours `prefers-reduced-motion`; the label takes
-  the page's lightness.
+  agent's own screenshots. Honours `prefers-reduced-motion` (no breathing,
+  no glide, no ring).
 - When the service worker starts it detaches any debugger sessions left from
   a previous run; sessions do not survive it.
 

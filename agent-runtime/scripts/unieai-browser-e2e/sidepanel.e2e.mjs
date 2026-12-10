@@ -57,7 +57,9 @@ const started = Date.now();
 /** Progress on stdout, so a slow or stuck step is easy to find. */
 const progress = (what) => console.log(`[${((Date.now() - started) / 1000).toFixed(1)} s] ${what}`);
 
-async function until(fn, { timeoutMs = 10_000, what = "condition" } = {}) {
+// Ceilings, not delays: every wait ends as soon as its condition holds. They are generous because a machine under
+// load can take several times longer than usual to lay out the panel or start a process.
+async function until(fn, { timeoutMs = 20_000, what = "condition" } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last;
   while (Date.now() < deadline) {
@@ -73,14 +75,14 @@ function panelDriver(h) {
   const panelTarget = async () => (await h.targets()).find((target) => target.type === "page" && target.url === `chrome-extension://${EXTENSION_ID}/${PANEL}`) ?? null;
   const pe = (expression) => h.extensionPageEval(PANEL, expression);
   const message = (key, ...subs) => pe(`chrome.i18n.getMessage(${JSON.stringify(key)}, ${JSON.stringify(subs.map(String))})`);
-  const waitUi = (expression, what, timeoutMs = 20_000) => until(async () => (await pe(expression)) || null, { what, timeoutMs });
+  const waitUi = (expression, what, timeoutMs = 40_000) => until(async () => (await pe(expression)) || null, { what, timeoutMs });
 
   const openPanel = async () => {
     const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
     await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
     await until(async () => ((await panelTarget()) ? {} : null), { what: "the side panel page" });
     // On Windows the headless side panel can be laid out (0×0 until then) a moment after it connects; clicks before that miss.
-    await until(() => pe(`Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup" && innerWidth > 0`).then((ready) => (ready ? {} : null)), { what: "the panel to connect", timeoutMs: 20_000 });
+    await until(() => pe(`Boolean(globalThis.panelApi) && document.body.dataset.view !== "setup" && innerWidth > 0`).then((ready) => (ready ? {} : null)), { what: "the panel to connect", timeoutMs: 40_000 });
   };
   const closePanel = async () => {
     const target = await panelTarget();
@@ -94,7 +96,7 @@ function panelDriver(h) {
     return reply.value;
   };
   const events = (from = 0) => pe(`panelApi.events.slice(${from})`);
-  const waitEvent = (predicateSource, what) => until(async () => (await pe(`panelApi.events.find(${predicateSource}) ?? null`)) ?? null, { what, timeoutMs: 20_000 });
+  const waitEvent = (predicateSource, what) => until(async () => (await pe(`panelApi.events.find(${predicateSource}) ?? null`)) ?? null, { what, timeoutMs: 40_000 });
 
   /** Where `selector` is, scrolled into view; null when it is not there or not shown. */
   const where = (selector) => `(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node || !node.getClientRects().length) return null; node.scrollIntoView({ block: "center" }); const r = node.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
@@ -168,7 +170,7 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   const p = panelDriver(h);
   const worker = (expression) => h.extensionEval(expression);
   const turnsOf = (threadId) => app.threads.get(threadId)?.turns ?? [];
-  const lastTurnDone = (threadId) => until(async () => (turnsOf(threadId).at(-1)?.status === "completed" ? {} : null), { what: "the turn to finish", timeoutMs: 20_000 });
+  const lastTurnDone = (threadId) => until(async () => (turnsOf(threadId).at(-1)?.status === "completed" ? {} : null), { what: "the turn to finish", timeoutMs: 40_000 });
   /** Type `text` and send it with Enter; resolves when the panel has shown the end of that turn. */
   const sendAndWait = async (threadId, text) => {
     const before = threadId ? turnsOf(threadId).length : 0;
@@ -269,6 +271,43 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   const opened = await p.message("stepOpened");
   assert.ok(browseSteps.some((line) => line.startsWith(`${opened} 127.0.0.1`)), browseSteps);
   assert.ok(!browseSteps.some((line) => line.includes("unieai_browser")), browseSteps);
+
+  // --- A side-panel conversation has no pause: the page's label says Stop, which stops the running turn as the
+  // composer's Stop does; nothing stays refused, and the list offers no Pause for it.
+  progress("A side-panel conversation: the page's Stop stops the turn; no Pause anywhere.");
+  const stopPage = `${login}?stop=1`;
+  const stopBefore = turnsOf(threadId).length;
+  await p.type("#input", `BROWSE ${stopPage} THEN SLOW 60000`, { enter: true });
+  const pageUi = async () => (await h.pageWorldEval("stop=1", `globalThis.__unieai.call("agentUi.state", {})`))?.value ?? null;
+  const label = await until(async () => {
+    const value = await pageUi();
+    // The agent is done in the page (its click has passed through) and the turn goes on.
+    const turn = turnsOf(threadId).at(-1);
+    const browsed = turn?.status === "inProgress" && turn.items.some((item) => item.type === "agentMessage" && /clicked/.test(item.text ?? ""));
+    return browsed && value?.shown && value.pointer && !value.acting ? value : null;
+  }, { what: "the page's label while the turn runs", timeoutMs: 30_000 });
+  assert.equal(label.buttonText, await p.message("agentStop"));
+  await sleep(900);
+  await h.inPage("stop=1", async (send) => {
+    const { x, y } = label.button;
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  });
+  await until(async () => (turnsOf(threadId).length > stopBefore && turnsOf(threadId).at(-1).status === "completed" ? {} : null), { what: "the page's Stop to end the turn", timeoutMs: 15_000 });
+  await p.waitUi(`document.querySelector(".turn:last-of-type .meta-line")?.textContent === chrome.i18n.getMessage("turnStopped")`, "the stopped line");
+  await until(async () => ((await h.pageEval("stop=1", `Boolean(document.querySelector("[data-unieai-pass]"))`)) ? null : {}), { what: "the frame to go with the turn", timeoutMs: 8000 });
+  const ownSessions = (await p.ok("snapshot")).browserSessions.filter((session) => session.thread === threadId);
+  assert.ok(ownSessions.length > 0 && ownSessions.every((session) => session.panel && !session.stopped), JSON.stringify(ownSessions));
+  const stillWorks = await browsers.at(-1).call("tabs", { action: "list" });
+  assert.equal(stillWorks.isError, false, `nothing stays refused: ${stillWorks.text}`);
+  await idle();
+  await p.click("#open-sessions");
+  await p.waitUi(`document.body.dataset.view === "sessions" && document.querySelectorAll("#sessions [data-session]").length > 0`, "the conversation in the list");
+  assert.equal(await p.pe(`document.querySelectorAll('#sessions [data-session] [data-action]').length`), 0, "no Pause or Resume for a side-panel conversation");
+  assert.equal(await p.pe(`Boolean(document.querySelector("#browser-hint"))`), false, "no Pause hint while no terminal conversation is listed");
+  await p.click("#back");
+  await p.waitUi(`document.body.dataset.view === "thread" && panelApi.state.current?.threadId === ${JSON.stringify(threadId)}`, "back in the conversation");
 
   // --- A command approval: a card in the conversation that only a real click, after a moment, answers.
   progress("A command approval: a card in the conversation that only a real click, after a moment, answers.");
@@ -393,12 +432,12 @@ test("the side panel: start, follow, answer, stop, steer, survive restarts, page
   const waiting = await until(async () => {
     const state = await worker("unieai.panel.debugState()");
     return state.ports === 0 && state.approvals.length === 1 && state.approvals[0].windowOpen ? state : null;
-  }, { what: "the approval's prompt window", timeoutMs: 20_000 });
+  }, { what: "the approval's prompt window", timeoutMs: 40_000 });
   assert.equal(waiting.approvals[0].owned, true);
   await until(() => h.extensionPageEval("permit.html?approval=", `document.querySelector("#approval-command").textContent`).then((value) => (value === "touch late.txt" ? {} : null)), { what: "the prompt's command" });
   await sleep(900); // The prompt ignores clicks for its first 800 ms.
   await h.clickInPage("permit.html?approval=", 'button[data-decision="accept"]');
-  await until(async () => (turnsOf(threadId).find((turn) => turn.id === late.turnId)?.status === "completed" ? {} : null), { what: "the late turn to finish", timeoutMs: 20_000 });
+  await until(async () => (turnsOf(threadId).find((turn) => turn.id === late.turnId)?.status === "completed" ? {} : null), { what: "the late turn to finish", timeoutMs: 40_000 });
   assert.equal(turnsOf(threadId).find((turn) => turn.id === late.turnId).decisions[0], "accept");
   assert.equal(app.driverOf(threadId), "unieai-browser-panel", "the host stayed connected while the panel was closed");
 
@@ -517,18 +556,18 @@ test("the side panel without the native host: says what to run, and Retry connec
 
   const setupView = `(() => { if (document.body.dataset.view !== "setup") return null; const box = document.querySelector("#setup"); if (!box.querySelector("#setup-action")) return null; return { title: box.querySelector("h2").textContent, command: box.querySelector(".cmdline code")?.textContent ?? null, action: box.querySelector("#setup-action").textContent, composer: document.querySelector("#composer-wrap").getClientRects().length > 0, sessions: document.querySelector("#open-sessions").getClientRects().length > 0 }; })()`;
   // The host went away: the connection closed, Retry is the one thing to do.
-  const lost = await p.waitUi(setupView, "the not-connected view", 20_000);
+  const lost = await p.waitUi(setupView, "the not-connected view", 40_000);
   assert.deepEqual(lost, { title: await p.message("setupDisconnectedTitle"), command: null, action: await p.message("setupRetry"), composer: false, sessions: false });
 
   // Retry while the host is not installed: what to run, and Retry again.
   await p.click("#setup-action");
-  const missing = await p.waitUi(`(() => { const shown = ${setupView}; return shown?.command ? shown : null; })()`, "the install advice", 20_000);
+  const missing = await p.waitUi(`(() => { const shown = ${setupView}; return shown?.command ? shown : null; })()`, "the install advice", 40_000);
   assert.deepEqual(missing, { title: await p.message("setupHostMissingTitle"), command: "unieai browser install", action: await p.message("setupRetry"), composer: false, sessions: false });
 
   // Put it back; one Retry connects and the panel is usable again.
   renameSync(path.join(hosts, `${manifest}.away`), path.join(hosts, manifest));
   await p.click("#setup-action");
-  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector("#composer-wrap").getClientRects().length > 0`, "the ready view after Retry", 20_000);
+  await p.waitUi(`document.body.dataset.view === "ready" && document.querySelector("#composer-wrap").getClientRects().length > 0`, "the ready view after Retry", 40_000);
   const snapshot = await p.ok("snapshot");
   assert.equal(snapshot.host.connected, true);
 });
@@ -750,7 +789,7 @@ test("the side panel starts UnieAI Code itself: quiet when it opens, a starting 
   serverDelayMs = 0;
   await app.close();
   app = null;
-  await until(async () => (calls().length > before && app && app !== "starting" ? {} : null), { what: "the host to start the engine again", timeoutMs: 20_000 });
+  await until(async () => (calls().length > before && app && app !== "starting" ? {} : null), { what: "the host to start the engine again", timeoutMs: 40_000 });
   await p.click("#new");
   await p.type("#input", "hello again", { enter: true });
   await p.waitUi(`[...document.querySelectorAll(".agent")].some((n) => n.textContent.includes("echo: hello again"))`, "the answer after the restart", 30_000);

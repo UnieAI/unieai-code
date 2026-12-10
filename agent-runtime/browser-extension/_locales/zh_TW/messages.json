@@ -367,7 +367,7 @@
   },
   "panelStopped": {
     "message": "已暫停",
-    "description": "A conversation whose browser use the user paused."
+    "description": "A terminal conversation whose browser use the user paused."
   },
   "panelTabOne": {
     "message": "1 個分頁",
@@ -399,7 +399,7 @@
   },
   "panelStopLabel": {
     "message": "暫停「$session$」",
-    "description": "Accessible name of a Pause button.",
+    "description": "Accessible name of a Pause button (terminal conversations only).",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -419,11 +419,11 @@
   },
   "panelStop": {
     "message": "暫停",
-    "description": "Button: pause a conversation's use of the browser (it cannot see or act in tabs until resumed)."
+    "description": "Button: pause a terminal conversation's use of the browser (it cannot see or act in tabs until resumed). Side-panel conversations have no Pause."
   },
   "panelResume": {
     "message": "繼續",
-    "description": "Button: let a paused conversation use the browser again."
+    "description": "Button: let a paused terminal conversation use the browser again."
   },
   "panelReconnecting": {
     "message": "正在重新連線…",
@@ -1226,8 +1226,8 @@
     "description": "Before the install command, under the not-connected message."
   },
   "panelStopHint": {
-    "message": "暫停時它不能看也不能操作分頁；對話還在。",
-    "description": "Under the list of conversations using the browser: what Pause does."
+    "message": "暫停終端機的對話後，它不能看也不能操作分頁；對話還在。",
+    "description": "Under the list of conversations using the browser, only when a terminal conversation is listed: what Pause does."
   },
   "bannerAttach": {
     "message": "附上",
@@ -1347,7 +1347,7 @@
   },
   "thisTabPaused": {
     "message": "「$session$」已暫停，現在不能操作這個分頁",
-    "description": "The tab in front of the panel belongs to this conversation, which is paused.",
+    "description": "The tab in front of the panel belongs to this terminal conversation, which is paused.",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -1375,7 +1375,7 @@
   },
   "threadPaused": {
     "message": "已暫停，現在不能看也不能操作分頁。",
-    "description": "Above the message field of a paused conversation."
+    "description": "Said when an action was refused because the terminal conversation it belongs to is paused."
   },
   "panelConversationAt": {
     "message": "$when$ 的對話",
@@ -1390,6 +1390,14 @@
   "agentWorking": {
     "message": "UnieAI Code 正在操作",
     "description": "Label in the page while the agent works in it."
+  },
+  "agentStop": {
+    "message": "停止",
+    "description": "Button on the label in the page while a side-panel conversation works there: stops its running task, as the message field's Stop does. A terminal conversation's label shows Pause (panelStop) instead."
+  },
+  "sessionEnded": {
+    "message": "這個對話已經沒有在用瀏覽器了。",
+    "description": "An action on a conversation's browser use or one of its tabs failed because that conversation no longer has it."
   },
   "wordsLocale": {
     "message": "zh-TW",

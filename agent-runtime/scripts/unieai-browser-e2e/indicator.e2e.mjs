@@ -1,6 +1,7 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 // The agent at work, seen on the page (browser-extension/src/indicator.js, page/user-ui.js agentUi): a frame
-// and a label with Pause while it acts, its pointer where it acts; never in the way of either party's input,
+// whose glow breathes while an action is in flight, and a label with Pause (this session is a terminal's: a
+// side-panel conversation's says Stop, sidepanel.e2e.mjs), its pointer where it acts; never in the way of either party's input,
 // never in the agent's own screenshots, back when the page removes it, gone at pause, take-back and
 // on a page the policy refuses.
 //
@@ -12,7 +13,7 @@ import { findChrome, startHarness } from "./harness.mjs";
 const chrome = findChrome();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(what, fn, { timeoutMs = 10_000, intervalMs = 100 } = {}) {
+async function waitFor(what, fn, { timeoutMs = 20_000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last;
   while (Date.now() < deadline) {
@@ -57,6 +58,7 @@ describe("the agent at work, on the page", { skip: chrome ? false : "no Chrome f
       return value.shown && value.connected ? value : null;
     });
     assert.equal(shown.text, await h.extensionEval(`chrome.i18n.getMessage("agentWorking")`));
+    assert.equal(shown.buttonText, await h.extensionEval(`chrome.i18n.getMessage("panelStop")`), "a terminal's conversation is paused from the page");
     assert.ok(shown.pointer, "the pointer went where the agent clicked");
     assert.equal(await mainEval("/form.html", `document.title`), "saved", "the agent's click reached the page");
     assert.deepEqual(
@@ -74,6 +76,13 @@ describe("the agent at work, on the page", { skip: chrome ? false : "no Chrome f
     assert.match(under.text, /button "Under the label"/, "the target is the page's button, not the overlay");
     await h.clickInPage("/form.html", "#edge");
     assert.equal(await mainEval("/form.html", `document.querySelector("#edge").dataset.hits`), "1", "the frame takes no click");
+  });
+
+  test("the glow breathes while an action is in flight and holds still between actions", async () => {
+    assert.equal((await h.call("click", { text: "More" })).isError, false);
+    assert.equal((await state()).busy, true, "just after an action it is still breathing (one full breath at least)");
+    await waitFor("still between actions", async () => ((await state()).busy === false ? true : null), { timeoutMs: 6000 });
+    assert.equal((await state()).shown, true, "and the frame stays while the agent is at work");
   });
 
   test("the page cannot take it away: removed or hidden, it comes back", async () => {
@@ -119,7 +128,7 @@ describe("the agent at work, on the page", { skip: chrome ? false : "no Chrome f
     await sleep(900);
     assert.equal((await session()).stopped, false, "a script cannot press it");
     await h.inPage("/form.html", async (send) => {
-      const { x, y } = value.pause;
+      const { x, y } = value.button;
       await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });

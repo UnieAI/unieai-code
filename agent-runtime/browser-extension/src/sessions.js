@@ -262,19 +262,57 @@ export function listSessions() {
     thread: session.client?.thread ?? null,
     tabIds: [...session.tabIds],
     currentTabId: session.currentTabId,
+    panel: isPanelConversation(session),
     stopped: session.stopped,
     openedAt: session.openedAt,
   }));
+}
+
+/** Threads the side panel started (panel.js learns them from the relay). */
+const panelThreads = new Set();
+
+/**
+ * The side panel's conversations, as the relay names them. A side-panel
+ * conversation's session that is paused (from before pausing was the
+ * terminal's alone) is resumed: it has no Pause or Resume any more.
+ */
+export function setPanelThreads(threadIds = []) {
+  let added = false;
+  for (const id of threadIds) {
+    if (typeof id !== "string" || !id || panelThreads.has(id)) continue;
+    panelThreads.add(id);
+    added = true;
+  }
+  if (panelThreads.size > 500) for (const id of [...panelThreads].slice(0, panelThreads.size - 500)) panelThreads.delete(id);
+  if (!added) return;
+  for (const session of sessions.values()) if (session.stopped && isPanelConversation(session)) resumeSession(session.id);
+  changed();
+}
+
+/**
+ * Whether `session` serves a conversation started in the side panel: the
+ * host's own session for it, or a browser server from config.toml bound to
+ * its thread. Such a conversation acts only after the person sends a message
+ * and is stopped with Stop, so it is never paused; Pause is for terminals.
+ */
+export function isPanelConversation(session) {
+  if (!session) return false;
+  if (session.client?.name === PANEL_CLIENT) return true;
+  return Boolean(session.client?.thread && panelThreads.has(session.client.thread));
 }
 
 export function stoppedError() {
   return fail("stopped_by_user", "The user paused this conversation's use of the browser: no tool may look at or act in their tabs until they resume it in the UnieAI Code side panel. Do not try again; tell them what you were about to do in the browser and wait for them.");
 }
 
-/** Pause a session (the person's Pause): it leaves its tabs (debugger detached, groups grey); every later request answers stopped_by_user. */
+/**
+ * Pause a terminal's session (the person's Pause): it leaves its tabs
+ * (debugger detached, groups grey); every later request answers
+ * stopped_by_user. A side-panel conversation is not paused (interruptSession).
+ */
 export async function stopSession(id) {
   const session = sessions.get(id);
-  if (!session || session.stopped) return;
+  if (!session || session.stopped || isPanelConversation(session)) return;
   session.stopped = true;
   session.controller.abort();
   syncGroups(session);
@@ -295,6 +333,32 @@ export function resumeSession(id) {
   session.controller = new AbortController();
   syncGroups(session);
   changed();
+}
+
+const interruptListeners = new Set();
+
+/** Call `listener(sessionId)` when the person stops a side-panel conversation (interruptSession). Returns the unsubscribe function. */
+export function onInterrupt(listener) {
+  interruptListeners.add(listener);
+  return () => interruptListeners.delete(listener);
+}
+
+/**
+ * The person's Stop on a side-panel conversation: the browser calls it is
+ * running end (`cancelled`) and listeners interrupt its turn; later calls are
+ * not refused.
+ */
+export function interruptSession(id) {
+  const session = sessions.get(id);
+  if (!session || session.stopped) return false;
+  session.controller.abort();
+  session.controller = new AbortController();
+  for (const listener of [...interruptListeners]) {
+    try {
+      listener(session.id);
+    } catch {}
+  }
+  return true;
 }
 
 const leavingListeners = new Set();
@@ -1007,8 +1071,10 @@ cdp.onDetach((tabId, reason) => {
     dropTab(tabId);
     return;
   }
-  // The user cancelled debugging from Chrome's infobar: their stop button.
-  if (reason === "canceled_by_user") stopSession(tab.sessionId);
+  // The user cancelled debugging from Chrome's infobar: their stop button. A side-panel conversation's turn stops; a terminal's session pauses.
+  if (reason !== "canceled_by_user") return;
+  if (isPanelConversation(sessions.get(tab.sessionId))) interruptSession(tab.sessionId);
+  else stopSession(tab.sessionId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

@@ -900,25 +900,6 @@ button.step:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
-/* A paused side-panel conversation: one line above its message field, with Resume. */
-.paused-note {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 12px 6px;
-  padding: 6px 6px 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: var(--fs-1);
-  color: var(--fg);
-  min-width: 0;
-}
-
-.paused-note > button {
-  flex: none;
-}
-
 /* ---------------------------------------------------------------------- */
 /* Composer                                                                */
 /* ---------------------------------------------------------------------- */

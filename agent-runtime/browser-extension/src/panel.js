@@ -28,9 +28,10 @@
  * site or tab request (src/permissions.js) is a card in the panel instead of
  * a window, and what the agent asks in a page (handlers/user.js `user.ask`)
  * can be answered from the panel as well as from the page's banner. The
- * browser sessions themselves (pause, resume, handing a tab over, taking it
- * back, pointing at something) are run from the panel too; Pause in a page
- * (indicator.js) does what the panel's Pause does.
+ * browser sessions themselves (pausing and resuming a terminal's, handing a
+ * tab over, taking it back, pointing at something) are run from the panel
+ * too. The button on a page (indicator.js) is the composer's Stop for a
+ * side-panel conversation and the panel's Pause for a terminal's.
  */
 import * as activity from "./activity.js";
 import { fail } from "./errors.js";
@@ -191,6 +192,7 @@ export function onHostMessage(message) {
       broadcast("server", serverState);
       return;
     case "serverRequest":
+      if (data?.owned && data.threadId) sessions.setPanelThreads([data.threadId]);
       if (data?.requestId) addApproval(data);
       return;
     case "serverRequestResolved":
@@ -212,10 +214,18 @@ export function onHostMessage(message) {
   }
 }
 
-/** The host acknowledged the hello: tell it whether a panel is open. */
+/** The relay's state names the side panel's own conversations. */
+const learnPanelThreads = (relay) => {
+  if (Array.isArray(relay?.threads)) sessions.setPanelThreads(relay.threads.map((thread) => thread?.id));
+  return relay;
+};
+
+/** The host acknowledged the hello: tell it whether a panel is open, and learn which conversations are the panel's. */
 export function onHostReady() {
   broadcast("host", hostSummary());
-  if (hostReady() && ports.size) hostCall("presence", { open: true }).catch(() => {});
+  if (!hostReady()) return;
+  if (ports.size) hostCall("presence", { open: true }).catch(() => {});
+  hostCall("state").then(learnPanelThreads, () => {});
 }
 
 /** The host went away: its calls fail, and its approvals will be asked again by the next host. */
@@ -310,7 +320,7 @@ async function shareTab(sessionId, tabId) {
   const why = refusal(url, { blockedHosts: await loadBlockedHosts() });
   if (why) throw fail("blocked_url", why);
   const owner = user.sessionOfTab(tabId);
-  if (owner && owner.id !== sessionId) throw fail("invalid_params", "That tab already belongs to another session.");
+  if (owner && owner.id !== sessionId) throw fail("tab_taken", "That tab already belongs to another session.");
   await sessions.shareTab(sessionId, tabId);
   permissions.grantForSession(sessionId, siteOf(url)?.origin ?? null);
   return true;
@@ -338,13 +348,11 @@ async function focusTab(tabId) {
  * for it (`point.session`; before the thread exists, one its start takes over).
  */
 async function sessionForThread(threadId) {
-  // A paused conversation stays paused: no second session opens around the pause.
-  if (threadId && sessions.listSessions().some((entry) => entry.thread === threadId && entry.stopped)) throw sessions.stoppedError();
-  const live = threadId ? sessions.listSessions().find((entry) => entry.thread === threadId && !entry.stopped) : null;
+  if (threadId) sessions.setPanelThreads([threadId]);
+  const live = threadId ? sessions.listSessions().find((entry) => entry.thread === threadId) : null;
   const sessionId = live?.id ?? (await hostCall("point.session", threadId ? { threadId } : {}, LONG_CALL_TIMEOUT_MS)).sessionId;
   const session = sessions.getSession(sessionId);
   if (!session) throw fail("no_browser_session", "The browser session for this conversation did not open.");
-  if (session.stopped) throw sessions.stoppedError();
   return session;
 }
 
@@ -386,24 +394,29 @@ async function giveTab({ sessionId, threadId, tabId }) {
 }
 
 /**
- * Pause a conversation's use of the browser: its session keeps its tabs but
- * every browser call is refused (sessions.stopSession), and a side-panel turn
- * that is running stops too, so
- * it does not go on failing at every browser call. A terminal's turn is the
- * terminal's to stop; its browser calls are refused.
+ * Pause a terminal conversation's use of the browser: its session keeps its
+ * tabs but every browser call is refused (sessions.stopSession). The panel
+ * cannot interrupt a terminal's turn, so this is its only brake. A side-panel
+ * conversation is never paused: Stop interrupts its turn.
  */
 async function pauseSession(sessionId) {
   const session = sessionOrFail(sessionId);
+  if (sessions.isPanelConversation(session)) throw fail("not_pausable", "A side-panel conversation is stopped with Stop, not paused.");
   await sessions.stopSession(session.id);
-  const threadId = session.client?.thread;
-  if (threadId && session.client?.name === sessions.PANEL_CLIENT && threadState.get(threadId)?.activeTurnId) {
-    await hostCall("turn.interrupt", { threadId, turnId: threadState.get(threadId).activeTurnId }).catch(() => {});
-  }
   return true;
 }
 
-indicator.onPause((sessionId) => {
-  pauseSession(sessionId).catch((error) => console.warn("pause from the page failed:", error?.message ?? error));
+// Stop on a side-panel conversation (the page's button, Chrome's infobar): its turn is interrupted as by the composer's Stop.
+sessions.onInterrupt((sessionId) => {
+  const threadId = sessions.getSession(sessionId)?.client?.thread;
+  indicator.idle(sessionId);
+  if (threadId) hostCall("turn.interrupt", { threadId }).catch((error) => console.warn("stop from the page failed:", error?.message ?? error));
+});
+
+indicator.onPressed((sessionId) => {
+  const session = sessions.getSession(sessionId);
+  if (sessions.isPanelConversation(session)) sessions.interruptSession(sessionId);
+  else pauseSession(sessionId).catch((error) => console.warn("pause from the page failed:", error?.message ?? error));
 });
 
 /** Site and tab requests waiting for an answer, and how the last ones were answered. */
@@ -452,7 +465,7 @@ user.onNotes((change) => {
 
 async function snapshot() {
   let relay = null;
-  if (hostReady()) relay = await hostCall("state").catch((error) => ({ error: { code: error.code ?? "internal", message: error.message } }));
+  if (hostReady()) relay = await hostCall("state").then(learnPanelThreads, (error) => ({ error: { code: error.code ?? "internal", message: error.message } }));
   return {
     extension: { version: chrome.runtime.getManifest().version },
     host: hostSummary(),
@@ -484,7 +497,11 @@ const OPS = {
   "folder.check": (params) => hostCall("folder.check", pick(params, ["path"])),
   // The system's folder dialog stays open while the person looks; the host times it out first.
   "folder.browse": (params) => hostCall("folder.browse", pick(params, ["start", "title", "button"]), DIALOG_CALL_TIMEOUT_MS),
-  "thread.start": (params) => hostCall("thread.start", pick(params, ["cwd", "model", "effort", "pointSession"]), LONG_CALL_TIMEOUT_MS),
+  "thread.start": async (params) => {
+    const started = await hostCall("thread.start", pick(params, ["cwd", "model", "effort", "pointSession"]), LONG_CALL_TIMEOUT_MS);
+    sessions.setPanelThreads([started?.thread?.id]);
+    return started;
+  },
   // Each turn says which tab is in front of the panel now (the agent reads "this page" as that tab).
   "turn.send": async (params) => hostCall("turn.start", { ...pick(params, ["threadId", "text"]), tab: await turnTab(String(params?.threadId ?? ""), params?.windowId) }),
   "turn.steer": (params) => hostCall("turn.steer", pick(params, ["threadId", "text", "expectedTurnId"])),
@@ -498,6 +515,7 @@ const OPS = {
   "host.connect": () => (connect(), hostSummary()),
   "permit.answer": (params) => permissions.answer(params?.id, params?.choice),
   "ask.answer": (params) => user.answerAsk(String(params?.id ?? ""), pick(params, ["kind", "text"])),
+  // Pause and Resume: a terminal conversation's only brake (pauseSession).
   "browser.stop": (params) => pauseSession(params?.sessionId),
   "browser.resume": (params) => (sessions.resumeSession(sessionOrFail(params?.sessionId).id), true),
   "tab.active": (params) => activeTab(params?.windowId),

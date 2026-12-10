@@ -20,7 +20,7 @@
  *   userUi.show({ id, mode, message, labels, picker, position })   show (or keep) the banner; { fresh } tells whether it was (re)built
  *   userUi.hide({ id? })                                  remove it
  *   userUi.picked({ element })                            the browser's own picker chose `element`
- *   agentUi.show / keep({ labels, leaseMs })              the agent works here: frame and label, on a lease
+ *   agentUi.show / keep({ labels, leaseMs, active })      the agent works here: frame and label, on a lease; `active` while an action is in flight
  *   agentUi.point({ x, y } | { ref } | { focused }, kind) its pointer moves where it acts
  *   agentUi.conceal / reveal / hide / state               for screenshots, taking it down, the tests
  *
@@ -600,9 +600,10 @@ api.define("userUi.picked", ({ element }) => {
 
 // ---------------------------------------------------------------------------
 // The agent at work (src/indicator.js): a frame around the viewport, a label
-// with Pause, and the agent's pointer where it acts.
+// with one button (Stop for a side-panel conversation, Pause for a terminal's),
+// and the agent's pointer where it acts.
 //
-// Decoration only: the host lets every event through; only the label's Pause
+// Decoration only: the host lets every event through; only the label's button
 // takes a click, and not while the agent acts (agentUi.point opens a window in
 // which the whole overlay is transparent to input, so the agent's own click
 // at that spot reaches the page). The host carries `data-unieai-pass` too, so
@@ -610,11 +611,13 @@ api.define("userUi.picked", ({ element }) => {
 // removes or restyles the host gets it back; it cannot reach inside.
 
 const AGENT_BINDING = "__unieaiAgentUi";
-/** Pause takes a pointer click only once the label has been up this long, as the panel's guarded controls. */
+/** The button takes a pointer click only once the label has been up this long, as the panel's guarded controls. */
 const AGENT_ARM_MS = 800;
 /** After the agent's pointer moves, input passes through the overlay for this long. */
 const AGENT_ACTING_MS = 1200;
 const AGENT_REPAIRS_PER_SECOND = 10;
+/** Once the glow starts breathing it keeps on for one full breath, so a quick action still shows it. */
+const AGENT_BUSY_MIN_MS = 1600;
 
 let agent = null;
 /**
@@ -625,47 +628,59 @@ let agent = null;
 let agentConcealedUntil = 0;
 const AGENT_CONCEAL_MAX_MS = 30_000;
 
+/*
+ * One fixed accent, whatever the page: #ff5f1f is 3.0:1 against white and
+ * 6.9:1 against black; against a mid-grey page the dark keyline inside the
+ * band carries the edge. Text on it is the near-black ink (6.2:1).
+ */
 const AGENT_STYLE = `
 :host { all: initial; }
-/* The label takes the page's own lightness (agentScheme), not the system's: it sits on the page. */
-.root { ${vars(TOKENS.light)} --u-font: ${TOKENS.font}; --u-fs-1: ${TOKENS["fs-1"]}; --u-radius: ${TOKENS.radius}; }
-.root.dark { ${vars(TOKENS.dark)} }
-.root { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 180ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.root {
+  --a: #ff5f1f; --a-glow: rgba(255, 95, 31, 0.5); --ink: #1a0e05; --ink-hover: #3d2412; --keyline: rgba(26, 14, 5, 0.7);
+  --u-font: ${TOKENS.font};
+  position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
 .root.on { opacity: 1; }
 .root.hidden { visibility: hidden; transition: none; }
-/* Two hairlines, dark outside and light inside: one of them reads on any page. */
-.frame { position: fixed; inset: 0; box-shadow: inset 0 0 0 2px rgba(23, 23, 23, 0.72), inset 0 0 0 3px rgba(255, 255, 255, 0.78); }
+/* A solid band all round with a keyline on its inner edge, so it reads on light, dark and grey pages alike. */
+.frame { position: fixed; inset: 0; box-sizing: border-box; border: 4px solid var(--a); box-shadow: inset 0 0 0 1.5px var(--keyline); }
+.glow { position: fixed; inset: 4px; box-shadow: inset 0 0 28px 6px var(--a-glow); opacity: 0.7; }
+/* While an action is in flight the glow breathes; between actions it holds still. */
+.root.busy .glow { animation: breathe 1600ms ease-in-out infinite alternate; }
+@keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
 .label {
-  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
-  box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px 0 10px;
-  font: 500 var(--u-fs-1)/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
-  color: var(--u-fg); background: var(--u-bg); border: 1px solid var(--u-border-strong); border-radius: 8px;
-  box-shadow: 0 2px 12px var(--u-shadow); pointer-events: auto; user-select: none;
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+  box-sizing: border-box; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 6px 0 14px;
+  font: 600 15px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
+  color: var(--ink); background: var(--a); border-radius: 10px;
+  /* An ink ring and a white one outside it: the label stays a shape of its own on a page of the same orange. */
+  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 3px rgba(255, 255, 255, 0.92), 0 4px 18px rgba(0, 0, 0, 0.3);
+  pointer-events: auto; user-select: none;
 }
-.label svg.mark { width: 16px; height: 16px; flex: none; }
-.label .rule { width: 1px; height: 16px; background: var(--u-border); flex: none; }
+.label svg.mark { width: 20px; height: 20px; flex: none; }
 .label button {
-  box-sizing: border-box; height: 26px; margin: 0; padding: 0 10px; flex: none;
-  font: inherit; font-weight: 500; color: var(--u-fg); background: transparent;
-  border: 1px solid var(--u-border); border-radius: var(--u-radius); cursor: pointer;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  box-sizing: border-box; height: 32px; margin: 0; padding: 0 14px; flex: none;
+  font: inherit; font-size: 14px; color: #ffffff; background: var(--ink);
+  border: 0; border-radius: 7px; cursor: pointer;
+  transition: background-color 120ms ease-out;
 }
-.label button:hover { background: var(--u-hover); border-color: var(--u-border-strong); }
+.label button:hover { background: var(--ink-hover); }
 .root.acting .label, .root.banner .label { pointer-events: none; }
 .root.banner .label { display: none; }
 .pointer { position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0; transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 160ms ease-out; }
 .pointer.on { opacity: 1; }
-.pointer svg { position: absolute; left: -2px; top: -1px; width: 18px; height: 22px; overflow: visible; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35)); }
+.pointer svg { position: absolute; left: -3px; top: -2px; width: 26px; height: 32px; overflow: visible; filter: drop-shadow(0 0 1px #ffffff) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4)); }
 .pointer .tag {
-  position: absolute; left: 13px; top: 19px; padding: 3px 6px; border-radius: 4px;
-  font: 600 12px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
-  color: #ffffff; background: #171717; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+  position: absolute; left: 20px; top: 28px; padding: 5px 8px; border-radius: 6px;
+  font: 700 13px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
+  color: var(--ink); background: var(--a); box-shadow: 0 0 0 1px var(--keyline), 0 2px 6px rgba(0, 0, 0, 0.3);
 }
-.pointer .ring { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; border: 2px solid #171717; box-shadow: 0 0 0 1px #ffffff; opacity: 0; }
-.pointer .ring.go { animation: ring 420ms cubic-bezier(0.2, 0.7, 0.2, 1); }
-@keyframes ring { from { transform: scale(0.45); opacity: 0.9; } to { transform: scale(1.5); opacity: 0; } }
+.pointer .ring { position: absolute; left: -20px; top: -20px; width: 40px; height: 40px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--a); box-shadow: 0 0 0 1.5px var(--ink), inset 0 0 0 1.5px #ffffff; opacity: 0; }
+.pointer .ring.go { animation: ring 600ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes ring { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .root, .pointer, .label button { transition: none; }
+  .root.busy .glow { animation: none; opacity: 1; }
   .pointer .ring.go { animation: none; }
 }
 `;
@@ -679,9 +694,9 @@ function pointerIcon() {
   node.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(SVG_NS, "path");
   path.setAttribute("d", "M2 1.5v16.2l4.3-4.1 2.9 6.6 2.9-1.3-2.9-6.4h6z");
-  path.setAttribute("fill", "#171717");
-  path.setAttribute("stroke", "#ffffff");
-  path.setAttribute("stroke-width", "1.5");
+  path.setAttribute("fill", "#ff5f1f");
+  path.setAttribute("stroke", "#1a0e05");
+  path.setAttribute("stroke-width", "1.4");
   path.setAttribute("stroke-linejoin", "round");
   node.append(path);
   return node;
@@ -694,22 +709,22 @@ function agentBuild(labels) {
   const shadow = host.attachShadow({ mode: "closed" });
   const mark = productIcon();
   mark.setAttribute("class", "mark");
-  const pause = el("button", { type: "button", tabindex: "-1", "data-action": "pause" });
+  const button = el("button", { type: "button", tabindex: "-1", "data-action": "stop" });
   const text = el("span", { class: "text" });
   const tag = el("span", { class: "tag" });
   const ring = el("span", { class: "ring" });
   const pointer = el("div", { class: "pointer", "aria-hidden": "true" }, [pointerIcon(), ring, tag]);
-  const root = el("div", { class: "root" }, [el("div", { class: "frame" }), el("div", { class: "label", role: "status" }, [mark, text, el("span", { class: "rule" }), pause]), pointer]);
+  const root = el("div", { class: "root" }, [el("div", { class: "glow" }), el("div", { class: "frame" }), el("div", { class: "label", role: "status" }, [mark, text, button]), pointer]);
   shadow.append(el("style", { text: AGENT_STYLE }), root);
-  agent = { host, root, pause, text, tag, pointer, ring, labels: null, leaseUntil: 0, shownAt: 0, actingUntil: 0, actingTimer: null, at: null, repairs: [], observer: null, timer: null };
+  agent = { host, root, button, text, tag, pointer, ring, labels: null, leaseUntil: 0, shownAt: 0, actingUntil: 0, actingTimer: null, busyUntil: 0, busyTimer: null, at: null, repairs: [], observer: null, timer: null };
   // A real pointer's click only, after a moment on screen and not while the agent acts: never the page's script,
   // a key press, or the agent's own input.
-  pause.addEventListener("click", (event) => {
+  button.addEventListener("click", (event) => {
     if (!agent || !trusted(event)) return;
     const pointerClick = (event.pointerType === "mouse" || event.pointerType === "pen" || event.pointerType === "touch") && event.detail > 0;
     if (!pointerClick || Date.now() - agent.shownAt < AGENT_ARM_MS || Date.now() < agent.actingUntil) return;
     const answer = globalThis[AGENT_BINDING];
-    if (typeof answer === "function") answer(JSON.stringify({ kind: "pause" }));
+    if (typeof answer === "function") answer(JSON.stringify({ kind: "stop" }));
   });
   agentLabels(labels);
 }
@@ -718,7 +733,7 @@ function agentLabels(labels) {
   if (!agent || !labels || JSON.stringify(labels) === JSON.stringify(agent.labels)) return;
   agent.labels = labels;
   agent.text.textContent = labels.working ?? "";
-  agent.pause.textContent = labels.pause ?? "";
+  agent.button.textContent = labels.button ?? "";
   agent.tag.textContent = labels.pointer ?? "";
 }
 
@@ -751,23 +766,27 @@ function agentWatch() {
   agent.observer.observe(agent.host, { attributes: true });
 }
 
-/** Whether the page is dark where it starts: the first opaque background of body or root, else its color-scheme. */
-function pageIsDark() {
-  for (const node of [document.body, document.documentElement]) {
-    if (!node) continue;
-    const parts = /rgba?\(([^)]+)\)/.exec(getComputedStyle(node).backgroundColor)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-    if (!parts || (parts[3] ?? 1) < 0.5) continue;
-    return (0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]) / 255 < 0.45;
-  }
-  return /dark/.test(getComputedStyle(document.documentElement ?? document.body).colorScheme ?? "") && matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
 /** The label steps aside while the banner (an ask, or pointing) is up: the banner is what the person needs then. */
 function agentSyncBanner() {
   agent?.root.classList.toggle("banner", Boolean(ui));
 }
 
-function agentUp({ labels, leaseMs = 3500 }) {
+/** The glow breathes while an action is in flight (`active` true) and settles once it is not, after one breath at least. */
+function agentBusy(active) {
+  if (typeof active !== "boolean") return;
+  const state = agent;
+  clearTimeout(state.busyTimer);
+  if (active) {
+    if (!state.root.classList.contains("busy")) state.busyUntil = Date.now() + AGENT_BUSY_MIN_MS;
+    state.root.classList.add("busy");
+    return;
+  }
+  const wait = state.busyUntil - Date.now();
+  if (wait <= 0) state.root.classList.remove("busy");
+  else state.busyTimer = setTimeout(() => agent === state && state.root.classList.remove("busy"), wait);
+}
+
+function agentUp({ labels, leaseMs = 3500, active }) {
   if (!agent) agentBuild(labels);
   agentLabels(labels);
   agent.leaseUntil = Date.now() + Math.max(500, Math.min(Number(leaseMs) || 3500, 10_000));
@@ -783,9 +802,7 @@ function agentUp({ labels, leaseMs = 3500 }) {
   }
   agentSyncBanner();
   agent.root.classList.toggle("hidden", Date.now() < agentConcealedUntil);
-  try {
-    agent.root.classList.toggle("dark", pageIsDark());
-  } catch {}
+  agentBusy(active);
   agent.timer ??= setInterval(() => {
     if (agent && Date.now() > agent.leaseUntil) agentDown();
   }, 500);
@@ -795,6 +812,7 @@ function agentDown() {
   if (!agent) return;
   clearInterval(agent.timer);
   clearTimeout(agent.actingTimer);
+  clearTimeout(agent.busyTimer);
   agent.observer?.disconnect();
   agent.host.remove();
   agent = null;
@@ -879,16 +897,18 @@ api.define("agentUi.hide", () => {
 api.define("agentUi.state", () => {
   if (!agent) return { shown: false };
   const label = agent.root.querySelector(".label").getBoundingClientRect();
-  const pause = agent.pause.getBoundingClientRect();
+  const button = agent.button.getBoundingClientRect();
   return {
     shown: true,
     connected: agent.host.isConnected,
     hidden: agent.root.classList.contains("hidden"),
     acting: agent.root.classList.contains("acting"),
+    busy: agent.root.classList.contains("busy"),
     banner: agent.root.classList.contains("banner"),
     pointer: agent.at,
     text: agent.text.textContent,
     label: { x: label.x, y: label.y, width: label.width, height: label.height },
-    pause: { x: pause.x + pause.width / 2, y: pause.y + pause.height / 2 },
+    buttonText: agent.button.textContent,
+    button: { x: button.x + button.width / 2, y: button.y + button.height / 2 },
   };
 });

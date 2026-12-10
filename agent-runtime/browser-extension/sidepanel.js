@@ -154,6 +154,13 @@ function sessionName(session) {
  */
 const listedSessions = () => state.browserSessions.filter((session) => session.tabIds.length > 0 || session.stopped);
 
+/**
+ * Whether a conversation's browser use has Pause: a terminal's only. A
+ * side-panel conversation acts only after the person sends a message, and
+ * Stop and Take this tab back cover it.
+ */
+const pausable = (session) => !(session.panel || threadOfSessionEntry(session)?.owned);
+
 /** Tell the worker the conversations' names, so the tab groups and the page's label use the same ones. */
 let namesKey = "";
 function pushNames() {
@@ -242,7 +249,6 @@ function render() {
   if (view === "setup") renderSetup();
   renderComposer();
   renderReadonly();
-  renderPaused();
 }
 
 // --- ready ------------------------------------------------------------------
@@ -485,7 +491,7 @@ function renderSetup() {
 
 // --- sessions -----------------------------------------------------------------
 
-/** Pause or Resume for a conversation's browser use; the same words in the list, the tab area and the conversation. */
+/** Pause or Resume for a terminal conversation's browser use; the same words in the list, the tab area and the conversation. */
 function pauseButton(session, name, { id = null, focus = null } = {}) {
   const action = session.stopped ? ["resume", "panelResume", "panelResumeLabel"] : ["stop", "panelStop", "panelStopLabel"];
   return el("button", {
@@ -514,7 +520,8 @@ function browserRow(session) {
   return el("div", { class: `row${session.stopped ? " paused" : ""}`, role: "listitem", "data-session": session.id }, [
     el("span", { class: "lead-slot" }, [running ? spinner() : null]),
     el("div", { class: "grow" }, [open, subLine([folder ? el("span", { class: "folder", text: folder, title: folder }) : null, sourceLabel(thread ? thread.owned : session.name === "unieai-panel"), status])]),
-    pauseButton(session, name),
+    // Resume stays wherever a session is paused, so nothing is ever left refused with no way back.
+    pausable(session) || session.stopped ? pauseButton(session, name) : null,
   ]);
 }
 
@@ -539,9 +546,9 @@ function renderSessions() {
   groups.push(
     el("section", { class: "group" }, [
       el("h2", { id: "browser-heading", text: t("sessionsBrowser") }),
-      browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading", "aria-describedby": "browser-hint" }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
-      // What Pause does, once under the list: it is not the composer's Stop, and the conversation stays.
-      browser.length ? el("p", { class: "group-hint", id: "browser-hint", text: t("panelStopHint") }) : null,
+      browser.length ? el("div", { class: "list", role: "list", "aria-labelledby": "browser-heading", ...(browser.some(pausable) ? { "aria-describedby": "browser-hint" } : {}) }, browser.map(browserRow)) : el("p", { class: "empty-line", text: t("sessionsNoBrowser") }),
+      // What Pause does, once under the list, when a terminal's conversation is there to pause: it is not the composer's Stop, and the conversation stays.
+      browser.some(pausable) ? el("p", { class: "group-hint", id: "browser-hint", text: t("panelStopHint") }) : null,
     ]),
   );
   let recent;
@@ -563,7 +570,7 @@ function renderSessions() {
 function giveCandidates() {
   const out = [];
   const current = state.back === "thread" && state.current?.owned ? state.current : null;
-  if (current && !sessionsOfThread(current.threadId).some((session) => session.stopped)) {
+  if (current) {
     out.push({ value: `thread:${current.threadId}`, threadId: current.threadId, name: threadName(current.thread ?? threadById(current.threadId)) });
   }
   for (const session of listedSessions()) {
@@ -576,7 +583,7 @@ function giveCandidates() {
 /**
  * The tab in front of the panel, in one sentence and the one or two things
  * that make sense for it: whose it is (Take this tab back; Resume when that
- * conversation is paused), or that nobody has it (Give to …, a menu only when
+ * terminal conversation is paused), or that nobody has it (Give to …, a menu only when
  * there is more than one to choose from). Drawn from the same sessions as the
  * list above it, so the two always agree.
  */
@@ -631,18 +638,6 @@ function renderThisTab() {
   }
   $("#hand").classList.toggle("hidden", !candidates.length && !owner);
   $("#tab-error").classList.add("hidden");
-}
-
-/** A side-panel conversation that is paused says so above its message field, with Resume. */
-function renderPaused() {
-  const bar = $("#paused");
-  const current = state.current;
-  const session = state.view === "thread" && current?.owned ? sessionsOfThread(current.threadId).find((entry) => entry.stopped) : null;
-  bar.classList.toggle("hidden", !session);
-  if (!session) return;
-  const button = $("#paused-resume");
-  button.dataset.session = session.id;
-  button.setAttribute("aria-label", t("panelResumeLabel", threadName(current.thread ?? threadById(current.threadId))));
 }
 
 const refreshActiveTab = debounce(async () => {
@@ -1567,17 +1562,31 @@ function pointBlocker(mode) {
   const threadId = mode === "new" ? null : state.current?.threadId ?? null;
   if (tab.sessionId && !tab.movable && !(threadId ? tab.threadId === threadId : tab.sessionId === state.pointSession)) return t("pointTaken");
   // A thread whose browser tools come from config.toml has no session here until the agent opens a page.
-  if (threadId && state.current?.browserTools !== "client" && !sessionsOfThread(threadId).some((session) => !session.stopped)) return t("composerPointUnavailable");
+  if (threadId && state.current?.browserTools !== "client" && !sessionsOfThread(threadId).length) return t("composerPointUnavailable");
   return null;
 }
 
-/** What the host or worker said when pointing could not start, in the person's words. */
-function pointFailure(error) {
+/**
+ * A failure in the person's words. The worker's and the host's messages are
+ * written for the agent or the log, so a code with a sentence of its own gets
+ * that; only the rest falls back to "Not done: <message>".
+ */
+function personError(error) {
+  const code = error?.code;
   const reasons = { empty: "pointNoPage", browser: "pointBrowserPage", store: "pointStore", blocked: "pointBlocked" };
-  if (error?.code === "tab_unreadable") return t(reasons[error.message] ?? "pointBrowserPage");
-  if (error?.code === "tab_taken") return t("pointTaken");
-  if (error?.code === "browser_tools_elsewhere" || error?.code === "no_browser_session") return t("composerPointUnavailable");
-  return t("errorLine", errorText(error));
+  if (code === "tab_unreadable") return t(reasons[error.message] ?? "pointBrowserPage");
+  const words = {
+    stopped_by_user: "threadPaused",
+    tab_taken: "pointTaken",
+    blocked_url: "thisTabBlocked",
+    browser_tools_elsewhere: "composerPointUnavailable",
+    no_browser_session: "composerPointUnavailable",
+    not_found: "sessionEnded",
+    tab_not_found: "sessionEnded",
+  }[code];
+  if (words) return t(words);
+  if (SERVER_FAILURES.has(code)) return failureFor("server", code, errorText(error)).title;
+  return folderError(error) ?? t("errorLine", errorText(error));
 }
 
 let noteTimer = null;
@@ -1648,7 +1657,7 @@ function autosize() {
 
 function showComposerError(error) {
   const node = $("#composer-error");
-  node.textContent = error ? folderError(error) ?? (error.code === "stopped_by_user" ? t("threadPaused") : t("errorLine", errorText(error))) : "";
+  node.textContent = error ? personError(error) : "";
   node.classList.toggle("hidden", !error);
 }
 
@@ -1869,8 +1878,7 @@ async function runButton(button, fn, { where = "#composer-error" } = {}) {
     return await fn();
   } catch (error) {
     const node = state.view === "sessions" ? $("#tab-error") : $(where);
-    // The pause refusal is worded for the agent; the person gets the panel's own sentence.
-    node.textContent = error?.code === "stopped_by_user" ? t("threadPaused") : t("errorLine", errorText(error));
+    node.textContent = personError(error);
     node.classList.remove("hidden");
     return null;
   } finally {
@@ -1881,7 +1889,10 @@ async function runButton(button, fn, { where = "#composer-error" } = {}) {
 /** Send a turn's message again (after signing in again). */
 async function retryTurn(turn) {
   const current = state.current;
-  if (!current || isRunning(current.threadId) || sending) return;
+  if (!current || sending) return;
+  // The card shows as soon as the turn's error arrives, a moment before the turn is reported complete; a press in between waits for that.
+  for (let waited = 0; isRunning(current.threadId) && waited < 5000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (state.current !== current || isRunning(current.threadId) || sending) return;
   const text = turn.items.filter((item) => item.type === "userMessage").map(userText).join("\n").trim();
   if (!text) return;
   sending = true;
@@ -2106,8 +2117,7 @@ const listsChanged = debounce(() => {
   if (state.view === "thread") {
     renderComposer();
     renderReadonly();
-    renderPaused();
-  }
+    }
   pushNames();
 }, 80);
 
@@ -2424,7 +2434,7 @@ function wire() {
       if (mode === "new" && started?.sessionId) state.pointSession = started.sessionId;
     } catch (error) {
       state.pointing = false;
-      showNote(pointFailure(error));
+      showNote(personError(error));
     } finally {
       if (button.isConnected) button.disabled = false;
     }
@@ -2445,13 +2455,11 @@ function wire() {
     const chosen = candidates.length === 1 ? candidates[0] : candidates.find((entry) => entry.value === $("#hand-session").value) ?? candidates[0];
     runButton(event.currentTarget, () => call("tab.give", { tabId: tab.tabId, ...(chosen.sessionId ? { sessionId: chosen.sessionId } : { threadId: chosen.threadId }) })).then(refreshActiveTab);
   });
-  for (const id of ["#tab-resume", "#paused-resume"]) {
-    $(id).addEventListener("click", (event) => {
-      const button = event.currentTarget;
-      if (!button.dataset.session) return;
-      runButton(button, () => call("browser.resume", { sessionId: button.dataset.session }), { where: id === "#paused-resume" ? "#composer-error" : "#tab-error" }).then(refreshActiveTab);
-    });
-  }
+  $("#tab-resume").addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    if (!button.dataset.session) return;
+    runButton(button, () => call("browser.resume", { sessionId: button.dataset.session }), { where: "#tab-error" }).then(refreshActiveTab);
+  });
   $("#take-back").addEventListener("click", (event) => {
     const tab = state.activeTab;
     if (!tab) return;

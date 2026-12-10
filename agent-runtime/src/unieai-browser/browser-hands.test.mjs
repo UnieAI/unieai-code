@@ -1,6 +1,7 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 // Whose tab it is, and what Chrome's tab strip says about it (browser-extension/src/sessions.js): a conversation's
-// group carries its name, turns grey with "Paused" and back, and a tab taken back leaves it at once; and the one
+// group carries its name, turns grey with "Paused" and back (a terminal's only: a side-panel conversation is stopped,
+// never paused), and a tab taken back leaves it at once; and the one
 // conversation name every surface uses (browser-extension/sidepanel/words.js threadName).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -115,8 +116,10 @@ const look = async (tabId) => {
   return group && { title: group.title, color: group.color };
 };
 
+const TERMINAL = "unieai-browser";
+
 test("one conversation with tabs: plain UnieAI; several: each adds its name; back to plain when one is left; paused is grey", async () => {
-  const first = sessions.openSession("s-1", { name: sessions.PANEL_CLIENT, thread: "t-1", label: "2026-11-05" });
+  const first = sessions.openSession("s-1", { name: TERMINAL, thread: "t-1", label: "shop-frontend" });
   const firstTab = await openTab();
   await sessions.shareTab(first.id, firstTab);
   sessions.setNames({ "t-1": "16:37 的對話", "t-2": "整理這週的會議紀錄" });
@@ -133,7 +136,7 @@ test("one conversation with tabs: plain UnieAI; several: each adds its name; bac
   assert.deepEqual(await look(firstTab), { title: "UnieAI", color: "blue" });
 
   // A second conversation takes a tab: both groups say whose they are.
-  const second = sessions.openSession("s-2", { name: sessions.PANEL_CLIENT, thread: "t-2" });
+  const second = sessions.openSession("s-2", { name: TERMINAL, thread: "t-2" });
   const secondTab = await openTab("https://notes.example/");
   await sessions.shareTab(second.id, secondTab);
   await settle();
@@ -188,7 +191,7 @@ test("a tab taken back leaves the group at once, the page's own UI first; the gr
 });
 
 test("pause tells the page's UI to go before the debugger detaches; closing a conversation ungroups its tabs", async () => {
-  const session = sessions.openSession("s-3", { name: sessions.PANEL_CLIENT, thread: "t-3" });
+  const session = sessions.openSession("s-3", { name: TERMINAL, thread: "t-3" });
   const tabId = await openTab();
   await sessions.shareTab(session.id, tabId);
   const seen = [];
@@ -207,4 +210,43 @@ test("a paused conversation's calls are refused with words that tell the agent t
   assert.match(error.message, /paused/);
   assert.match(error.message, /Do not try again/);
   assert.doesNotMatch(error.message, /toolbar button/);
+});
+
+test("a side-panel conversation is never paused: Stop ends its running calls, interrupts its turn and refuses nothing after", async () => {
+  const session = sessions.openSession("s-panel", { name: sessions.PANEL_CLIENT, thread: "t-panel" });
+  const tabId = await openTab();
+  await sessions.shareTab(session.id, tabId);
+  await settle();
+  assert.equal(sessions.isPanelConversation(session), true);
+  await sessions.stopSession(session.id);
+  await settle();
+  assert.equal(session.stopped, false, "Pause does not apply to it");
+  assert.deepEqual(await look(tabId), { title: "UnieAI", color: "blue" }, "never a grey group");
+
+  const interrupted = [];
+  const unsubscribe = sessions.onInterrupt((id) => interrupted.push(id));
+  const running = session.controller.signal;
+  assert.equal(sessions.interruptSession(session.id), true);
+  assert.equal(running.aborted, true, "the call it was running ends");
+  assert.equal(session.controller.signal.aborted, false, "the next call runs");
+  assert.equal(session.stopped, false);
+  assert.deepEqual(interrupted, [session.id], "its turn is interrupted");
+  assert.equal(sessions.listSessions().find((entry) => entry.id === session.id).panel, true);
+  unsubscribe();
+  await sessions.closeSession(session.id);
+});
+
+test("a browser server from config.toml serving a side-panel conversation counts as the panel's; one paused before is resumed", async () => {
+  const session = sessions.openSession("s-config", { name: TERMINAL, thread: "t-config" });
+  const tabId = await openTab();
+  await sessions.shareTab(session.id, tabId);
+  assert.equal(sessions.isPanelConversation(session), false, "a terminal's until the relay says otherwise");
+  await sessions.stopSession(session.id);
+  assert.equal(session.stopped, true);
+  sessions.setPanelThreads(["t-config"]);
+  await settle();
+  assert.equal(sessions.isPanelConversation(session), true);
+  assert.equal(session.stopped, false, "no Resume is offered for it any more, so it is not left paused");
+  assert.deepEqual(await look(tabId), { title: "UnieAI", color: "blue" });
+  await sessions.closeSession(session.id);
 });

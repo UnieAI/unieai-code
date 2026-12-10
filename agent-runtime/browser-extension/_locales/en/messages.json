@@ -367,7 +367,7 @@
   },
   "panelStopped": {
     "message": "Paused",
-    "description": "A conversation whose browser use the user paused."
+    "description": "A terminal conversation whose browser use the user paused."
   },
   "panelTabOne": {
     "message": "1 tab",
@@ -399,7 +399,7 @@
   },
   "panelStopLabel": {
     "message": "Pause “$session$”",
-    "description": "Accessible name of a Pause button.",
+    "description": "Accessible name of a Pause button (terminal conversations only).",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -419,11 +419,11 @@
   },
   "panelStop": {
     "message": "Pause",
-    "description": "Button: pause a conversation's use of the browser (it cannot see or act in tabs until resumed)."
+    "description": "Button: pause a terminal conversation's use of the browser (it cannot see or act in tabs until resumed). Side-panel conversations have no Pause."
   },
   "panelResume": {
     "message": "Resume",
-    "description": "Button: let a paused conversation use the browser again."
+    "description": "Button: let a paused terminal conversation use the browser again."
   },
   "panelReconnecting": {
     "message": "Reconnecting…",
@@ -1226,8 +1226,8 @@
     "description": "Before the install command, under the not-connected message."
   },
   "panelStopHint": {
-    "message": "While paused it cannot see or act in tabs; the conversation stays.",
-    "description": "Under the list of conversations using the browser: what Pause does."
+    "message": "Pausing a terminal conversation keeps it from seeing or acting in tabs; the conversation stays.",
+    "description": "Under the list of conversations using the browser, only when a terminal conversation is listed: what Pause does."
   },
   "bannerAttach": {
     "message": "Attach",
@@ -1347,7 +1347,7 @@
   },
   "thisTabPaused": {
     "message": "“$session$” is paused and cannot act in this tab now",
-    "description": "The tab in front of the panel belongs to this conversation, which is paused.",
+    "description": "The tab in front of the panel belongs to this terminal conversation, which is paused.",
     "placeholders": {
       "session": {
         "content": "$1",
@@ -1375,7 +1375,7 @@
   },
   "threadPaused": {
     "message": "Paused: it cannot see or act in tabs now.",
-    "description": "Above the message field of a paused conversation."
+    "description": "Said when an action was refused because the terminal conversation it belongs to is paused."
   },
   "panelConversationAt": {
     "message": "Conversation from $when$",
@@ -1390,6 +1390,14 @@
   "agentWorking": {
     "message": "UnieAI Code is working here",
     "description": "Label in the page while the agent works in it."
+  },
+  "agentStop": {
+    "message": "Stop",
+    "description": "Button on the label in the page while a side-panel conversation works there: stops its running task, as the message field's Stop does. A terminal conversation's label shows Pause (panelStop) instead."
+  },
+  "sessionEnded": {
+    "message": "That conversation is no longer using the browser.",
+    "description": "An action on a conversation's browser use or one of its tabs failed because that conversation no longer has it."
   },
   "wordsLocale": {
     "message": "en",

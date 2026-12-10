@@ -3,7 +3,7 @@
 The extension's side panel lets the user start and steer a UnieAI Code
 session from Chrome, and watch the ones they started in a terminal. It also
 does what the toolbar popup used to do (there is no popup any more): the
-sessions using the browser with Stop and Resume, the questions waiting for
+conversations using the browser (a terminal's with Pause and Resume), the questions waiting for
 an answer, handing the current tab to a session or taking it back, the
 settings link, and what to do when UnieAI Code cannot be reached. This note
 covers the channel under the panel (the messages, who starts what, how a
@@ -71,7 +71,7 @@ worker → page   { event, data }
 | op | params | value |
 |---|---|---|
 | `ping` | — | `true` (the page checks that its port still works) |
-| `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions, permits, asks }` |
+| `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions, permits, asks }`; each browser session says `panel` (it serves a side-panel conversation: the host's own session for it, or config.toml's server bound to its thread) and `stopped` |
 | `host.connect` | — | connects the native port again; the host summary (`state`: connected, connecting, host_missing, forbidden, mismatch, disconnected) |
 | `connect` | — | the relay's server state; starts the app server if needed (§3) |
 | `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
@@ -89,7 +89,7 @@ worker → page   { event, data }
 | `activity` | `threadId? \| sessionId?, sinceSeq?, limit?` | activity entries (§6) |
 | `permit.answer` | `id, choice` (session, always, deny; yes, no for a tab) | `true` when the request was still waiting |
 | `ask.answer` | `id, kind` (continue, text, cancel)`, text?` | `true` when the question was still open |
-| `browser.stop`, `browser.resume` | `sessionId` | `true`. Pause / Resume: a paused session keeps its tabs but every browser call answers `stopped_by_user`; pausing a side-panel conversation also interrupts its running turn (`turn.interrupt`), a terminal's turn cannot be interrupted from here. The page's own Pause (§12) does the same |
+| `browser.stop`, `browser.resume` | `sessionId` | `true`. Pause / Resume a terminal conversation's browser use, its only brake (the panel cannot interrupt a terminal's turn): a paused session keeps its tabs but every browser call answers `stopped_by_user`. A side-panel conversation is never paused (`not_pausable`): `turn.stop` stops its turn and `tab.release` takes a tab back. The page's own Pause does the same for a terminal's (browser-protocol.md §6) |
 | `tab.active` | `windowId?` | the tab in front of that window (else the last focused one): `{ tabId, title, url, host, sessionId, threadId, movable, blocked, unreadable, pointing }`; `unreadable` is `empty`, `browser`, `store`, `blocked` or null (`policy.js refusalKind`); `movable`: held by another side-panel conversation's session |
 | `tab.share`, `tab.release` | `sessionId, tabId` / `tabId` | hands the tab to a session, or takes it back (the tab leaves the session's group at once) |
 | `tab.give` | `sessionId? \| threadId?, tabId` | gives the tab in front to a conversation by its session, or by its thread (opening the thread's session through the host when it has none); refused on a page the policy blocks |
@@ -603,34 +603,52 @@ Words on screen: the thing a person starts and comes back to is a
 Conversations / New / Settings (所有對話 / 新對話 / 設定). A conversation's
 browser session shows only as what it does: "Using the browser" (正在用瀏覽器)
 lists conversations holding tabs, and paused ones (a pause with no tab left
-would otherwise be invisible). Two separate things, with separate words:
+would otherwise be invisible).
 
-- **Pause / Resume** (暫停 / 繼續) act on a whole conversation
-  (`browser.stop` / `browser.resume`). Paused (已暫停), it can neither see nor
-  act in any tab, keeps its tabs and its conversation, and a running
-  side-panel turn is interrupted. One line under the list says so (暫停時它
-  不能看也不能操作分頁；對話還在。). An open paused conversation shows a bar
-  above its message field with Resume.
-- **This tab** (這個分頁) states one fact about the tab in front and offers
-  one action: 「X」可以操作這個分頁 with Take this tab back (拿回這個分頁);
-  「X」已暫停… with Resume and Take this tab back; 沒有交給任何對話 with
-  Give to 「X」 (交給「X」) when one conversation can take it, or a menu and
-  Give (交給) when several can. A page the policy blocks says so and offers
-  nothing.
+A side-panel conversation needs two ideas only: **Stop** (停止) ends the
+turn that is running, from the composer (停止目前的工作) or from the label
+in the page (browser-protocol.md §6, the page indicator); **Take this tab
+back** (拿回這個分頁) ends its use of one tab. It acts only after the person
+sends a message, so it has no Pause: its row has no button, the tab area
+never calls it paused, and nothing stays refused after a Stop. Infobar
+cancel (Chrome's "cancel debugging") stops its turn too. A session that
+serves a side-panel conversation (`panel`) and is found paused, which only an
+older extension could leave, is resumed as soon as the worker knows the
+conversation is the panel's.
+
+A terminal conversation keeps **Pause / Resume** (暫停 / 繼續), its only
+brake since the panel cannot interrupt a terminal's turn
+(`browser.stop` / `browser.resume`). Paused (已暫停), it can neither see nor
+act in any tab and keeps its tabs and its conversation; its tab group turns
+grey (`UnieAI · 已暫停`) and the label in the page says Pause (暫停). One
+line under the list says what Pause does, only while a terminal conversation
+is listed (暫停終端機的對話後，它不能看也不能操作分頁；對話還在。).
+
+**This tab** (這個分頁) states one fact about the tab in front and offers
+one action: 「X」可以操作這個分頁 with Take this tab back (拿回這個分頁);
+for a paused terminal conversation 「X」已暫停… with Resume and Take this
+tab back; 沒有交給任何對話 with Give to 「X」 (交給「X」) when one
+conversation can take it, or a menu and Give (交給) when several can. A page
+the policy blocks says so and offers nothing.
+
+A failure is said in the person's words wherever the panel shows one
+(`sidepanel.js personError`): the worker's and the host's messages are written
+for the agent or the log, so every code that has a sentence gets it
+(`stopped_by_user`, `tab_taken`, `blocked_url`, `tab_unreadable`,
+`not_found` and `tab_not_found`, the server and folder failures); only the
+rest reads "沒有完成：<message>".
 
 A row's second line is folder · source · state (1 個分頁 / 已暫停); a narrow
 panel cuts the folder, never the state. Every surface names a conversation
 the same way (`words.js threadName`): its name, else its first message when
 that names something (a Han character or two letters or digits), else when it
 started ("16:37 的對話", "Conversation from 16:37"); a bare "?" is never a
-name. The names go to the worker (`sessions.names`) for the tab groups. The
-composer's Stop (停止目前的工作) is a third thing: it interrupts the running
-turn only.
+name. The names go to the worker (`sessions.names`) for the tab groups.
 
 Views: **ready** (a new conversation: one line, recent conversations, the
 message field and the folder), **thread** (one conversation), **sessions** (titled
 Conversations: questions waiting for an answer, conversations using the
-browser with Pause / Resume, recent conversations from the panel
+browser (a terminal's with Pause / Resume), recent conversations from the panel
 and the terminal in one list, and the tab the user is on with its one fact and
 action) and **setup** (not connected: one sentence,
 the command to run and the one button that helps, per failure in §9). A
@@ -724,7 +742,7 @@ a collapsed Details, selectable and wrapped. A missing module also offers
   so, as in the permission window.
 - **Terminal conversations.** The message field is replaced by a note; Pause
   and Resume act on the browser sessions serving that thread (the relay refuses
-  `turn.interrupt` there).
+  `turn.interrupt` there, so Pause is the panel's only brake for them).
 - **Restarts.** When the worker restarts, the port closes (a stopped
   worker does not always say so on the page's end, so the page also posts
   `ping` every 3 s and treats a failed post as closed); the page
