@@ -1276,8 +1276,8 @@
     }
   },
   "pointNounUnnamed": {
-    "message": "一個沒有文字的元素",
-    "description": "A pointed-at element with no text."
+    "message": "元素",
+    "description": "A pointed-at element nothing is known about."
   },
   "doneTabYes": {
     "message": "你交出了分頁 $title$",

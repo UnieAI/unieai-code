@@ -120,10 +120,10 @@ test("what the person pointed at reads as the thing, never as a tag name", async
   assert.equal(spokenElement('heading "Orders"'), "pointNounHeading(Orders)");
   assert.equal(spokenElement('span "通話"'), "quoted(通話)");
   assert.equal(spokenElement('clickable "Menu"'), "quoted(Menu)");
-  assert.equal(spokenElement("span"), "pointNounUnnamed");
+  assert.equal(spokenElement("span"), "<span>");
   assert.equal(spokenElement("img"), "bannerNounImage");
   assert.equal(spokenElement(""), "pointNounUnnamed");
-  for (const description of ['span "通話"', "span", 'div "x"', "clickable"]) assert.doesNotMatch(spokenElement(description), /\b(span|div|clickable)\b/);
+  for (const description of ['span "通話"', 'div "x"', 'clickable "Menu"']) assert.doesNotMatch(spokenElement(description), /\b(span|div|clickable)\b/);
 });
 
 test("a command or change the person allowed says so on its step; an answered card is a step line", async () => {

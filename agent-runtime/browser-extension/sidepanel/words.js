@@ -42,8 +42,8 @@ const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "input", "texta
 /**
  * What the person pointed at, in their words, from the description the agent
  * gets (`button "Save"`, `span "通話"`, `span`): the “Save” button, 「通話」,
- * an element with no text. Tag and role names never show; page/user-ui.js
- * words its banner the same way.
+ * `<span>`. The tag shows only for an element with no text, where nothing
+ * else names it; page/user-ui.js words its banner the same way.
  */
 export function spokenElement(description) {
   const match = /^(\S+)(?: "((?:[^"\\]|\\.)*)")?$/.exec(String(description ?? "").trim());
@@ -55,7 +55,8 @@ export function spokenElement(description) {
   if (role === "heading" && name) return t("pointNounHeading", name);
   if (FIELD_ROLES.has(role)) return name ? t("pointNounField", name) : t("bannerNounField");
   if ((role === "img" || role === "image") && !name) return t("bannerNounImage");
-  return name ? t("quoted", name) : t("pointNounUnnamed");
+  // With no text to quote, the tag is the only thing that tells two picks apart.
+  return name ? t("quoted", name) : `<${role}>`;
 }
 
 /** `localhost:3000/login` for a URL. */

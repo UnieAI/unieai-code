@@ -289,7 +289,7 @@ function spokenElement(description, nouns = {}) {
   if (role === "link" && name) return fill(nouns.link, name);
   if (["textbox", "searchbox", "combobox", "input", "textarea"].includes(role)) return nouns.field;
   if (role === "img" || role === "image") return nouns.image;
-  return name ? fill(nouns.text, name) : nouns.other;
+  return name ? fill(nouns.text, name) : `<${role}>`;
 }
 
 /** Show "Show all" only when the message is cut off. */

@@ -643,7 +643,7 @@ a collapsed Details, selectable and wrapped. A missing module also offers
   the page asks the person to pick something; the pick waits in the
   composer and goes with the next message, the first one included. Each pick
   reads as the thing in words, never a tag or role name: 「寫入 Space」按鈕,
-  「通話」, an element with no text (`spokenElement`, the banner's own
+  「通話」, `<span>` for an element with no text (`spokenElement`, the banner's own
   wording), the person's note under it, and the page's title when the picks
   come from more than one tab, in the composer and in the sent bubble. The
   line the agent gets names the tab by id and title: `The user pointed at

@@ -1276,8 +1276,8 @@
     }
   },
   "pointNounUnnamed": {
-    "message": "an element with no text",
-    "description": "A pointed-at element with no text."
+    "message": "an element",
+    "description": "A pointed-at element nothing is known about."
   },
   "doneTabYes": {
     "message": "You handed over the tab $title$",
