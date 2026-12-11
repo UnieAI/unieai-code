@@ -1,0 +1,1406 @@
+{
+  "extensionName": {
+    "message": "UnieAI Code",
+    "description": "Extension name shown in Chrome."
+  },
+  "extensionDescription": {
+    "message": "讓 UnieAI Code 在你的瀏覽器裡工作：在你交給它的分頁中開網頁、讀取內容並操作。",
+    "description": "Extension description shown in the Chrome extensions page."
+  },
+  "actionTitle": {
+    "message": "UnieAI Code 瀏覽器操作",
+    "description": "Tooltip of the toolbar button."
+  },
+  "commandPoint": {
+    "message": "在頁面上指給 UnieAI Code 看",
+    "description": "Description of the keyboard shortcut that starts pointing at an element."
+  },
+  "bannerContinue": {
+    "message": "好了，繼續",
+    "description": "Banner button: the user did what was asked and hands control back."
+  },
+  "bannerSend": {
+    "message": "送出",
+    "description": "Banner button that sends the typed text."
+  },
+  "bannerCancel": {
+    "message": "取消",
+    "description": "Banner button that cancels pointing."
+  },
+  "bannerPickHint": {
+    "message": "點一下你要指的地方。按 Esc 取消。",
+    "description": "Banner text while the user picks an element."
+  },
+  "bannerPointedAt": {
+    "message": "你選了",
+    "description": "Banner text before the description of the picked element."
+  },
+  "bannerTextPlaceholder": {
+    "message": "輸入你的回答",
+    "description": "Placeholder of the answer field in the banner."
+  },
+  "bannerNotePlaceholder": {
+    "message": "補充說明（選填）",
+    "description": "Placeholder of the note field after pointing at an element."
+  },
+  "permitTitle": {
+    "message": "UnieAI Code：允許網站",
+    "description": "Title of the site permission window."
+  },
+  "permitTabTitle": {
+    "message": "UnieAI Code：交出分頁",
+    "description": "Title of the tab hand-over window."
+  },
+  "permitSiteHeading": {
+    "message": "要讓 $session$ 在這個網站上操作嗎？",
+    "description": "Heading of the site permission window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitSiteBody": {
+    "message": "它會以你登入的身分，在這個網站開頁面並操作。之後可在設定中更改。",
+    "description": "Explains what allowing a site means."
+  },
+  "permitAllowSession": {
+    "message": "這次允許",
+    "description": "Button: allow the site for this session only."
+  },
+  "permitAllowAlways": {
+    "message": "一律允許",
+    "description": "Button: allow the site now and later."
+  },
+  "permitDeny": {
+    "message": "不允許",
+    "description": "Button: refuse the site for this session."
+  },
+  "permitTabHeading": {
+    "message": "要把這個分頁交給 $session$ 嗎？",
+    "description": "Heading of the tab hand-over window.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "my-project"
+      }
+    }
+  },
+  "permitTabBody": {
+    "message": "它會讀取並操作這個分頁。隨時可在側邊欄的「所有對話」收回。",
+    "description": "Explains what handing over a tab means."
+  },
+  "permitTabYes": {
+    "message": "交出這個分頁",
+    "description": "Button: hand over the tab."
+  },
+  "permitTabNo": {
+    "message": "不交出",
+    "description": "Button: keep the tab."
+  },
+  "permitMouseOnly": {
+    "message": "請用滑鼠點選；鍵盤按鍵不算數。也可以在側邊欄回答。",
+    "description": "Hint in the permission window."
+  },
+  "permitAnswered": {
+    "message": "已回答。",
+    "description": "Shown when the request no longer waits."
+  },
+  "sessionUnnamed": {
+    "message": "UnieAI Code",
+    "description": "Stands for a session without a name in sentences."
+  },
+  "optionsTitle": {
+    "message": "UnieAI Code 設定",
+    "description": "Title of the options page."
+  },
+  "optionsSitesHeading": {
+    "message": "詢問",
+    "description": "Heading."
+  },
+  "optionsAllowAll": {
+    "message": "允許所有網站，不再詢問",
+    "description": "Switch label."
+  },
+  "optionsAllowAllHint": {
+    "message": "操作前不再詢問。封鎖清單仍然有效。",
+    "description": "Switch explanation."
+  },
+  "optionsAllowedHeading": {
+    "message": "一律允許的網站",
+    "description": "Heading of the stored sites."
+  },
+  "optionsAllowedEmpty": {
+    "message": "目前沒有。",
+    "description": "Empty list."
+  },
+  "optionsRemove": {
+    "message": "移除",
+    "description": "Button: remove a stored site."
+  },
+  "optionsLocalNote": {
+    "message": "localhost 等本機位址一律允許。",
+    "description": "Note under the site list."
+  },
+  "optionsBlockHeading": {
+    "message": "封鎖清單",
+    "description": "Heading."
+  },
+  "optionsBlockHint": {
+    "message": "一律不開啟、不操作。一行一個；example.com 含子網域，* 代表任意字元。",
+    "description": "Block list explanation."
+  },
+  "optionsSaved": {
+    "message": "已儲存",
+    "description": "Confirmation."
+  },
+  "optionsShortcutHeading": {
+    "message": "鍵盤快速鍵",
+    "description": "Heading."
+  },
+  "optionsShortcutHint": {
+    "message": "按 $key$ 可在頁面上指給它看。",
+    "description": "Shortcut explanation.",
+    "placeholders": {
+      "key": {
+        "content": "$1",
+        "example": "Alt+Shift+U"
+      }
+    }
+  },
+  "optionsNoShortcut": {
+    "message": "尚未設定快速鍵。",
+    "description": "No shortcut assigned."
+  },
+  "bannerCannot": {
+    "message": "沒辦法",
+    "description": "Banner button: the user cannot do what was asked; cancels the question."
+  },
+  "bannerShowAll": {
+    "message": "顯示全部",
+    "description": "Banner toggle: show the whole message."
+  },
+  "bannerShowLess": {
+    "message": "收合",
+    "description": "Banner toggle: clamp the message again."
+  },
+  "bannerMoveDown": {
+    "message": "移到下方",
+    "description": "Banner control: move the banner to the bottom of the window."
+  },
+  "bannerMoveUp": {
+    "message": "移到上方",
+    "description": "Banner control: move the banner to the top of the window."
+  },
+  "bannerNounButton": {
+    "message": "「$name$」按鈕",
+    "description": "The element the user picked, when it is a button.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "bannerNounLink": {
+    "message": "「$name$」連結",
+    "description": "The element the user picked, when it is a link.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Docs"
+      }
+    }
+  },
+  "bannerNounField": {
+    "message": "輸入欄位",
+    "description": "The element the user picked, when it is a text field."
+  },
+  "bannerNounImage": {
+    "message": "圖片",
+    "description": "The element the user picked, when it is an image."
+  },
+  "bannerNounText": {
+    "message": "「$text$」",
+    "description": "The element the user picked, by its text.",
+    "placeholders": {
+      "text": {
+        "content": "$1",
+        "example": "Price"
+      }
+    }
+  },
+  "bannerNounOther": {
+    "message": "這個元素",
+    "description": "The element the user picked, when it has no text."
+  },
+  "permitFailed": {
+    "message": "沒送出去。請再點一次，或在側邊欄回答。",
+    "description": "The answer could not be delivered."
+  },
+  "sitePort": {
+    "message": "連接埠 $port$",
+    "description": "A non-default port of a site.",
+    "placeholders": {
+      "port": {
+        "content": "$1",
+        "example": "8080"
+      }
+    }
+  },
+  "optionsRemoveLabel": {
+    "message": "移除 $site$",
+    "description": "Accessible name of a Remove button.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "https://example.com"
+      }
+    }
+  },
+  "optionsChangeShortcut": {
+    "message": "變更快速鍵",
+    "description": "Button: open Chrome's shortcut settings."
+  },
+  "approvalTitle": {
+    "message": "UnieAI Code 需要你同意",
+    "description": "Window title: approval of a side panel session's command or file change."
+  },
+  "approvalHeading": {
+    "message": "要在 $folder$ 執行這項動作嗎？",
+    "description": "Heading of the approval window.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "~/projects/shop"
+      }
+    }
+  },
+  "approvalCommandBody": {
+    "message": "UnieAI Code 想執行這個指令：",
+    "description": "Approval window: a command waits."
+  },
+  "approvalFileBody": {
+    "message": "UnieAI Code 想修改可寫入資料夾以外的檔案。",
+    "description": "Approval window: a file change waits."
+  },
+  "approvalAccept": {
+    "message": "允許",
+    "description": "Button: approve the command or change."
+  },
+  "approvalDecline": {
+    "message": "不允許",
+    "description": "Button: refuse the command or change."
+  },
+  "approvalQuestionBody": {
+    "message": "UnieAI Code 有問題要問你，請在側邊面板回答。",
+    "description": "Approval window: a question waits; questions are answered in the side panel."
+  },
+  "approvalOpenPanel": {
+    "message": "開啟側邊面板",
+    "description": "Button: open the side panel."
+  },
+  "panelSessions": {
+    "message": "所有對話",
+    "description": "Header button: the sessions list."
+  },
+  "panelSessionsWaiting": {
+    "message": "所有對話，$count$ 個等你回答",
+    "description": "Accessible name of the Sessions button when something waits.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "panelNew": {
+    "message": "新對話",
+    "description": "Header button: start a new conversation."
+  },
+  "panelSettings": {
+    "message": "設定",
+    "description": "Header button: open the options page."
+  },
+  "panelBack": {
+    "message": "返回",
+    "description": "Header button: go back."
+  },
+  "panelLead": {
+    "message": "要在瀏覽器裡做什麼？",
+    "description": "The ready view when there is nothing to list."
+  },
+  "panelRecent": {
+    "message": "最近",
+    "description": "Heading of recent sessions."
+  },
+  "panelLoading": {
+    "message": "載入中…",
+    "description": "A list is loading."
+  },
+  "panelListFailed": {
+    "message": "沒載入成功：$error$",
+    "description": "A list failed to load.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelRetry": {
+    "message": "重試",
+    "description": "Button: try again."
+  },
+  "panelSourceTerminal": {
+    "message": "終端機",
+    "description": "A session started in a terminal."
+  },
+  "panelSourcePanel": {
+    "message": "側邊欄",
+    "description": "A session started from the side panel."
+  },
+  "panelRunning": {
+    "message": "執行中",
+    "description": "A session that is working now."
+  },
+  "panelStopped": {
+    "message": "已暫停",
+    "description": "A terminal conversation whose browser use the user paused."
+  },
+  "panelTabOne": {
+    "message": "1 個分頁",
+    "description": "Tab count, one."
+  },
+  "panelTabMany": {
+    "message": "$count$ 個分頁",
+    "description": "Tab count, several.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "panelUntitled": {
+    "message": "未命名的對話",
+    "description": "A session without a name or first message."
+  },
+  "panelOpenLabel": {
+    "message": "開啟 $session$",
+    "description": "Accessible name of a session row.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelStopLabel": {
+    "message": "暫停「$session$」",
+    "description": "Accessible name of a Pause button (terminal conversations only).",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelResumeLabel": {
+    "message": "繼續「$session$」",
+    "description": "Accessible name of a Resume button.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "panelStop": {
+    "message": "暫停",
+    "description": "Button: pause a terminal conversation's use of the browser (it cannot see or act in tabs until resumed). Side-panel conversations have no Pause."
+  },
+  "panelResume": {
+    "message": "繼續",
+    "description": "Button: let a paused terminal conversation use the browser again."
+  },
+  "panelReconnecting": {
+    "message": "正在重新連線…",
+    "description": "The panel lost its connection to the extension and is connecting again."
+  },
+  "panelLoadOlder": {
+    "message": "顯示較早的訊息",
+    "description": "Button at the top of a conversation."
+  },
+  "panelKeepGoing": {
+    "message": "關掉側邊欄，它也會繼續做。",
+    "description": "Shown once, under the first task started from the panel."
+  },
+  "composerAsk": {
+    "message": "接著要做什麼？",
+    "description": "Placeholder of the message field in a session that is not working."
+  },
+  "composerNew": {
+    "message": "例如：打開 localhost:3000，看登入有沒有錯",
+    "description": "Placeholder of the message field for a new task."
+  },
+  "composerMore": {
+    "message": "補充指示，會加進正在進行的工作…",
+    "description": "Placeholder of the message field while it works."
+  },
+  "composerSend": {
+    "message": "送出",
+    "description": "Button: send the message."
+  },
+  "composerStop": {
+    "message": "停止目前的工作",
+    "description": "Button: stop the running task."
+  },
+  "composerSteer": {
+    "message": "加進正在進行的工作",
+    "description": "Button: send a message to the running task."
+  },
+  "composerPoint": {
+    "message": "指給它看",
+    "description": "Button: point at something on the page."
+  },
+  "composerPointUnavailable": {
+    "message": "它開了網頁之後才能指給它看。",
+    "description": "Why the Point button does nothing yet."
+  },
+  "composerPointing": {
+    "message": "請在頁面上點一下你要指的地方。",
+    "description": "Status while the user points at something."
+  },
+  "composerPointHint": {
+    "message": "點頁面上的東西，附在下一則訊息",
+    "description": "Tooltip of the Point button when it can be used."
+  },
+  "pointNoPage": {
+    "message": "這個分頁沒有網頁可以指。",
+    "description": "Why Point does nothing: the tab shows no web page."
+  },
+  "pointBrowserPage": {
+    "message": "瀏覽器自己的頁面不能指給它看。",
+    "description": "Why Point does nothing: a chrome:// or other browser page."
+  },
+  "pointStore": {
+    "message": "Chrome 線上應用程式商店不能指給它看。",
+    "description": "Why Point does nothing: the Chrome Web Store."
+  },
+  "pointBlocked": {
+    "message": "這個網站在你的封鎖清單上。",
+    "description": "Why Point does nothing: the site is on the user's block list."
+  },
+  "pointTaken": {
+    "message": "另一個對話正在用這個分頁。",
+    "description": "Why Point does nothing: another session has the tab."
+  },
+  "folderFixed": {
+    "message": "要換資料夾，請開新對話。",
+    "description": "How to change the folder once a conversation started."
+  },
+  "composerRemoveAttachment": {
+    "message": "移除",
+    "description": "Button: remove what was pointed at from the message."
+  },
+  "composerFolderLabel": {
+    "message": "在 $folder$ 工作",
+    "description": "Accessible name of the folder button.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "composerNoFolder": {
+    "message": "不指定資料夾",
+    "description": "The folder button and menu item when the task runs without a project folder."
+  },
+  "folderMenuLabel": {
+    "message": "資料夾",
+    "description": "Accessible name of the folder menu."
+  },
+  "folderBrowse": {
+    "message": "瀏覽…",
+    "description": "Folder menu: open the system folder dialog."
+  },
+  "folderDialogUnavailable": {
+    "message": "這台電腦開不了資料夾視窗，請直接輸入路徑。",
+    "description": "Browse: no system folder dialog."
+  },
+  "folderDialogFailed": {
+    "message": "資料夾視窗沒有開啟，請直接輸入路徑。",
+    "description": "Browse: the system folder dialog failed."
+  },
+  "folderDialogOpen": {
+    "message": "資料夾視窗已經開著。",
+    "description": "Browse: a dialog is already open."
+  },
+  "folderPathPlaceholder": {
+    "message": "輸入路徑，例如 ~/projects/app",
+    "description": "Placeholder of the folder path field."
+  },
+  "folderNote": {
+    "message": "選專案資料夾，它就能讀取和修改這個專案。",
+    "description": "Under the folder menu: what a folder is for."
+  },
+  "folderNotFound": {
+    "message": "找不到這個資料夾。",
+    "description": "Folder check failed."
+  },
+  "folderNotAFolder": {
+    "message": "這是檔案，不是資料夾。",
+    "description": "Folder check failed."
+  },
+  "folderRefused": {
+    "message": "範圍太大，請選一個專案資料夾。",
+    "description": "Folder check failed: root or home."
+  },
+  "folderNotAbsolute": {
+    "message": "請輸入完整路徑，例如 ~/projects/app。",
+    "description": "Folder check failed: relative path."
+  },
+  "terminalNote": {
+    "message": "這是終端機的對話，請在終端機補充指示。",
+    "description": "Replaces the message field for a session started in a terminal."
+  },
+  "watchNeedsUpdate": {
+    "message": "這版 UnieAI Code 還不能顯示終端機的對話。",
+    "description": "A terminal session on a server that cannot watch it safely; the update may not be released yet."
+  },
+  "watchUpdateLater": {
+    "message": "之後更新就能看：",
+    "description": "Before the update command, under watchNeedsUpdate: the update that adds watching may not be released yet."
+  },
+  "stepOpened": {
+    "message": "開啟",
+    "description": "Step: opened a page."
+  },
+  "stepOpening": {
+    "message": "正在開啟",
+    "description": "Step running: opening a page."
+  },
+  "stepOpenedNewTab": {
+    "message": "在新分頁開啟",
+    "description": "Step: opened a page in a new tab."
+  },
+  "stepWentBack": {
+    "message": "回上一頁",
+    "description": "Step."
+  },
+  "stepWentForward": {
+    "message": "到下一頁",
+    "description": "Step."
+  },
+  "stepReloaded": {
+    "message": "重新整理",
+    "description": "Step: reloaded the page."
+  },
+  "stepSwitchedTab": {
+    "message": "切換分頁",
+    "description": "Step."
+  },
+  "stepClosedTab": {
+    "message": "關閉分頁",
+    "description": "Step."
+  },
+  "stepTookTab": {
+    "message": "接手你的分頁",
+    "description": "Step."
+  },
+  "stepClicked": {
+    "message": "點了",
+    "description": "Step: clicked something."
+  },
+  "stepClicking": {
+    "message": "正在點",
+    "description": "Step running: clicking something."
+  },
+  "stepHovered": {
+    "message": "移到",
+    "description": "Step."
+  },
+  "stepDoubleClicked": {
+    "message": "按兩下",
+    "description": "Step."
+  },
+  "stepRightClicked": {
+    "message": "按右鍵",
+    "description": "Step."
+  },
+  "stepFilled": {
+    "message": "填入",
+    "description": "Step: filled fields."
+  },
+  "stepFilling": {
+    "message": "正在填入",
+    "description": "Step running: filling fields."
+  },
+  "stepFieldsOne": {
+    "message": "1 個欄位",
+    "description": "Step target: field count, one."
+  },
+  "stepFieldsMany": {
+    "message": "$count$ 個欄位",
+    "description": "Step target: field count.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepAndSubmitted": {
+    "message": "並送出",
+    "description": "Step: the fill also submitted the form."
+  },
+  "stepPressed": {
+    "message": "按下",
+    "description": "Step: pressed a key."
+  },
+  "stepTyped": {
+    "message": "輸入文字",
+    "description": "Step: typed text (never shown)."
+  },
+  "stepScrolled": {
+    "message": "捲動頁面",
+    "description": "Step."
+  },
+  "stepWaited": {
+    "message": "等待頁面",
+    "description": "Step."
+  },
+  "stepRead": {
+    "message": "讀了頁面",
+    "description": "Step."
+  },
+  "stepReading": {
+    "message": "正在讀取頁面",
+    "description": "Step running."
+  },
+  "stepScreenshot": {
+    "message": "截圖",
+    "description": "Step."
+  },
+  "stepInspected": {
+    "message": "檢查元素",
+    "description": "Step."
+  },
+  "stepReadConsole": {
+    "message": "讀了主控台",
+    "description": "Step."
+  },
+  "stepReadNetwork": {
+    "message": "讀了網路請求",
+    "description": "Step."
+  },
+  "stepRanScript": {
+    "message": "在頁面執行指令碼",
+    "description": "Step."
+  },
+  "stepDialogAccepted": {
+    "message": "接受對話框",
+    "description": "Step."
+  },
+  "stepDialogDismissed": {
+    "message": "關閉對話框",
+    "description": "Step."
+  },
+  "stepViewport": {
+    "message": "視窗大小設為",
+    "description": "Step: window size."
+  },
+  "stepViewportReset": {
+    "message": "還原視窗大小",
+    "description": "Step."
+  },
+  "stepAsked": {
+    "message": "問你",
+    "description": "Step: asked the user."
+  },
+  "stepUsedBrowser": {
+    "message": "使用瀏覽器",
+    "description": "Step: a browser tool call with no recorded line."
+  },
+  "stepRan": {
+    "message": "執行",
+    "description": "Step: ran a command."
+  },
+  "stepRunning": {
+    "message": "正在執行",
+    "description": "Step running: a command."
+  },
+  "stepEdited": {
+    "message": "修改",
+    "description": "Step: changed a file."
+  },
+  "stepAdded": {
+    "message": "新增",
+    "description": "Step: added a file."
+  },
+  "stepDeleted": {
+    "message": "刪除",
+    "description": "Step: deleted a file."
+  },
+  "stepWorking": {
+    "message": "處理中",
+    "description": "The task runs and nothing else shows it."
+  },
+  "stepStarting": {
+    "message": "正在啟動…",
+    "description": "A first message is sent while UnieAI Code starts."
+  },
+  "stepConsole": {
+    "message": "主控台",
+    "description": "Step: problems the page reported."
+  },
+  "stepErrorsOne": {
+    "message": "1 個錯誤",
+    "description": "Badge: one problem."
+  },
+  "stepErrorsMany": {
+    "message": "$count$ 個錯誤",
+    "description": "Badge: problems.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepFailed": {
+    "message": "失敗",
+    "description": "Badge: the step failed."
+  },
+  "stepExitCode": {
+    "message": "結束代碼 $code$",
+    "description": "Badge: a command's exit code.",
+    "placeholders": {
+      "code": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "stepBlocked": {
+    "message": "已封鎖",
+    "description": "Badge: the site is on the block list."
+  },
+  "stepDenied": {
+    "message": "不允許",
+    "description": "Badge: the user did not allow the site."
+  },
+  "stepStoppedBadge": {
+    "message": "已暫停",
+    "description": "Badge: the step was refused because the conversation is paused."
+  },
+  "stepTimeout": {
+    "message": "逾時",
+    "description": "Badge."
+  },
+  "stepInterrupted": {
+    "message": "中斷",
+    "description": "Badge: the extension restarted during the step."
+  },
+  "stepCancelled": {
+    "message": "已取消",
+    "description": "Badge."
+  },
+  "stepPending": {
+    "message": "等你回答",
+    "description": "Badge: the step waits for the user's answer."
+  },
+  "stepDetails": {
+    "message": "詳細內容",
+    "description": "Accessible name of the button that shows a step's output."
+  },
+  "turnStopped": {
+    "message": "已停止。",
+    "description": "Meta line: the user stopped the task."
+  },
+  "turnFailed": {
+    "message": "沒有完成：$error$",
+    "description": "Meta line: the task failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardSiteTitle": {
+    "message": "要讓它在這個網站上操作嗎？",
+    "description": "Card heading: site permission."
+  },
+  "cardTabTitle": {
+    "message": "要把這個分頁交給它嗎？",
+    "description": "Card heading: tab hand-over."
+  },
+  "cardCommandTitle": {
+    "message": "要執行這個指令嗎？",
+    "description": "Card heading: command approval."
+  },
+  "cardCommandIn": {
+    "message": "在 $folder$",
+    "description": "Card: the folder a command runs in.",
+    "placeholders": {
+      "folder": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardRun": {
+    "message": "執行",
+    "description": "Button: run the command."
+  },
+  "cardAllowSession": {
+    "message": "這次對話都允許",
+    "description": "Button: allow this kind of action for the rest of the session."
+  },
+  "cardDont": {
+    "message": "不要",
+    "description": "Button: refuse."
+  },
+  "cardFileTitle": {
+    "message": "要修改這個資料夾以外的檔案嗎？",
+    "description": "Card heading: file change approval."
+  },
+  "cardAllow": {
+    "message": "允許",
+    "description": "Button: allow."
+  },
+  "cardQuestionTitle": {
+    "message": "它有問題要問你",
+    "description": "Card heading: a question with no text of its own."
+  },
+  "cardSkip": {
+    "message": "略過",
+    "description": "Button: do not answer the question."
+  },
+  "cardSwitchTab": {
+    "message": "切到分頁",
+    "description": "Button: bring the tab forward."
+  },
+  "cardPickInPage": {
+    "message": "在頁面上點一下你要指的地方。",
+    "description": "Card: the agent asks the user to point at something."
+  },
+  "cardFrom": {
+    "message": "來自 $session$",
+    "description": "Card: which session asks, outside its conversation.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "cardMouseOnly": {
+    "message": "請用滑鼠點選；鍵盤按鍵不算數，以免打字時誤按。",
+    "description": "Hint on permission and approval cards."
+  },
+  "cardFailed": {
+    "message": "沒送出去：$error$",
+    "description": "An answer could not be delivered.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomeElsewhere": {
+    "message": "已在別處回答",
+    "description": "A card answered in another window or the terminal."
+  },
+  "outcomeGone": {
+    "message": "不再等待",
+    "description": "A card whose question went away unanswered."
+  },
+  "outcomeAnswered": {
+    "message": "你回答：$text$",
+    "description": "A question answered with text.",
+    "placeholders": {
+      "text": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomePicked": {
+    "message": "你指了 $what$",
+    "description": "The user picked an element.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "outcomeTabYes": {
+    "message": "已交出",
+    "description": "The tab was handed over."
+  },
+  "outcomeTabNo": {
+    "message": "沒有交出",
+    "description": "The tab was not handed over."
+  },
+  "sessionsWaiting": {
+    "message": "等你回答",
+    "description": "Heading of the cards waiting for an answer."
+  },
+  "sessionsBrowser": {
+    "message": "正在用瀏覽器",
+    "description": "Heading of the browser sessions."
+  },
+  "sessionsNoBrowser": {
+    "message": "目前沒有對話在用瀏覽器。",
+    "description": "Empty browser sessions list."
+  },
+  "sessionsNoRecent": {
+    "message": "還沒有對話。",
+    "description": "Empty recent sessions list."
+  },
+  "thisTab": {
+    "message": "這個分頁",
+    "description": "Heading of the active tab section."
+  },
+  "thisTabHandOver": {
+    "message": "交給",
+    "description": "Button next to the conversation menu: give the tab to the chosen conversation."
+  },
+  "thisTabTakeBack": {
+    "message": "拿回這個分頁",
+    "description": "Button: take the tab back from the conversation that has it."
+  },
+  "thisTabBlocked": {
+    "message": "UnieAI Code 無法在這個頁面上操作。",
+    "description": "The tab is on the never-list."
+  },
+  "thisTabPointing": {
+    "message": "指定中，請在頁面上點一下。",
+    "description": "The user is pointing at something in the tab."
+  },
+  "setupRetry": {
+    "message": "重試",
+    "description": "Button: connect again."
+  },
+  "setupCopy": {
+    "message": "複製指令",
+    "description": "Button: copy the command."
+  },
+  "setupCopied": {
+    "message": "已複製",
+    "description": "The command was copied."
+  },
+  "setupDetails": {
+    "message": "詳細資訊",
+    "description": "Disclosure holding the raw failure message."
+  },
+  "setupReinstallThenRetry": {
+    "message": "重新安裝後按「重試」。",
+    "description": "UnieAI Code's install is missing files."
+  },
+  "causeModule": {
+    "message": "UnieAI Code 的安裝缺少檔案。",
+    "description": "Failure cause: a module could not be found."
+  },
+  "causeNotFound": {
+    "message": "找不到需要的程式或檔案。",
+    "description": "Failure cause: command or file not found."
+  },
+  "causePermission": {
+    "message": "沒有權限開啟需要的檔案。",
+    "description": "Failure cause: permission denied."
+  },
+  "causeTimeout": {
+    "message": "等候回應逾時。",
+    "description": "Failure cause: timed out."
+  },
+  "causeInUse": {
+    "message": "需要的連接埠或通訊端正被其他程式使用。",
+    "description": "Failure cause: address or socket in use."
+  },
+  "causeRefused": {
+    "message": "連線被拒絕。",
+    "description": "Failure cause: connection refused."
+  },
+  "causeExited": {
+    "message": "程式意外結束了。",
+    "description": "Failure cause: the program exited."
+  },
+  "causeUnknown": {
+    "message": "發生未預期的錯誤。",
+    "description": "Failure cause not recognised; the details hold the message."
+  },
+  "setupReload": {
+    "message": "重新載入擴充功能",
+    "description": "Button: reload the extension."
+  },
+  "setupConnecting": {
+    "message": "正在連線…",
+    "description": "The panel connects to its native host."
+  },
+  "setupRunThenRetry": {
+    "message": "在終端機執行這行，再按「重試」。",
+    "description": "Setup instruction."
+  },
+  "setupHostMissingTitle": {
+    "message": "還沒連上 UnieAI Code",
+    "description": "The native host is not installed."
+  },
+  "setupHostMissingBody": {
+    "message": "UnieAI Code 啟動時會自動設定。要現在設定，在終端機執行這行，再按「重試」。",
+    "description": "Under the install command when the native host is not found: UnieAI Code registers it when it starts."
+  },
+  "setupForbiddenTitle": {
+    "message": "這份擴充功能不被接受",
+    "description": "The native host refuses this extension id."
+  },
+  "setupRunThenReload": {
+    "message": "在終端機執行這行，再從它顯示的資料夾重新載入擴充功能。",
+    "description": "Setup instruction."
+  },
+  "setupMismatchTitle": {
+    "message": "版本不一致",
+    "description": "Protocol or version mismatch."
+  },
+  "setupRunThenReloadHere": {
+    "message": "在終端機執行這行，再重新載入擴充功能。",
+    "description": "Setup instruction."
+  },
+  "setupDisconnectedTitle": {
+    "message": "和 UnieAI Code 的連線中斷了",
+    "description": "The native host went away."
+  },
+  "setupPressRetry": {
+    "message": "按「重試」再試一次。",
+    "description": "Setup instruction."
+  },
+  "setupHostOldTitle": {
+    "message": "UnieAI Code 比擴充功能舊",
+    "description": "The native host has no side panel support."
+  },
+  "setupServerOffTitle": {
+    "message": "UnieAI Code 沒有在執行",
+    "description": "Sending failed: starting is turned off and no engine runs."
+  },
+  "setupCliMissingTitle": {
+    "message": "找不到 UnieAI Code",
+    "description": "Sending failed: no UnieAI Code CLI on this computer."
+  },
+  "setupCliOldTitle": {
+    "message": "UnieAI Code 版本太舊",
+    "description": "Sending failed: the CLI cannot start the side panel engine."
+  },
+  "setupInstallThenRetry": {
+    "message": "安裝後按「重試」。",
+    "description": "Under the install command."
+  },
+  "setupUpdateThenRetry": {
+    "message": "更新後按「重試」。",
+    "description": "Under the update command."
+  },
+  "setupEngineTitle": {
+    "message": "側邊欄需要 Rabi Harness 引擎",
+    "description": "The configured engine is codex."
+  },
+  "setupEngineBody": {
+    "message": "在 UnieAI Code 裡輸入這個指令切換引擎，再按「重試」。",
+    "description": "Setup instruction."
+  },
+  "setupStartFailedTitle": {
+    "message": "UnieAI Code 沒有啟動成功",
+    "description": "The app server did not come up."
+  },
+  "setupStartTimeoutTitle": {
+    "message": "UnieAI Code 啟動逾時",
+    "description": "Sending failed: starting the engine timed out."
+  },
+  "setupUnauthorizedTitle": {
+    "message": "UnieAI Code 拒絕了連線",
+    "description": "The app server refused the token."
+  },
+  "setupRestartThenRetry": {
+    "message": "重新啟動 UnieAI Code，再按「重試」。",
+    "description": "Setup instruction."
+  },
+  "setupSignInTitle": {
+    "message": "還沒登入 UnieAI Code",
+    "description": "No credentials."
+  },
+  "setupSignInBody": {
+    "message": "在終端機登入後按「重試」。",
+    "description": "Under the sign-in command."
+  },
+  "setupExtensionOldTitle": {
+    "message": "擴充功能需要重新載入",
+    "description": "The host needs a newer extension."
+  },
+  "setupExtensionOldBody": {
+    "message": "重新載入後就能開始新的對話。",
+    "description": "Setup instruction."
+  },
+  "setupTimeoutTitle": {
+    "message": "UnieAI Code 沒有回應",
+    "description": "A call timed out."
+  },
+  "errorLine": {
+    "message": "沒有完成：$error$",
+    "description": "An action failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "statusWorking": {
+    "message": "正在處理",
+    "description": "Announced when a task starts."
+  },
+  "statusDone": {
+    "message": "完成了",
+    "description": "Announced when a task ends."
+  },
+  "statusStopped": {
+    "message": "已停止",
+    "description": "Announced when a task is stopped."
+  },
+  "statusWaiting": {
+    "message": "有事等你回答",
+    "description": "Announced when a card appears."
+  },
+  "quoted": {
+    "message": "「$name$」",
+    "description": "An element's name in a step line.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Sign in"
+      }
+    }
+  },
+  "folderDialogTitle": {
+    "message": "選擇讓 UnieAI Code 使用的專案資料夾",
+    "description": "The system folder dialog's line saying why it opened (macOS shows it above the files, Windows and Linux as the window title)."
+  },
+  "folderDialogButton": {
+    "message": "選這個資料夾",
+    "description": "The system folder dialog's default button (macOS, Windows)."
+  },
+  "stepWaitingRun": {
+    "message": "等你同意執行",
+    "description": "Step: a command waits for the user's approval."
+  },
+  "stepWaitingEdit": {
+    "message": "等你同意修改",
+    "description": "Step: a file change waits for the user's approval."
+  },
+  "stepNotRun": {
+    "message": "沒有執行",
+    "description": "Step: the user did not allow the command."
+  },
+  "stepNotChanged": {
+    "message": "沒有修改",
+    "description": "Step: the user did not allow the file change."
+  },
+  "setupSignInExpiredTitle": {
+    "message": "登入已過期",
+    "description": "A task failed because the model gateway refused the sign-in (expired, revoked or replaced)."
+  },
+  "setupSignInAgainBody": {
+    "message": "在終端機重新登入，再按「重試」。",
+    "description": "Under the sign-in command when the sign-in expired."
+  },
+  "readySignIn": {
+    "message": "在終端機登入 UnieAI Code 後就能開始。",
+    "description": "Ready view when this computer is not signed in; the panel notices the sign-in by itself."
+  },
+  "setupNotInstalledLead": {
+    "message": "還沒安裝的話：",
+    "description": "Before the install command, under the not-connected message."
+  },
+  "panelStopHint": {
+    "message": "暫停終端機的對話後，它不能看也不能操作分頁；對話還在。",
+    "description": "Under the list of conversations using the browser, only when a terminal conversation is listed: what Pause does."
+  },
+  "bannerAttach": {
+    "message": "附上",
+    "description": "Banner button after pointing: attach the pick to the next message."
+  },
+  "pointNounField": {
+    "message": "「$name$」欄位",
+    "description": "A pointed-at text field with a name.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounHeading": {
+    "message": "「$name$」標題",
+    "description": "A pointed-at heading.",
+    "placeholders": {
+      "name": {
+        "content": "$1",
+        "example": "Save"
+      }
+    }
+  },
+  "pointNounUnnamed": {
+    "message": "元素",
+    "description": "A pointed-at element nothing is known about."
+  },
+  "doneTabYes": {
+    "message": "你交出了分頁 $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneTabNo": {
+    "message": "你沒有交出分頁 $title$",
+    "description": "An answered tab card, collapsed.",
+    "placeholders": {
+      "title": {
+        "content": "$1",
+        "example": "Inbox"
+      }
+    }
+  },
+  "doneSiteSession": {
+    "message": "你允許它在 $site$ 操作（這次對話）",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteAlways": {
+    "message": "你一律允許它在 $site$ 操作",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneSiteNo": {
+    "message": "你不允許它在 $site$ 操作",
+    "description": "An answered site card, collapsed.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "example.com"
+      }
+    }
+  },
+  "doneElsewhere": {
+    "message": "已在別處回答：$what$",
+    "description": "A card answered elsewhere, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "doneGone": {
+    "message": "不再等待：$what$",
+    "description": "A card that no longer waits, collapsed.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "stepAllowed": {
+    "message": "你允許了",
+    "description": "Badge on a command or change the person allowed."
+  },
+  "stepAllowedSession": {
+    "message": "這次對話都允許",
+    "description": "Badge on a command or change allowed for the whole conversation."
+  },
+  "thisTabHeld": {
+    "message": "「$session$」可以操作這個分頁",
+    "description": "The tab in front of the panel belongs to this conversation.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabPaused": {
+    "message": "「$session$」已暫停，現在不能操作這個分頁",
+    "description": "The tab in front of the panel belongs to this terminal conversation, which is paused.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabNobody": {
+    "message": "沒有交給任何對話",
+    "description": "No conversation has the tab in front of the panel."
+  },
+  "thisTabGiveOne": {
+    "message": "交給「$session$」",
+    "description": "Button: give the tab to the only conversation that can take it.",
+    "placeholders": {
+      "session": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "thisTabGiveLabel": {
+    "message": "交給哪個對話",
+    "description": "Accessible name of the menu of conversations that can take the tab."
+  },
+  "threadPaused": {
+    "message": "已暫停，現在不能看也不能操作分頁。",
+    "description": "Said when an action was refused because the terminal conversation it belongs to is paused."
+  },
+  "panelConversationAt": {
+    "message": "$when$ 的對話",
+    "description": "Name of a conversation whose first message names nothing (\"?\"): when it started.",
+    "placeholders": {
+      "when": {
+        "content": "$1",
+        "example": "x"
+      }
+    }
+  },
+  "agentWorking": {
+    "message": "UnieAI Code 正在操作",
+    "description": "Label in the page while the agent works in it."
+  },
+  "agentStop": {
+    "message": "停止",
+    "description": "Button on the label in the page while a side-panel conversation works there: stops its running task, as the message field's Stop does. A terminal conversation's label shows Pause (panelStop) instead."
+  },
+  "sessionEnded": {
+    "message": "這個對話已經沒有在用瀏覽器了。",
+    "description": "An action on a conversation's browser use or one of its tabs failed because that conversation no longer has it."
+  },
+  "wordsLocale": {
+    "message": "zh-TW",
+    "description": "Not shown: the BCP 47 language of these messages, for dates and times written among them. Keep it the locale of this file."
+  }
+}

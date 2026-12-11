@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Component page</title></head>
+<body>
+<h1>Component page</h1>
+<div id="root"><button id="save">Save</button></div>
+<section id="card"><p>User card body</p></section>
+<script>
+  // What a React development build leaves on a host element: a fiber with
+  // _debugSource (where the JSX was written) and _debugOwner (who rendered it).
+  function SaveButton() {}
+  function App() {}
+  const appFiber = { type: App, return: null };
+  const ownerFiber = { type: SaveButton, return: appFiber, _debugOwner: appFiber };
+  const host = {
+    type: "button",
+    return: ownerFiber,
+    _debugOwner: ownerFiber,
+    _debugSource: { fileName: "src/components/SaveButton.tsx", lineNumber: 12, columnNumber: 5 },
+  };
+  document.getElementById("save")["__reactFiber$x7k2"] = host;
+  // What Vue 3 in development leaves on a component's root element.
+  document.getElementById("card").__vueParentComponent = { type: { __name: "UserCard", __file: "src/components/UserCard.vue" } };
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+/* Copyright (c) 2026 UnieAI. All rights reserved. */
+/* permit.css — the small window that asks about a site or a tab; tokens and components come from ui.css. */
+
+body.permit {
+  padding: 16px 20px 16px;
+}
+
+.permit .brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.permit .brand img {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.permit h1 {
+  min-width: 0;
+  font-size: var(--fs);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.permit .detail {
+  margin-top: 12px;
+}
+
+.permit .host {
+  font-family: var(--mono);
+  font-size: var(--fs);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.permit .page-title {
+  font-size: var(--fs-1);
+  margin-top: 2px;
+}
+
+.permit .extra {
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.permit .extra:not(.warn) {
+  color: var(--fg-secondary);
+}
+
+.permit .body {
+  margin-top: 10px;
+  font-size: var(--fs-1);
+  color: var(--fg-secondary);
+}
+
+/* "Answered." stands on its own once the question is gone. */
+.permit #answered {
+  margin-top: 12px;
+  color: var(--fg);
+}
+
+.permit .actions {
+  margin-top: 14px;
+}
+
+.permit .error {
+  margin-top: 10px;
+}
+
+.permit .hint {
+  margin-top: 12px;
+  font-size: var(--fs-2);
+}
+
+/* A swallowed Enter or Space: the hint says again, at full strength, that keys do not answer. */
+.permit .hint.alert {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+/* Until the window takes clicks (800 ms), the choices look inert. */
+.permit:not(.armed) .actions button {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.permit:not(.armed) .actions button:hover {
+  background: transparent;
+  border-color: var(--border);
+}
+
+.permit:not(.armed) .actions button.primary:hover {
+  background: var(--primary-bg);
+  border-color: transparent;
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<!-- Copyright (c) 2026 UnieAI. All rights reserved. -->
+<!-- The side panel: start and follow tasks, answer what they ask, see and run the conversations that use this browser (sidepanel.js). -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>UnieAI Code</title>
+    <link rel="stylesheet" href="ui.css" />
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body data-view="setup">
+    <header class="bar">
+      <button type="button" id="back" class="icon back hidden" data-i18n-label="panelBack"><span data-icon="back"></span></button>
+      <h1 id="title" class="ellipsis"></h1>
+      <nav class="tools">
+        <button type="button" id="open-sessions" class="ghost"><span data-i18n="panelSessions"></span><span id="pending-count" class="count hidden" aria-hidden="true"></span></button>
+        <button type="button" id="new" class="ghost" data-i18n="panelNew"></button>
+        <button type="button" id="settings" class="ghost" data-i18n="panelSettings"></button>
+      </nav>
+    </header>
+    <p id="reconnecting" class="reconnecting hidden" role="status" data-i18n="panelReconnecting"></p>
+
+    <main id="feed" class="feed hidden" aria-live="off"></main>
+    <main id="sessions" class="feed sessions-feed hidden"></main>
+    <main id="setup" class="setup hidden"></main>
+
+    <section id="this-tab" class="thistab hidden" aria-labelledby="this-tab-heading">
+      <h2 id="this-tab-heading" data-i18n="thisTab"></h2>
+      <div id="tab-title" class="tt ellipsis"></div>
+      <div id="tab-host" class="th ellipsis"></div>
+      <p id="tab-note" class="fact hidden" role="status"></p>
+      <div id="hand" class="hand hidden">
+        <select id="hand-session" class="grow hidden" data-i18n-label="thisTabGiveLabel"></select>
+        <button type="button" id="hand-over" class="hidden" data-i18n="thisTabHandOver"></button>
+        <button type="button" id="tab-resume" class="hidden" data-action="resume" data-i18n="panelResume"></button>
+        <button type="button" id="take-back" class="hidden" data-i18n="thisTabTakeBack"></button>
+      </div>
+      <p id="tab-error" class="error hidden" role="alert"></p>
+    </section>
+
+    <div id="composer-wrap" class="composer-wrap hidden">
+      <div id="folder-menu" class="menu hidden"></div>
+      <div class="composer">
+        <div id="attachments" class="attachments hidden"></div>
+        <div class="input-row">
+          <span class="prompt-char" aria-hidden="true">›</span>
+          <textarea id="input" class="input" rows="2"></textarea>
+        </div>
+        <p id="composer-error" class="error hidden" role="alert"></p>
+        <p id="composer-note" class="composer-note hidden" role="status"></p>
+        <div class="controls">
+          <button type="button" id="folder" class="pill" aria-haspopup="true" aria-expanded="false"><span data-icon="folder" data-size="14"></span><span id="folder-label" class="label"></span><span data-icon="down" data-size="12"></span></button>
+          <button type="button" id="folder-static" class="pill static hidden" aria-describedby="composer-note"><span data-icon="folder" data-size="14"></span><span id="folder-static-label" class="label"></span></button>
+          <button type="button" id="point" class="pill" aria-disabled="true"><span data-icon="point" data-size="14"></span><span class="label" data-i18n="composerPoint"></span></button>
+          <div class="right">
+            <button type="button" id="stop" class="send stop hidden" data-i18n-label="composerStop"><span data-icon="stop" data-size="12"></span></button>
+            <button type="button" id="send" class="send" data-i18n-label="composerSend"><span data-icon="up" data-size="16"></span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="readonly" class="readonly-note hidden">
+      <span data-icon="terminal"></span>
+      <span class="readonly-text grow"></span>
+      <button type="button" id="readonly-stop" data-action="stop"></button>
+    </div>
+    <p id="readonly-error" class="error readonly-error hidden" role="alert"></p>
+
+    <div id="live" class="visually-hidden" role="status" aria-live="polite"></div>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

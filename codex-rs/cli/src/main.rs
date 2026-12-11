@@ -214,6 +214,9 @@ enum Subcommand {
     /// kubectl access to UnieAI Studio vClusters: kubeconfig, token, logout (needs `login`).
     Kube(codex_cli::unieai_kube::KubeCommand),
 
+    /// Let agents use your Chrome through the UnieAI Code extension: install, status, uninstall.
+    Browser(codex_cli::unieai_browser::BrowserCommand),
+
     /// Execpolicy tooling.
     #[clap(hide = true)]
     Execpolicy(ExecpolicyCommand),
@@ -1343,6 +1346,20 @@ async fn dispatch_cli(
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+    // UnieAI: a session start registers the browser bridge when it is missing
+    // or stale, in the background and silently (codex_cli::unieai_browser).
+    if matches!(
+        subcommand,
+        None | Some(
+            Subcommand::Agents(_)
+                | Subcommand::Resume(_)
+                | Subcommand::Fork(_)
+                | Subcommand::Exec(_)
+        )
+    ) {
+        let exec = matches!(subcommand, Some(Subcommand::Exec(_)));
+        codex_cli::unieai_browser::register_on_start(exec);
+    }
     match subcommand {
         None | Some(Subcommand::Agents(_)) => {
             prepend_config_flags(
@@ -2139,6 +2156,14 @@ async fn dispatch_cli(
             )?;
             codex_cli::unieai_kube::run_kube_command(cmd).await?;
         }
+        Some(Subcommand::Browser(cmd)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "browser",
+            )?;
+            codex_cli::unieai_browser::run_browser_command(cmd).await?;
+        }
         Some(Subcommand::Debug(DebugCommand { subcommand })) => match subcommand {
             DebugSubcommand::Models(cmd) => {
                 reject_remote_mode_for_subcommand(
@@ -2707,6 +2732,7 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Peers(_)) => Some("peers"),
         Some(Subcommand::Artifact(_)) => Some("artifact"),
         Some(Subcommand::Kube(_)) => Some("kube"),
+        Some(Subcommand::Browser(_)) => Some("browser"),
         Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),
         Some(Subcommand::ResponsesApiProxy(_)) => Some("responses-api-proxy"),
         Some(Subcommand::Features(_)) => Some("features"),

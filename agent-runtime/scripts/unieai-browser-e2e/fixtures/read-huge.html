@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Huge page</title></head>
+<body>
+  <h1>Huge page</h1>
+  <button id="toggle" type="button" onclick="document.getElementById('flag').toggleAttribute('hidden')">Toggle flag</button>
+  <p id="flag" hidden>Flag shown</p>
+  <div id="feed"></div>
+  <script>
+    const feed = document.getElementById("feed");
+    let html = "";
+    for (let i = 1; i <= 1500; i++) {
+      html += `<article class="post"><h3>Post ${i}</h3><p>Body of post ${i} with <a href="/p/${i}">a link</a>.</p><button type="button">Like ${i}</button><span>${i} likes</span></article>`;
+    }
+    feed.innerHTML = html;
+  </script>
+</body>
+</html>

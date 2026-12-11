@@ -18,13 +18,15 @@
  *    prompt. A client that attaches while a request is open is asked too.
  *  - Client tools (`item/tool/call`) go to the driver only: the TUI that
  *    started the thread, which is the one hosting those tools. A client takes
- *    over as driver only when the driver is gone, and a remote never does.
+ *    over as driver only when the driver is gone, and a remote never does,
+ *    nor does a local client that said it only watches (`watchOnly`, the
+ *    browser side panel's connection for threads started elsewhere).
  *
  * Everything fails closed: when nobody is left to answer a request, it is
  * rejected, which the approval bridge turns into a refusal.
  *
  * A client is the server's per-connection `ctx`: `{ emit, request, closed,
- * remote }`. `request(method, params, { timeoutMs, signal, onId })` must stop
+ * remote, watchOnly }`. `request(method, params, { timeoutMs, signal, onId })` must stop
  * waiting when `signal` aborts and report the request id it used via `onId`.
  */
 
@@ -52,12 +54,12 @@ export function createThreadClients({ threadId }) {
     /**
      * Subscribe `ctx`. With `drive`, it becomes the driver when there is no
      * live one (or always, with `drive: "claim"`: the client that starts a
-     * thread owns it). A remote client never drives.
+     * thread owns it). A remote or watch-only client never drives.
      */
     attach(ctx, { drive = false } = {}) {
       if (!ctx) return;
       subscribers.add(ctx);
-      if (drive && !ctx.remote && (drive === "claim" || !live(driver))) driver = ctx;
+      if (drive && !ctx.remote && !ctx.watchOnly && (drive === "claim" || !live(driver))) driver = ctx;
       // An approval already waiting reaches a client that arrives late.
       for (const entry of open) entry.ask(ctx);
     },

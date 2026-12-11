@@ -29,6 +29,7 @@ import { createThreadClients } from "./unieai-thread-clients.mjs";
 import { recordLiveItem, liveItems } from "./unieai-live-turn.mjs";
 import { createRemoteBridge } from "./unieai-remote-bridge.mjs";
 import { describeTurnError } from "../unieai-billing.mjs";
+import { threadMcpOverrides } from "../unieai-rabi/unieai-mcp-servers.mjs";
 
 /** Thread clients whose item notifications also build the running turn (unieai-live-turn.mjs). */
 function withLiveTurn(connection, getThread) {
@@ -728,6 +729,7 @@ export function createHandlers({
       ids: () => ({ threadId: thread.id, turnId: thread.activeTurn?.id ?? null }),
       newItemId,
       clientTools: () => thread.clientTools ?? null,
+      mcpOverrides: () => thread.mcpOverrides ?? null,
       oneShot: Boolean(thread.oneShot),
       mode: thread.mode ?? null,
       permissions: () => thread.permissions ?? null,
@@ -1079,16 +1081,31 @@ export function createHandlers({
     // meaningless "unknown variant" error. Absorb it here.
     async initialized() { return null; },
 
-    async initialize(params) {
+    async initialize(params, ctx) {
       // What the client says it supports shapes what we may send it. Ignoring it
       // meant answering every client identically, including ones that had opted
       // OUT of notifications we then sent anyway.
       clientCapabilities = params?.capabilities ?? null;
+      // A client that only watches threads started elsewhere (the browser side
+      // panel) must never become their driver: resuming a thread to see it, or
+      // answering its approvals, would otherwise take the client tools away
+      // from the terminal that hosts them (unieai-thread-clients.mjs).
+      const watchOnly = Boolean(ctx) && params?.capabilities?.unieaiWatchOnly === true;
+      if (watchOnly) ctx.watchOnly = true;
       return {
         userAgent: userAgent(version),
         codexHome,
         platformFamily: process.platform === "win32" ? "windows" : "unix",
         platformOs: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
+        // Whether this connection is watch-only. A server from before the
+        // capability ignores it and omits the field, and there resuming an
+        // idle thread would make the client its driver, so the browser
+        // relay watches nothing unless this says true.
+        unieaiWatchOnly: watchOnly,
+        // thread/start `config` may override `mcp_servers` for that thread, and
+        // an image a client tool returns reaches the model as an image.
+        unieaiThreadConfig: ["mcp_servers"],
+        unieaiClientToolImages: true,
       };
     },
 
@@ -1127,6 +1144,9 @@ export function createHandlers({
       // Tools the client hosts (TUI task tools, cross-session messaging); the
       // engine offers them to the model and calls back with item/tool/call.
       thread.clientTools = Array.isArray(params?.dynamicTools) ? params.dynamicTools : null;
+      // Per-thread `mcp_servers` overrides from `config` (dotted keys, as
+      // upstream codex takes them); read by the engine when its session opens.
+      thread.mcpOverrides = threadMcpOverrides(params?.config);
       threads.set(thread.id, thread);
       persist(thread);
       const response = sessionResponse(thread, params);

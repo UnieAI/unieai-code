@@ -64,6 +64,9 @@ export function mcpResultOf(response) {
   const items = Array.isArray(response?.contentItems) ? response.contentItems : [];
   const content = items.map((item) => {
     if (item?.type === "inputText") return { type: "text", text: String(item.text ?? "") };
+    // An inline image (a screenshot the browser side panel took) is the model's to see, as an MCP image block.
+    const inline = item?.type === "inputImage" ? /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(item.imageUrl ?? "")) : null;
+    if (inline) return { type: "image", mimeType: inline[1], data: inline[2] };
     // Images and audio are URLs to the client; name them rather than drop them.
     if (item?.type === "inputImage") return { type: "text", text: `[image: ${item.imageUrl}]` };
     if (item?.type === "inputAudio") return { type: "text", text: `[audio: ${item.audioUrl}]` };
