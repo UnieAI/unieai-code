@@ -65,6 +65,14 @@
  * control and markup characters, and named as page data. The block is taken
  * out again of everything the relay hands the panel (messages, history,
  * previews), so it never shows as the person's words.
+ *
+ * A conversation's name (the panel's threadName) comes from the person's own
+ * words. The server's preview is the raw first message cut short (pointing
+ * lines first, then the text, then the block), so for a thread it starts the
+ * relay keeps the person's first line in panel-threads.json when the first
+ * turn is sent (`firstText` in the thread's summary); for other threads the
+ * summary says whether the preview was cut inside the person's words
+ * (`previewCut`), where its end may be a fragment.
  */
 import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -103,6 +111,10 @@ export const FORWARDED_NOTIFICATIONS = Object.freeze([
 ]);
 const MAX_TEXT = 200_000;
 const MAX_OWNED_KEPT = 200;
+/** The app server keeps a thread's first message as its preview, cut to this many UTF-16 units (app-server/server.mjs turn/start). */
+export const SERVER_PREVIEW_MAX = 120;
+/** The person's first words kept for a panel thread's name: one line, this many characters at most. */
+export const FIRST_TEXT_MAX = 80;
 const IDLE_CLOSE_MS = 30_000;
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10_000, 30_000];
 
@@ -149,12 +161,19 @@ export function checkFolder(input, { userHome = homedir(), platform = process.pl
   return normal;
 }
 
-/** A thread as the panel lists it. */
-export function threadSummary(thread, { owned = false } = {}) {
+/**
+ * A thread as the panel lists it. `firstText`: the person's own first words
+ * for a thread the panel started (recorded when its first turn was sent),
+ * else null. `previewCut`: the server cut the preview inside the person's
+ * words or pointing lines, so its end may be a fragment.
+ */
+export function threadSummary(thread, { owned = false, firstText = null } = {}) {
   if (!thread || typeof thread !== "object") return null;
   return {
     id: String(thread.id ?? ""),
     preview: String(thread.preview ?? "").slice(0, 200),
+    previewCut: false,
+    firstText: typeof firstText === "string" ? firstText : null,
     name: thread.name ?? null,
     cwd: thread.cwd ?? null,
     model: thread.model ?? null,
@@ -332,6 +351,37 @@ export function stripBrowserContext(text) {
   return text.startsWith(CONTEXT_OPEN) ? "" : text;
 }
 
+/**
+ * A thread's preview as the person wrote it, and whether the server's cut
+ * fell inside what is left (`cut`): a preview that reached the server's limit
+ * with no context block in it was cut in the person's words or in a pointing
+ * line; one that reached into the block (whole tag or the start of one) holds
+ * all of the person's text.
+ */
+export function previewWords(raw) {
+  const text = String(raw ?? "");
+  let words = stripBrowserContext(text);
+  // Cut between the person's text and the block: in the blank line, or in the block's opening tag.
+  const tail = text.length >= SERVER_PREVIEW_MAX ? /\n(?:\n(<[a-z_]*)?)?$/.exec(words) : null;
+  if (tail && (!tail[1] || CONTEXT_OPEN.startsWith(tail[1]))) words = words.slice(0, tail.index);
+  return { text: words, cut: text.length >= SERVER_PREVIEW_MAX && words === text };
+}
+
+/** Lines the panel puts before the person's text for what they pointed at (browser-extension/src/handlers/user.js addNote). */
+const POINTED_LINE = /^The user pointed at .+? \[ref=[^\]]*\]/;
+
+/**
+ * The person's own words in a message the panel sends: without the pointing
+ * lines before them, the context block or the server's steer note; their
+ * first line, FIRST_TEXT_MAX characters at most. "" when they wrote nothing.
+ */
+export function personFirstText(message) {
+  const lines = String(stripBrowserContext(String(message ?? ""))).split("\n");
+  while (lines.length && (POINTED_LINE.test(lines[0]) || !lines[0].trim())) lines.shift();
+  const chars = [...(lines[0] ?? "").replace(/\s+/g, " ").trim()];
+  return chars.length > FIRST_TEXT_MAX ? `${chars.slice(0, FIRST_TEXT_MAX - 1).join("")}…` : chars.join("");
+}
+
 /** A thread item with any user message's context block taken off. */
 const personItem = (item) =>
   item?.type === "userMessage" && Array.isArray(item.content)
@@ -441,7 +491,7 @@ export function createPanelRelay({
   bindThread = () => false,
 }) {
   const ownedFile = panelThreadsPath(home, { platform });
-  /** threadId -> { id, cwd, instance, startedAt, activeTurnId, stopRequested: string[] } */
+  /** threadId -> { id, cwd, instance, startedAt, activeTurnId, stopRequested: string[], browserTools, firstText: string|null } */
   const owned = new Map(loadOwned(ownedFile).map((entry) => [entry.id, { ...entry, stopRequested: Array.isArray(entry.stopRequested) ? entry.stopRequested : [] }]));
   const conns = { driver: null, watch: null };
   const connecting = { driver: null, watch: null };
@@ -481,9 +531,12 @@ export function createPanelRelay({
   };
   /** A thread as listed, with the scratch folder shown as no folder and the preview as the person wrote it. */
   const listed = (thread, options) => {
-    const summary = threadSummary(thread, options);
-    if (summary && isScratch(summary.cwd)) summary.cwd = null;
-    if (summary) summary.preview = stripBrowserContext(summary.preview);
+    const summary = threadSummary(thread, { ...options, firstText: owned.get(String(thread?.id ?? ""))?.firstText });
+    if (!summary) return summary;
+    if (isScratch(summary.cwd)) summary.cwd = null;
+    const words = previewWords(thread.preview);
+    summary.preview = words.text.slice(0, 200);
+    summary.previewCut = words.cut;
     return summary;
   };
 
@@ -961,7 +1014,8 @@ export function createPanelRelay({
       const started = await conn.request("thread/start", request);
       const threadId = started?.thread?.id;
       if (typeof threadId !== "string") throw new PanelError("server_error", "The app server started no thread.");
-      const entry = { id: threadId, cwd, instance: myInstance, startedAt: new Date().toISOString(), activeTurnId: null, stopRequested: [], browserTools: route };
+      // firstText stays null until the first turn is sent (an entry from before it was kept has none, and gets none).
+      const entry = { id: threadId, cwd, instance: myInstance, startedAt: new Date().toISOString(), activeTurnId: null, stopRequested: [], browserTools: route, firstText: null };
       owned.set(threadId, entry);
       subscribed.set(threadId, "driver");
       persist();
@@ -998,10 +1052,12 @@ export function createPanelRelay({
       // Where the person is, for this turn; the panel never shows it as their words.
       const started = await conn.request("turn/start", { threadId: entry.id, input: textInput(tab ? withBrowserContext(text, tab) : text) });
       const turnId = started?.turn?.id ?? null;
-      if (turnId) {
-        entry.activeTurnId = turnId;
-        persist();
-      }
+      // The conversation's name comes from the person's own first words: the server's preview is the
+      // raw message cut short, where pointing lines can leave only a fragment of them.
+      const first = entry.firstText === null;
+      if (first) entry.firstText = personFirstText(text);
+      if (turnId) entry.activeTurnId = turnId;
+      if (turnId || first) persist();
       return { turnId };
     },
 

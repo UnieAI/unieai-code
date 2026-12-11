@@ -74,7 +74,7 @@ worker → page   { event, data }
 | `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions, permits, asks }`; each browser session says `panel` (it serves a side-panel conversation: the host's own session for it, or config.toml's server bound to its thread) and `stopped` |
 | `host.connect` | — | connects the native port again; the host summary (`state`: connected, connecting, host_missing, forbidden, mismatch, disconnected) |
 | `connect` | — | the relay's server state; starts the app server if needed (§3) |
-| `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }` |
+| `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }`; a thread carries `preview` (the person's words of it), `previewCut` and `firstText` (how they name it: §11) |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
 | `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
 | `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check` and is on a local disk, the user's home instead), `title?` (the line saying why it opened), `button?` (the default button's label), both in the panel's language | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
@@ -606,8 +606,8 @@ lists conversations holding tabs, and paused ones (a pause with no tab left
 would otherwise be invisible).
 
 A side-panel conversation needs two ideas only: **Stop** (停止) ends the
-turn that is running, from the composer (停止目前的工作) or from the label
-in the page (browser-protocol.md §6, the page indicator); **Take this tab
+turn that is running, from the composer (停止目前的工作) or from the status
+tab in the page (browser-protocol.md §6, the page indicator); **Take this tab
 back** (拿回這個分頁) ends its use of one tab. It acts only after the person
 sends a message, so it has no Pause: its row has no button, the tab area
 never calls it paused, and nothing stays refused after a Stop. Infobar
@@ -640,10 +640,19 @@ rest reads "沒有完成：<message>".
 
 A row's second line is folder · source · state (1 個分頁 / 已暫停); a narrow
 panel cuts the folder, never the state. Every surface names a conversation
-the same way (`words.js threadName`): its name, else its first message when
-that names something (a Han character or two letters or digits), else when it
-started ("16:37 的對話", "Conversation from 16:37"); a bare "?" is never a
-name. The names go to the worker (`sessions.names`) for the tab groups.
+the same way (`words.js threadName`): its name, else the person's own first
+words, else what the first message pointed at, else when it started ("16:37
+的對話", "Conversation from 16:37"); only what names something counts (a Han
+character or two letters or digits), so a bare "?" is never a name. For a
+conversation the panel started, the first words are kept by the relay when the
+first turn is sent (`firstText` in the thread's summary, in
+`panel-threads.json`): the first line of the person's text, without pointing
+lines, context block or steer note, at most 80 characters. For any other the
+first message comes from the server's preview, which is the raw message cut
+at 120 characters: its pointing lines are read as what was pointed at, and
+when the cut fell inside the person's words (`previewCut`) a remainder under
+4 characters is a fragment ("你" of "你好") and passed over. The names go to
+the worker (`sessions.names`) for the tab groups.
 
 Views: **ready** (a new conversation: one line, recent conversations, the
 message field and the folder), **thread** (one conversation), **sessions** (titled

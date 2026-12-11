@@ -20,22 +20,27 @@ const optionalRef = (ref) => (typeof ref === "string" && ref.trim() ? ref.trim()
 
 /**
  * A hidden tab draws no frames, so there is nothing to capture. Show the tab
- * for the capture; the answer is a function that gives the window back the
- * tab the user had. The window itself is never focused.
+ * for the capture: `shown` tells that it was brought forward (its viewport is
+ * still being resized then, see page/runtime.js settledLayout), and
+ * `giveBack` gives the window back the tab the user had. The window itself is
+ * never focused.
  */
-async function showForCapture(tabId, signal) {
+async function showForCapture(tabId) {
+  const none = { shown: false, giveBack: async () => {} };
   let info;
   try {
     info = await chrome.tabs.get(tabId);
   } catch {
-    return async () => {};
+    return none;
   }
-  if (info.active) return async () => {};
+  if (info.active) return none;
   const [previous] = await chrome.tabs.query({ active: true, windowId: info.windowId });
   await chrome.tabs.update(tabId, { active: true });
-  await sessions.sleep(150, { signal });
-  return async () => {
-    if (previous?.id !== undefined) await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+  return {
+    shown: true,
+    giveBack: async () => {
+      if (previous?.id !== undefined) await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+    },
   };
 }
 
@@ -122,18 +127,20 @@ export default {
   async "page.screenshot"(session, { tabId, ref, fullPage, format = "png", quality }, { signal }) {
     if (format !== "png" && format !== "jpeg") throw invalidParams('format must be "png" or "jpeg".');
     const tab = await sessions.requireTab(session, tabId, { signal });
-    const giveBack = await showForCapture(tab.tabId, signal);
+    const { shown, giveBack } = await showForCapture(tab.tabId);
     try {
-      return await capture(session, tab, { ref, fullPage, format, quality }, signal);
+      return await capture(session, tab, { ref, fullPage, format, quality, shown }, signal);
     } finally {
       await giveBack();
     }
   },
 };
 
-async function capture(session, tab, { ref, fullPage, format, quality }, signal) {
+async function capture(session, tab, { ref, fullPage, format, quality, shown }, signal) {
   {
-    const layout = await callPage(tab.tabId, "layoutInfo", {});
+    // Sized from a viewport that has stopped changing, or the image is cut short.
+    const layout = await callPage(tab.tabId, "settledLayout", { shown });
+    sessions.throwIfAborted(signal);
     const vw = layout.viewportWidth;
     const vh = layout.viewportHeight;
     let region;

@@ -184,6 +184,9 @@ describe("acting on the page", { skip: chrome ? false : "no Chrome for Testing f
     const took = Date.now() - started;
     assert.equal(hover.isError, false, hover.text);
     const afterShot = await call("screenshot", {});
+    // The agent's tab is in the background: each capture brings it forward, and the window's infobars resize it meanwhile.
+    const size = (shot) => shot.text.match(/^Screenshot (\d+×\d+)/m)?.[1];
+    assert.equal(size(afterShot), size(before), "both captures are of the whole, settled viewport");
     assert.equal(afterShot.images[0].data, before.images[0].data, "the page looks as it did");
     assert.ok(took < 2000, `hover took ${took} ms`);
   });

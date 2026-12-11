@@ -1,10 +1,12 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * indicator.js — what the page itself shows while an agent works in it: a
- * frame around the viewport (its glow breathing while an action is in
- * flight), a label with one button, and the agent's pointer where it clicks
- * or types (page/user-ui.js `agentUi.*`, in the isolated world, closed shadow
- * root, never a click target).
+ * band around the viewport in ink or light grey as the page is light or dark,
+ * a status tab at its bottom-left corner with one button (its caret blinks
+ * while an action is in flight), and the agent's pointer where it clicks or
+ * types (page/user-ui.js `agentUi.*`, in the isolated world, closed shadow
+ * root, never a click target). The page decides its tone on every renewal,
+ * so a page that switches theme is followed within a second.
  *
  * The button is Stop for a side-panel conversation (its running turn is
  * interrupted, as by the composer's Stop; nothing stays refused) and Pause
@@ -19,7 +21,7 @@
  * detaches (sessions.onTabLeaving). A page the policy refuses never gets it.
  *
  * The pointer is moved before the input is sent (awaited, one page call) so
- * the label never sits under the agent's own click: while the agent acts the
+ * the tab never sits under the agent's own click: while the agent acts the
  * whole overlay lets every event through. Screenshots the agent takes hide it
  * for the capture (`conceal`), so the model sees the page as it is.
  *
@@ -60,7 +62,10 @@ const msg = (key, ...subs) => {
   }
 };
 
-const labels = (session) => ({ working: msg("agentWorking"), button: msg(sessions.isPanelConversation(session) ? "agentStop" : "panelStop"), pointer: "UnieAI" });
+const labels = (session) => {
+  const stop = sessions.isPanelConversation(session);
+  return { working: msg("agentWorking"), button: msg(stop ? "agentStop" : "panelStop"), kind: stop ? "stop" : "pause", pointer: "UnieAI" };
+};
 
 const inFlight = (entry) => Boolean(entry.inFlightAt) && Date.now() - entry.inFlightAt < IN_FLIGHT_MAX_MS;
 
@@ -72,7 +77,7 @@ export function setEnabled(value) {
 
 export const debugState = () => ({ enabled, tabs: [...shown.keys()], ...counters });
 
-/** Call `listener(sessionId)` when the person presses the label's button in a page (Stop or Pause). Returns the unsubscribe function. */
+/** Call `listener(sessionId)` when the person presses the tab's button in a page (Stop or Pause). Returns the unsubscribe function. */
 export function onPressed(listener) {
   pressListeners.add(listener);
   return () => pressListeners.delete(listener);

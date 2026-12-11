@@ -20,7 +20,7 @@
  *   userUi.show({ id, mode, message, labels, picker, position })   show (or keep) the banner; { fresh } tells whether it was (re)built
  *   userUi.hide({ id? })                                  remove it
  *   userUi.picked({ element })                            the browser's own picker chose `element`
- *   agentUi.show / keep({ labels, leaseMs, active })      the agent works here: frame and label, on a lease; `active` while an action is in flight
+ *   agentUi.show / keep({ labels, leaseMs, active })      the agent works here: band and status tab, on a lease; `active` while an action is in flight
  *   agentUi.point({ x, y } | { ref } | { focused }, kind) its pointer moves where it acts
  *   agentUi.conceal / reveal / hide / state               for screenshots, taking it down, the tests
  *
@@ -599,11 +599,17 @@ api.define("userUi.picked", ({ element }) => {
 });
 
 // ---------------------------------------------------------------------------
-// The agent at work (src/indicator.js): a frame around the viewport, a label
-// with one button (Stop for a side-panel conversation, Pause for a terminal's),
-// and the agent's pointer where it acts.
+// The agent at work (src/indicator.js): a band around the viewport, a status
+// tab at its bottom-left corner with one button (Stop for a side-panel
+// conversation, Pause for a terminal's), and the agent's pointer where it acts.
 //
-// Decoration only: the host lets every event through; only the label's button
+// Ink and paper only, like the extension's own pages: the band is ink on a
+// light page and light grey on a dark one (pageTone), with a keyline of the
+// other tone on its inner edge, so it holds an edge on mid-tone pages too. The
+// pointer is the same on every page. The one live signal is the tab's caret,
+// which blinks while an action is in flight.
+//
+// Decoration only: the host lets every event through; only the tab's button
 // takes a click, and not while the agent acts (agentUi.point opens a window in
 // which the whole overlay is transparent to input, so the agent's own click
 // at that spot reaches the page). The host carries `data-unieai-pass` too, so
@@ -611,13 +617,13 @@ api.define("userUi.picked", ({ element }) => {
 // removes or restyles the host gets it back; it cannot reach inside.
 
 const AGENT_BINDING = "__unieaiAgentUi";
-/** The button takes a pointer click only once the label has been up this long, as the panel's guarded controls. */
+/** The button takes a pointer click only once the tab has been up this long, as the panel's guarded controls. */
 const AGENT_ARM_MS = 800;
 /** After the agent's pointer moves, input passes through the overlay for this long. */
 const AGENT_ACTING_MS = 1200;
 const AGENT_REPAIRS_PER_SECOND = 10;
-/** Once the glow starts breathing it keeps on for one full breath, so a quick action still shows it. */
-const AGENT_BUSY_MIN_MS = 1600;
+/** Once the caret starts blinking it keeps on for one full blink, so a quick action still shows it. */
+const AGENT_BUSY_MIN_MS = 1000;
 
 let agent = null;
 /**
@@ -628,77 +634,206 @@ let agent = null;
 let agentConcealedUntil = 0;
 const AGENT_CONCEAL_MAX_MS = 30_000;
 
-/*
- * One fixed accent, whatever the page: #ff5f1f is 3.0:1 against white and
- * 6.9:1 against black; against a mid-grey page the dark keyline inside the
- * band carries the edge. Text on it is the near-black ink (6.2:1).
+/** The band's two tones: ink on a light page, the dark theme's text grey on a dark one. */
+const BAND_ON_LIGHT = [23, 23, 23];
+const BAND_ON_DARK = [237, 237, 237];
+
+/** Relative luminance (WCAG) of an sRGB colour [r, g, b], 0-255. */
+function luminance([r, g, b]) {
+  const linear = (value) => {
+    const c = value / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+/**
+ * Below this luminance a page is dark: the light grey band stands out more
+ * against it than the ink one (the point where both have the same contrast,
+ * about 0.18).
  */
+const DARK_BELOW = Math.sqrt((luminance(BAND_ON_LIGHT) + 0.05) * (luminance(BAND_ON_DARK) + 0.05)) - 0.05;
+
+/**
+ * Whether the page is "light" or "dark", from its own background, not the
+ * system theme: the body's background colour over the root's over the
+ * canvas (white, or the browser's dark canvas when the page asks for a dark
+ * scheme and sets no colour), alpha blended. Colours are [r, g, b, a] with
+ * a from 0 to 1, or null when unknown.
+ */
+function pageTone(body, html, { darkCanvas = false } = {}) {
+  let colour = darkCanvas ? [18, 18, 18] : [255, 255, 255];
+  for (const layer of [html, body]) {
+    if (!Array.isArray(layer) || !(layer[3] > 0)) continue;
+    const alpha = Math.min(1, layer[3]);
+    colour = colour.map((value, index) => layer[index] * alpha + value * (1 - alpha));
+  }
+  return luminance(colour) < DARK_BELOW ? "dark" : "light";
+}
+
+let toneCanvas = null;
+
+/** A computed colour as [r, g, b, a]; colour spaces other than sRGB go through a canvas. Null when it cannot be read. */
+function rgbaOf(text) {
+  const value = String(text ?? "").trim();
+  if (value === "transparent") return [0, 0, 0, 0];
+  const match = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(value);
+  if (match) return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4]) / (match[5] ? 100 : 1)];
+  try {
+    toneCanvas ??= new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+    toneCanvas.clearRect(0, 0, 1, 1);
+    toneCanvas.fillStyle = "transparent";
+    toneCanvas.fillStyle = value;
+    toneCanvas.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = toneCanvas.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  } catch {
+    return null;
+  }
+}
+
+/** The tone of this document as it is now (pageTone). */
+function documentTone() {
+  const background = (node) => (node ? rgbaOf(getComputedStyle(node).backgroundColor) : null);
+  const root = document.documentElement;
+  const scheme = root ? getComputedStyle(root).colorScheme : "";
+  // A page that lists both schemes is drawn in the one the browser prefers.
+  const darkCanvas = /\bdark\b/.test(scheme) && (!/\blight\b/.test(scheme) || matchMedia("(prefers-color-scheme: dark)").matches);
+  return pageTone(background(document.body), background(root), { darkCanvas });
+}
+
 const AGENT_STYLE = `
 :host { all: initial; }
 .root {
-  --a: #ff5f1f; --a-glow: rgba(255, 95, 31, 0.5); --ink: #1a0e05; --ink-hover: #3d2412; --keyline: rgba(26, 14, 5, 0.7);
-  --u-font: ${TOKENS.font};
-  position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ink: #171717; --paper: #ffffff; --line: var(--ink); --key: var(--paper); --u: 3px;
+  position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 120ms linear;
+  font: 500 13px/1 ${TOKENS.font}; -webkit-font-smoothing: antialiased;
 }
+.root.on-dark { --line: #ededed; --key: #0a0a0a; }
 .root.on { opacity: 1; }
 .root.hidden { visibility: hidden; transition: none; }
-/* A solid band all round with a keyline on its inner edge, so it reads on light, dark and grey pages alike. */
-.frame { position: fixed; inset: 0; box-sizing: border-box; border: 4px solid var(--a); box-shadow: inset 0 0 0 1.5px var(--keyline); }
-.glow { position: fixed; inset: 4px; box-shadow: inset 0 0 28px 6px var(--a-glow); opacity: 0.7; }
-/* While an action is in flight the glow breathes; between actions it holds still. */
-.root.busy .glow { animation: breathe 1600ms ease-in-out infinite alternate; }
-@keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
-.label {
-  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
-  box-sizing: border-box; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 6px 0 14px;
-  font: 600 15px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
-  color: var(--ink); background: var(--a); border-radius: 10px;
-  /* An ink ring and a white one outside it: the label stays a shape of its own on a page of the same orange. */
-  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 3px rgba(255, 255, 255, 0.92), 0 4px 18px rgba(0, 0, 0, 0.3);
-  pointer-events: auto; user-select: none;
+/* The band, with a keyline of the other tone on its inner edge. */
+.frame { position: fixed; inset: 0; box-sizing: border-box; border: var(--u) solid var(--line); box-shadow: inset 0 0 0 1px var(--key); }
+/* Inner corners stepped on the band's pixel unit. */
+.corner {
+  position: fixed; width: calc(var(--u) * 3); height: calc(var(--u) * 3); background: var(--line);
+  clip-path: polygon(0 0, calc(var(--u) * 3) 0, calc(var(--u) * 3) var(--u), calc(var(--u) * 2) var(--u), calc(var(--u) * 2) calc(var(--u) * 2), var(--u) calc(var(--u) * 2), var(--u) calc(var(--u) * 3), 0 calc(var(--u) * 3));
 }
-.label svg.mark { width: 20px; height: 20px; flex: none; }
-.label button {
-  box-sizing: border-box; height: 32px; margin: 0; padding: 0 14px; flex: none;
-  font: inherit; font-size: 14px; color: #ffffff; background: var(--ink);
-  border: 0; border-radius: 7px; cursor: pointer;
-  transition: background-color 120ms ease-out;
+.corner.tl { left: var(--u); top: var(--u); }
+.corner.tr { right: var(--u); top: var(--u); transform: scaleX(-1); }
+.corner.bl { left: var(--u); bottom: var(--u); transform: scaleY(-1); }
+.corner.br { right: var(--u); bottom: var(--u); transform: scale(-1); }
+/* The status tab: the band's colour, flush with its bottom-left corner, so the two read as one object. */
+.tab {
+  position: fixed; left: 0; bottom: 0; box-sizing: border-box; height: 32px; padding: 0 10px 0 12px;
+  display: flex; align-items: center; gap: 8px; white-space: nowrap; user-select: none;
+  color: var(--key); background: var(--line);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, calc(100% - 6px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 6px, 100% 6px, 100% 100%, 0 100%);
 }
-.label button:hover { background: var(--ink-hover); }
-.root.acting .label, .root.banner .label { pointer-events: none; }
-.root.banner .label { display: none; }
-.pointer { position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0; transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 160ms ease-out; }
+.tab svg.mark { width: 16px; height: 16px; flex: none; }
+.tab .text, .caption { flex: none; }
+.mark .s { fill: var(--key); }
+.mark .f { fill: var(--line); }
+.caret { width: 7px; height: 14px; margin-left: -2px; flex: none; background: var(--key); }
+/* While an action is in flight the caret blinks; between actions it holds still. */
+.root.busy .caret { animation: blink 1000ms steps(1, end) infinite; }
+@keyframes blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 0; } }
+.tab button {
+  box-sizing: border-box; height: 22px; margin: 0 0 0 8px; padding: 0 8px; flex: none;
+  display: flex; align-items: center; gap: 6px;
+  font: inherit; color: var(--line); background: var(--key); border: 0; border-radius: 2px; cursor: pointer;
+  pointer-events: auto;
+}
+.glyph { width: 8px; height: 8px; flex: none; box-sizing: border-box; background: currentColor; }
+.glyph.pause { background: none; border-left: 3px solid currentColor; border-right: 3px solid currentColor; }
+.root.acting .tab button, .root.banner .tab button { pointer-events: none; }
+.root.banner .tab { display: none; }
+/* The agent's pointer: paper and ink on every page, never adapted, so it never reads as the person's own. */
+.pointer { position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0; transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 120ms linear; }
 .pointer.on { opacity: 1; }
-.pointer svg { position: absolute; left: -3px; top: -2px; width: 26px; height: 32px; overflow: visible; filter: drop-shadow(0 0 1px #ffffff) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4)); }
-.pointer .tag {
-  position: absolute; left: 20px; top: 28px; padding: 5px 8px; border-radius: 6px;
-  font: 700 13px/1 var(--u-font); -webkit-font-smoothing: antialiased; white-space: nowrap;
-  color: var(--ink); background: var(--a); box-shadow: 0 0 0 1px var(--keyline), 0 2px 6px rgba(0, 0, 0, 0.3);
+.pointer svg.arrow { position: absolute; left: 0; top: 0; width: 18px; height: 32px; }
+.chip {
+  position: absolute; left: 14px; top: 30px; box-sizing: border-box; height: 18px; padding: 0 6px;
+  display: flex; align-items: center; font-size: 11px; white-space: nowrap;
+  color: var(--paper); background: var(--ink); outline: 1px solid var(--paper);
 }
-.pointer .ring { position: absolute; left: -20px; top: -20px; width: 40px; height: 40px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--a); box-shadow: 0 0 0 1.5px var(--ink), inset 0 0 0 1.5px #ffffff; opacity: 0; }
-.pointer .ring.go { animation: ring 600ms cubic-bezier(0.2, 0.7, 0.2, 1); }
-@keyframes ring { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
+/* A click: four ticks step outward from the tip and are gone. */
+.ticks i { position: absolute; background: var(--ink); outline: 1px solid var(--paper); opacity: 0; }
+.ticks .n { left: -1px; top: -14px; width: 2px; height: 6px; --dx: 0; --dy: -1; }
+.ticks .s { left: -1px; top: 8px; width: 2px; height: 6px; --dx: 0; --dy: 1; }
+.ticks .e { left: 8px; top: -1px; width: 6px; height: 2px; --dx: 1; --dy: 0; }
+.ticks .w { left: -14px; top: -1px; width: 6px; height: 2px; --dx: -1; --dy: 0; }
+.ticks.go i { animation: tick 240ms steps(1, end) forwards; }
+@keyframes tick {
+  0% { opacity: 1; transform: translate(0, 0); }
+  33.333% { opacity: 1; transform: translate(calc(var(--dx) * 3px), calc(var(--dy) * 3px)); }
+  66.667% { opacity: 1; transform: translate(calc(var(--dx) * 6px), calc(var(--dy) * 6px)); }
+  100% { opacity: 0; transform: translate(calc(var(--dx) * 6px), calc(var(--dy) * 6px)); }
+}
+@keyframes tick-still { 0% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .root, .pointer, .label button { transition: none; }
-  .root.busy .glow { animation: none; opacity: 1; }
-  .pointer .ring.go { animation: none; }
+  .pointer { transition: opacity 120ms linear; }
+  .root.busy .caret { animation: none; }
+  .ticks i { transform: translate(calc(var(--dx) * 6px), calc(var(--dy) * 6px)); }
+  .ticks.go i { animation: tick-still 240ms steps(1, end) forwards; }
 }
 `;
 
 const AGENT_HOST = [...HOST_RULES.filter((rule) => !rule.startsWith("z-index")), "inset: 0", "z-index: 2147483646", "contain: strict"].map((rule) => `${rule} !important`).join("; ");
 
-/** The agent's pointer: an arrow with the product's name beside it, so it never reads as the person's own. */
-function pointerIcon() {
+/** The product mark in one tone, as the tab's text: the silhouette in it, the face cut out to the tab's own colour. */
+function markIcon() {
   const node = document.createElementNS(SVG_NS, "svg");
-  node.setAttribute("viewBox", "0 0 18 22");
+  node.setAttribute("viewBox", "0 0 26 26");
   node.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", "M2 1.5v16.2l4.3-4.1 2.9 6.6 2.9-1.3-2.9-6.4h6z");
-  path.setAttribute("fill", "#ff5f1f");
-  path.setAttribute("stroke", "#1a0e05");
-  path.setAttribute("stroke-width", "1.4");
-  path.setAttribute("stroke-linejoin", "round");
-  node.append(path);
+  node.setAttribute("shape-rendering", "crispEdges");
+  node.setAttribute("class", "mark");
+  MARK.forEach(([, d], index) => {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("class", index === MARK.length - 1 ? "f" : "s");
+    path.setAttribute("d", d);
+    node.append(path);
+  });
+  return node;
+}
+
+/** The agent's arrow on a 9 × 16 grid, 2 px a cell: X the ink outline, o the paper fill. */
+const ARROW = ["X........", "XX.......", "XoX......", "XooX.....", "XoooX....", "XooooX...", "XoooooX..", "XooooooX.", "XoooooooX", "XooooXXXX", "XooXooX..", "XoX.XooX.", "XX..XooX.", "X....XooX", ".....XooX", "......XX."];
+
+/** One path of the grid's cells marked `cell`, a rectangle per run. */
+function gridPath(rows, cell) {
+  let d = "";
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; ) {
+      if (row[x] !== cell) {
+        x++;
+        continue;
+      }
+      let end = x;
+      while (row[end] === cell) end++;
+      d += `M${x} ${y}h${end - x}v1h${x - end}z`;
+      x = end;
+    }
+  });
+  return d;
+}
+
+/** The pointer's arrow, its tip at the element's origin. */
+function arrowIcon() {
+  const node = document.createElementNS(SVG_NS, "svg");
+  node.setAttribute("viewBox", `0 0 ${ARROW[0].length} ${ARROW.length}`);
+  node.setAttribute("aria-hidden", "true");
+  node.setAttribute("shape-rendering", "crispEdges");
+  node.setAttribute("class", "arrow");
+  for (const [cell, fill] of [
+    ["X", "#171717"],
+    ["o", "#ffffff"],
+  ]) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("fill", fill);
+    path.setAttribute("d", gridPath(ARROW, cell));
+    node.append(path);
+  }
   return node;
 }
 
@@ -707,16 +842,19 @@ function agentBuild(labels) {
   host.setAttribute("data-unieai-ui", "");
   host.setAttribute("data-unieai-pass", "");
   const shadow = host.attachShadow({ mode: "closed" });
-  const mark = productIcon();
-  mark.setAttribute("class", "mark");
-  const button = el("button", { type: "button", tabindex: "-1", "data-action": "stop" });
+  const glyph = el("i", { class: "glyph" });
+  const caption = el("span", { class: "caption" });
+  const button = el("button", { type: "button", tabindex: "-1", "data-action": "stop" }, [glyph, caption]);
   const text = el("span", { class: "text" });
-  const tag = el("span", { class: "tag" });
-  const ring = el("span", { class: "ring" });
-  const pointer = el("div", { class: "pointer", "aria-hidden": "true" }, [pointerIcon(), ring, tag]);
-  const root = el("div", { class: "root" }, [el("div", { class: "glow" }), el("div", { class: "frame" }), el("div", { class: "label", role: "status" }, [mark, text, button]), pointer]);
+  const caret = el("i", { class: "caret" });
+  const tab = el("div", { class: "tab", role: "status" }, [markIcon(), text, caret, button]);
+  const chip = el("span", { class: "chip" });
+  const ticks = el("span", { class: "ticks" }, ["n", "e", "s", "w"].map((side) => el("i", { class: side })));
+  const pointer = el("div", { class: "pointer", "aria-hidden": "true" }, [ticks, arrowIcon(), chip]);
+  const corners = ["tl", "tr", "bl", "br"].map((corner) => el("i", { class: `corner ${corner}` }));
+  const root = el("div", { class: "root" }, [el("div", { class: "frame" }), ...corners, tab, pointer]);
   shadow.append(el("style", { text: AGENT_STYLE }), root);
-  agent = { host, root, button, text, tag, pointer, ring, labels: null, leaseUntil: 0, shownAt: 0, actingUntil: 0, actingTimer: null, busyUntil: 0, busyTimer: null, at: null, repairs: [], observer: null, timer: null };
+  agent = { host, root, tab, button, glyph, caption, text, caret, chip, pointer, ticks, labels: null, leaseUntil: 0, shownAt: 0, actingUntil: 0, actingTimer: null, busyUntil: 0, busyTimer: null, at: null, clicks: 0, blinks: 0, snapped: false, repairs: [], observer: null, timer: null };
   // A real pointer's click only, after a moment on screen and not while the agent acts: never the page's script,
   // a key press, or the agent's own input.
   button.addEventListener("click", (event) => {
@@ -733,8 +871,33 @@ function agentLabels(labels) {
   if (!agent || !labels || JSON.stringify(labels) === JSON.stringify(agent.labels)) return;
   agent.labels = labels;
   agent.text.textContent = labels.working ?? "";
-  agent.button.textContent = labels.button ?? "";
-  agent.tag.textContent = labels.pointer ?? "";
+  agent.caption.textContent = labels.button ?? "";
+  agent.glyph.classList.toggle("pause", labels.kind === "pause");
+  agent.chip.textContent = labels.pointer ?? "";
+  agent.snapped = false;
+}
+
+/**
+ * Text has fractional widths: the tab's text, the button's caption and the
+ * pointer's chip are set to whole pixels, so the tab's edge, its notch, its
+ * button and the chip's edges fall on pixel boundaries and stay crisp at 1x.
+ * Measured once the tab is laid out (not while the banner hides it).
+ */
+function agentSnap() {
+  if (agent.snapped) return;
+  const nodes = [agent.text, agent.caption, agent.chip];
+  for (const node of nodes) node.style.width = "";
+  const widths = nodes.map((node) => node.getBoundingClientRect().width);
+  if (!widths[0]) return;
+  nodes.forEach((node, index) => (node.style.width = `${Math.ceil(widths[index] - 0.01)}px`));
+  agent.snapped = true;
+}
+
+/** The band follows the page: light or dark as the page is now (a page may switch its theme while the agent works). */
+function agentTone() {
+  try {
+    agent.root.classList.toggle("on-dark", documentTone() === "dark");
+  } catch {}
 }
 
 /** Put the host back when the page removed or restyled it; at most a few times a second against a page that keeps at it. */
@@ -766,18 +929,21 @@ function agentWatch() {
   agent.observer.observe(agent.host, { attributes: true });
 }
 
-/** The label steps aside while the banner (an ask, or pointing) is up: the banner is what the person needs then. */
+/** The tab steps aside while the banner (an ask, or pointing) is up: the banner is what the person needs then. */
 function agentSyncBanner() {
   agent?.root.classList.toggle("banner", Boolean(ui));
 }
 
-/** The glow breathes while an action is in flight (`active` true) and settles once it is not, after one breath at least. */
+/** The caret blinks while an action is in flight (`active` true) and holds still once it is not, after one blink at least. */
 function agentBusy(active) {
   if (typeof active !== "boolean") return;
   const state = agent;
   clearTimeout(state.busyTimer);
   if (active) {
-    if (!state.root.classList.contains("busy")) state.busyUntil = Date.now() + AGENT_BUSY_MIN_MS;
+    if (!state.root.classList.contains("busy")) {
+      state.busyUntil = Date.now() + AGENT_BUSY_MIN_MS;
+      state.blinks++;
+    }
     state.root.classList.add("busy");
     return;
   }
@@ -795,12 +961,14 @@ function agentUp({ labels, leaseMs = 3500, active }) {
     (document.documentElement ?? document).append(agent.host);
     agentWatch();
   }
+  agentTone();
   if (!agent.shownAt) {
     agent.shownAt = Date.now();
     // Fade in from the next frame, so the transition runs.
     requestAnimationFrame(() => agent?.root.classList.add("on"));
   }
   agentSyncBanner();
+  agentSnap();
   agent.root.classList.toggle("hidden", Date.now() < agentConcealedUntil);
   agentBusy(active);
   agent.timer ??= setInterval(() => {
@@ -869,9 +1037,10 @@ api.define("agentUi.point", (args = {}) => {
     state.pointer.style.transition = "";
   }
   if (args.kind === "click" || args.kind === "double" || args.kind === "right") {
-    state.ring.classList.remove("go");
-    state.ring.getBoundingClientRect();
-    state.ring.classList.add("go");
+    state.ticks.classList.remove("go");
+    state.ticks.getBoundingClientRect();
+    state.ticks.classList.add("go");
+    state.clicks++;
   }
   return { pointed: true, x: at.x, y: at.y };
 });
@@ -893,11 +1062,38 @@ api.define("agentUi.hide", () => {
   return true;
 });
 
+/** Colours the overlay paints, as computed: what a fill, a line or text of each of its parts shows. */
+function paintedColours(root) {
+  const colours = new Set();
+  const add = (value) => {
+    for (const match of String(value ?? "").matchAll(/rgba?\([^)]*\)/g)) {
+      const rgba = rgbaOf(match[0]);
+      if (rgba && rgba[3] > 0) colours.add(`rgb(${rgba.slice(0, 3).join(", ")})`);
+    }
+  };
+  for (const node of [root, ...root.querySelectorAll("*")]) {
+    const style = getComputedStyle(node);
+    if (style.display === "none") continue;
+    add(style.backgroundColor);
+    add(style.backgroundImage);
+    add(style.boxShadow);
+    for (const side of ["Top", "Right", "Bottom", "Left"]) if (parseFloat(style[`border${side}Width`]) > 0) add(style[`border${side}Color`]);
+    if (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) add(style.outlineColor);
+    if (node instanceof SVGElement && node.localName === "path") add(style.fill);
+    if ([...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())) add(style.color);
+  }
+  return [...colours].sort();
+}
+
 /** For the tests: what the page shows, read from inside (the shadow root is closed to everyone else). */
 api.define("agentUi.state", () => {
   if (!agent) return { shown: false };
-  const label = agent.root.querySelector(".label").getBoundingClientRect();
+  const box = (node) => {
+    const rect = node.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  };
   const button = agent.button.getBoundingClientRect();
+  const nodes = [agent.root, ...agent.root.querySelectorAll("*")];
   return {
     shown: true,
     connected: agent.host.isConnected,
@@ -905,10 +1101,23 @@ api.define("agentUi.state", () => {
     acting: agent.root.classList.contains("acting"),
     busy: agent.root.classList.contains("busy"),
     banner: agent.root.classList.contains("banner"),
+    tone: agent.root.classList.contains("on-dark") ? "dark" : "light",
+    band: getComputedStyle(agent.root.querySelector(".frame")).borderTopColor,
     pointer: agent.at,
+    clicks: agent.clicks,
+    blinks: agent.blinks,
     text: agent.text.textContent,
-    label: { x: label.x, y: label.y, width: label.width, height: label.height },
-    buttonText: agent.button.textContent,
+    tab: box(agent.tab),
+    tabTakesInput: getComputedStyle(agent.tab).pointerEvents !== "none",
+    buttonText: agent.caption.textContent,
+    buttonGlyph: agent.glyph.classList.contains("pause") ? "pause" : "stop",
     button: { x: button.x + button.width / 2, y: button.y + button.height / 2 },
+    caret: { animation: getComputedStyle(agent.caret).animationName, timing: getComputedStyle(agent.caret).animationTimingFunction },
+    ticks: { animation: getComputedStyle(agent.ticks.firstChild).animationName, timing: getComputedStyle(agent.ticks.firstChild).animationTimingFunction },
+    classes: [...new Set(nodes.flatMap((node) => [...node.classList]))].sort(),
+    animations: [...new Set(nodes.map((node) => getComputedStyle(node).animationName).filter((name) => name !== "none"))].sort(),
+    filters: [...new Set(nodes.map((node) => getComputedStyle(node).filter).filter((value) => value !== "none"))],
+    shadows: [...new Set(nodes.map((node) => getComputedStyle(node).boxShadow).filter((value) => value !== "none"))],
+    colours: paintedColours(agent.root),
   };
 });

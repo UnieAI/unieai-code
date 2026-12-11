@@ -19,7 +19,7 @@
  * and the page functions the handlers call: snapshot, pageText,
  * resolveTarget, describeRef, clickPoint, elementAt, fillInfo, focusSelect,
  * readValue, selectOptions, setChecked, setNativeValue, rectFor, layoutInfo,
- * scrollPrepare, scrollByAmount, scrollMetrics, scrollIntoView, hasText, focusedInfo,
+ * settledLayout, scrollPrepare, scrollByAmount, scrollMetrics, scrollIntoView, hasText, focusedInfo,
  * quietAge, changesBefore, changesAfter.
  *
  * Every page script is wrapped in its own function by page-world.js, so
@@ -1567,6 +1567,38 @@ function layoutInfo() {
   };
 }
 
+/*
+ * A tab brought forward has its viewport resized for a moment: the window's
+ * infobars (the debugging notice among them) slide in over several frames,
+ * more slowly on a busy machine. A capture sized from a layout read during
+ * the slide is cut short and differs from the next one, so a screenshot takes
+ * its layout once the size has held for VIEWPORT_QUIET_MS.
+ */
+const VIEWPORT_QUIET_MS = 200;
+const VIEWPORT_SETTLE_MAX_MS = 2000;
+let viewportChangedAt = -Infinity;
+window.addEventListener("resize", () => (viewportChangedAt = performance.now()));
+document.addEventListener("visibilitychange", () => (viewportChangedAt = performance.now()));
+
+/** layoutInfo once the page is visible and its viewport has stopped changing; `shown` when the tab was just brought forward. */
+async function settledLayout({ shown = false } = {}) {
+  const started = performance.now();
+  // The resize of a tab just shown may not have reached this page yet: count the quiet time from now.
+  if (shown) viewportChangedAt = Math.max(viewportChangedAt, started);
+  let size = `${window.innerWidth}x${window.innerHeight}`;
+  for (;;) {
+    const now = performance.now();
+    const current = `${window.innerWidth}x${window.innerHeight}`;
+    if (current !== size) {
+      size = current;
+      viewportChangedAt = now;
+    }
+    const quiet = document.visibilityState === "visible" && now - viewportChangedAt >= VIEWPORT_QUIET_MS;
+    if (quiet || now - started >= VIEWPORT_SETTLE_MAX_MS) return layoutInfo();
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Scrolling
 
@@ -2017,6 +2049,7 @@ api.define("setChecked", setChecked);
 api.define("setNativeValue", setNativeValue);
 api.define("rectFor", rectFor);
 api.define("layoutInfo", layoutInfo);
+api.define("settledLayout", settledLayout);
 api.define("scrollPrepare", scrollPrepare);
 api.define("scrollMetrics", scrollMetrics);
 api.define("scrollIntoView", scrollIntoViewFn);

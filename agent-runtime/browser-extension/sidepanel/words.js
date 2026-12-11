@@ -263,23 +263,38 @@ export function timeName(ms, now = Date.now()) {
   return t("panelConversationAt", today ? time : `${when.toLocaleDateString(language, { month: "numeric", day: "numeric" })} ${time}`);
 }
 
+/** A cut preview's remainder shorter than this is a fragment of the person's words, not a name. */
+const FRAGMENT_CHARS = 4;
+/** How the lines for what the person pointed at begin (transcript.js splitPointed reads whole ones). */
+const POINTING = "The user pointed at ";
+
 /**
  * A conversation's name, the one used everywhere (the lists, the tab menu,
- * the tab group, the page's label): its own name, else its first message,
- * else what that message pointed at, else when it started. A name or message
- * that names nothing ("?") is passed over. A first message that began with
- * pointing reads as the person's own words, not as the lines the agent got.
+ * the tab group, the page's label): its own name, else the person's first
+ * words (`firstText`, kept by the relay for a conversation the panel
+ * started), else its first message as the server's preview has it, else what
+ * that message pointed at, else when it started. A name or message that names
+ * nothing ("?") is passed over. A first message that began with pointing
+ * reads as the person's own words, not as the lines the agent got; a preview
+ * the server cut inside them (`previewCut`) leaving under FRAGMENT_CHARS
+ * characters is a fragment ("你" of "你好") and passed over too.
  */
 export function threadName(thread, now = Date.now()) {
   const named = String(thread?.name ?? "").replace(/\s+/g, " ").trim();
   if (namesSomething(named)) return named;
+  const first = String(thread?.firstText ?? "").replace(/\s+/g, " ").trim();
+  if (namesSomething(first)) return first;
   const { refs, text } = splitPointed(String(thread?.preview ?? ""));
-  // A preview is cut short, often inside a pointing line that then does not parse: take what that line names.
-  const cut = /^The user pointed at (.+?) \[ref=/.exec(text);
-  const said = cut ? "" : text.replace(/\s+/g, " ").trim();
-  if (namesSomething(said)) return said;
-  const first = refs[0]?.description ?? cut?.[1];
-  if (first) return spokenElement(first);
+  // A preview is cut short, often inside a pointing line that then does not parse (or inside its first words):
+  // take what that line names, as much of the element's name as is there when the cut fell inside it.
+  const line = text.split("\n")[0];
+  const cutPointing = line.startsWith(POINTING) || (thread?.previewCut === true && text === line && POINTING.startsWith(line));
+  const said = cutPointing ? "" : text.replace(/\s+/g, " ").trim();
+  const fragment = thread?.previewCut === true && [...said].length < FRAGMENT_CHARS;
+  if (!fragment && namesSomething(said)) return said;
+  const partly = cutPointing ? line.slice(POINTING.length).replace(/ \[ref=.*$/, "").replace(/^(\S+ "(?:[^"\\]|\\.)*)\\?$/, '$1…"') : "";
+  const pointed = refs[0]?.description ?? (partly || null);
+  if (pointed) return spokenElement(pointed);
   return timeName(toMs(thread?.createdAt), now);
 }
 

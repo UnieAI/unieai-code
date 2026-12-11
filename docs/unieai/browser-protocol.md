@@ -316,30 +316,57 @@ session ungroups its tabs.
   (`cancelled`) and interrupt its turn (`turn.interrupt`, as the composer's
   Stop), and nothing is refused afterwards.
 - While a session acts in a tab, the page shows it (`src/indicator.js`,
-  `page/user-ui.js` `agentUi`), in one fixed accent whatever the page's
-  theme, `#ff5f1f` (3.0:1 against white, 6.9:1 against black; on a mid-grey
-  page a dark keyline inside the band carries the edge): a 4 px solid band
-  around the viewport with a soft inward glow that breathes (1.6 s) while an
-  action is in flight and holds still between actions; a label at the bottom
-  centre, 44 px high, in the accent with near-black text (#1a0e05, 6.2:1),
-  "UnieAI Code 正在操作", with one button, 停止 (Stop) for a side-panel
-  conversation and 暫停 (Pause) for a terminal's; and the agent's pointer (a
-  26 × 32 px accent arrow with a dark outline, tagged "UnieAI", and a 40 px
-  ring on a click) moved to where it clicks or types before the input is
-  sent. It lives in a closed shadow root in the `unieai_code` world,
-  on a host marked `data-unieai-ui` and `data-unieai-pass` (snapshots and
-  hit tests skip it), with `pointer-events: none` everywhere but the label;
-  for 1.2 s after each pointer move the label lets input through too, so the
-  agent's own click lands on the page. The button takes only a real pointer click,
-  800 ms after the label appears, and reaches the worker through a CDP binding
-  added to that world, so the page cannot press it. A page that removes or
-  restyles the host gets it back (at most ten times a second). The worker
-  renews a 3.5 s lease every second while the session holds the tab and has
-  acted in the last 30 s (1.5 s after its turn ends in the panel); it is
-  taken down before the debugger detaches on pause, take-back or session end,
-  and is never shown on a page the policy refuses. It is hidden during the
-  agent's own screenshots. Honours `prefers-reduced-motion` (no breathing,
-  no glide, no ring).
+  `page/user-ui.js` `agentUi`), in ink and paper only, as the extension's own
+  pages (no accent colour, glow, gradient, blur or drop shadow), on a 3 px
+  pixel unit:
+  - a solid 3 px band around the viewport with a 1 px keyline of the other
+    tone on its inner edge, and inner corners stepped in three 3 px rows;
+  - a status tab flush with the band's bottom-left corner and in its colour,
+    32 px high, with a two-step pixel notch at its top-right corner: the
+    product mark in one tone, "UnieAI Code 正在操作" (13 px, weight 500), a
+    7 × 14 px terminal caret, and one button (22 px high, 2 px radius, in the
+    inverse tone), 停止 (Stop, an 8 px square glyph) for a side-panel
+    conversation and 暫停 (Pause, two 3 × 8 px bars) for a terminal's. Its
+    text and the button's caption are set to whole pixels, so its edges stay
+    crisp at 1x;
+  - the agent's pointer, an 18 × 32 px pixel arrow (a 9 × 16 grid at 2 px a
+    cell), paper with an ink outline on every page, tagged "UnieAI" in an
+    ink chip with a 1 px paper outline, moved to where it clicks or types
+    before the input is sent (200 ms eased glide). A click shows four 2 × 6 px
+    ticks around the tip that step outward from 8 to 14 px in three steps
+    over 240 ms and are gone.
+
+  Tone: the band and tab are ink `#171717` with a paper keyline on a light
+  page and `#ededed` with a `#0a0a0a` keyline on a dark one, decided from the
+  page itself, not the system theme (`pageTone`): the body's computed
+  background colour over the root's over the canvas (white, or the browser's
+  dark canvas when the page asks for a dark color-scheme and sets no colour),
+  alpha blended; below a relative luminance of about 0.18 (where both band
+  tones have the same contrast with the page) the page is dark. Colours in
+  other spaces (`oklch()`, `color()`) are read through a canvas. It is decided
+  again on every show and lease renewal, so a page that switches theme is
+  followed within a second. The pointer does not adapt.
+
+  The live signal is the caret: it blinks (1 s, stepped, no fade) while an
+  action is in flight, for one full blink at least, and is solid between
+  actions; nothing else loops. Showing and hiding is a 120 ms opacity fade.
+  Honours `prefers-reduced-motion` (the caret stays solid, no glide, the
+  ticks show once at their outer place for 240 ms).
+
+  It lives in a closed shadow root in the `unieai_code` world, on a host
+  marked `data-unieai-ui` and `data-unieai-pass` (snapshots and hit tests
+  skip it), with `pointer-events: none` everywhere but the tab's button (the
+  rest of the tab lets clicks through to the page); for 1.2 s after each
+  pointer move the button lets input through too, so the agent's own click
+  lands on the page. The tab steps aside while the banner is up. The button
+  takes only a real pointer click, 800 ms after the tab appears, and reaches
+  the worker through a CDP binding added to that world, so the page cannot
+  press it. A page that removes or restyles the host gets it back (at most
+  ten times a second). The worker renews a 3.5 s lease every second while the
+  session holds the tab and has acted in the last 30 s (1.5 s after its turn
+  ends in the panel); it is taken down before the debugger detaches on pause,
+  take-back or session end, and is never shown on a page the policy refuses.
+  It is hidden during the agent's own screenshots.
 - When the service worker starts it detaches any debugger sessions left from
   a previous run; sessions do not survive it.
 
@@ -518,7 +545,11 @@ Screenshots are scaled to CSS pixels (`clip.scale = 1 / devicePixelRatio`),
 so a point in the image is the point `page.click` takes as `x`, `y`. A hidden
 tab draws no frames, so a tab that is not the active one in its window is made
 active for the capture and the tab that was active is restored afterwards; the
-window is not focused.
+window is not focused. A tab brought forward has its viewport resized for a
+moment while the window's infobars (the debugging notice among them) slide in,
+over several frames and more slowly on a busy machine; the capture is sized
+from a layout read once the page is visible and its viewport has not changed
+for 200 ms (`settledLayout`, at most 2 s), never from one read mid-slide.
 
 `page.inspect` is the Elements panel for one element, as text: tag and
 attributes, its box (position and size in the viewport, whether it is clipped

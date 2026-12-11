@@ -152,3 +152,49 @@ test("a conversation that began by pointing is named by the person's words, not 
   assert.equal(threadName({ name: "Named", preview: "x" }), "Named");
   assert.equal(threadName({ preview: "" }), "panelUntitled");
 });
+
+test("a conversation's name is never a fragment the server's cut left of the person's words", async () => {
+  const { threadName } = await import("../../browser-extension/sidepanel/words.js");
+  const { browserContext, personFirstText, previewWords, SERVER_PREVIEW_MAX } = await import("./panel-relay.mjs");
+  const context = browserContext({ state: "open", title: "訂單", url: "https://shop.example/orders" });
+  // As the server keeps a first message: the raw text the relay sent, cut to its limit.
+  const preview = (text) => previewWords(`${text}\n\n${context}`.slice(0, SERVER_PREVIEW_MAX));
+  const line = (name, note) => `The user pointed at span "${name}" [ref=e12] in tab 5 ("訂單") and wrote: "${note}"`;
+  // A pointed element with a note, then 「你好」: the cut leaves 「你」 of it.
+  const prefix = 'The user pointed at span "" [ref=e12] in tab 5 ("訂單") and wrote: "看這裡"\n\n';
+  const name = "x".repeat(SERVER_PREVIEW_MAX - 1 - prefix.length);
+  const pointed = line(name, "看這裡");
+  const message = `${pointed}\n\n你好`;
+  const cut = preview(message);
+  assert.equal(cut.text.endsWith("\n\n你"), true, "the case: the server's preview ends inside 「你好」");
+  assert.equal(cut.cut, true);
+  // A conversation the panel started has the person's first words, kept by the relay.
+  assert.equal(personFirstText(message), "你好");
+  assert.equal(threadName({ firstText: personFirstText(message), preview: cut.text, previewCut: cut.cut }), "你好");
+  // One started elsewhere has only the preview: the fragment is passed over for what was pointed at.
+  assert.equal(threadName({ preview: cut.text, previewCut: cut.cut }), `quoted(${name})`);
+  // A pointing line so long the cut falls inside the element's name: as much of the name as is there.
+  const long = preview(`${line("儲存並送出這張訂單".repeat(20), "按這個")}\n\n好`);
+  assert.equal(long.cut, true);
+  assert.equal(threadName({ preview: long.text, previewCut: long.cut }), `quoted(${"儲存並送出這張訂單".repeat(7).slice(0, 59)}…)`);
+  const button = previewWords(`The user pointed at button "${"Save the order ".repeat(10)}`.slice(0, SERVER_PREVIEW_MAX));
+  assert.equal(threadName({ preview: button.text, previewCut: button.cut }), `bannerNounButton(${"Save the order ".repeat(10).slice(0, 59).trim()}…)`);
+  // 「你好」 alone is all there: the cut fell in the context block after it.
+  const alone = preview("你好");
+  assert.deepEqual(alone, { text: "你好", cut: false });
+  assert.equal(threadName({ preview: alone.text, previewCut: alone.cut }), "你好");
+  assert.equal(threadName({ firstText: personFirstText("你好"), preview: alone.text, previewCut: alone.cut }), "你好");
+  // A cut inside the blank line or the block's tag still leaves all of the person's text.
+  const text = "幫我看".padEnd(SERVER_PREVIEW_MAX - 2, "看");
+  assert.deepEqual(previewWords(`${text}\n\n${context}`.slice(0, SERVER_PREVIEW_MAX)), { text, cut: false });
+  assert.deepEqual(previewWords(`${text.slice(0, -5)}\n\n${context}`.slice(0, SERVER_PREVIEW_MAX)), { text: text.slice(0, -5), cut: false });
+  // A long message of the person's own, cut: what is left is long enough to name it.
+  const words = previewWords(`整理${"這週的會議紀錄".repeat(30)}`.slice(0, SERVER_PREVIEW_MAX));
+  assert.equal(words.cut, true);
+  assert.equal(threadName({ preview: words.text, previewCut: words.cut }), words.text);
+  // Without a cut a short remainder is the whole message.
+  assert.equal(threadName({ preview: `${line("通話", "x")}\n\n嗨`, previewCut: false }), "嗨");
+  // A first text that names nothing gives way to the rest.
+  assert.equal(threadName({ firstText: "", preview: `${line("通話", "x")}` }), "quoted(通話)");
+  assert.equal(threadName({ name: "週報", firstText: "你好" }), "週報", "a name of its own comes first");
+});

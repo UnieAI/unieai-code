@@ -8,7 +8,7 @@ import { connectAppServer, dialTargetFor } from "./app-server-client.mjs";
 import { startFakeAppServer } from "./fake-app-server.mjs";
 import { startHost } from "./host.mjs";
 import { frameBodyLength } from "./native-messaging.mjs";
-import { BROWSER_TOOL_PREFIX, browserContext, browserToolSpecs, checkFolder, cleanTitle, configuredBrowserServers, fitMessage, pageAddress, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL_SANDBOX, scratchFolder, stripBrowserContext, toolResponse, withBrowserContext } from "./panel-relay.mjs";
+import { BROWSER_TOOL_PREFIX, browserContext, browserToolSpecs, checkFolder, cleanTitle, configuredBrowserServers, FIRST_TEXT_MAX, fitMessage, pageAddress, panelThreadsPath, PANEL_APPROVAL_POLICY, PANEL_SANDBOX, personFirstText, scratchFolder, SERVER_PREVIEW_MAX, stripBrowserContext, toolResponse, withBrowserContext } from "./panel-relay.mjs";
 import { BROWSER_VERSION, MAX_HOST_TO_EXTENSION_BYTES, PROTOCOL } from "./protocol.mjs";
 import { fakeExtension, socketClient, tempDir } from "./test-helpers.mjs";
 
@@ -707,4 +707,63 @@ test("a steered message shows without the note the server puts before it for the
   assert.equal(stripBrowserContext("[Sent while you were working. Before you act on it, decide. If not, finish the step you are on before you start it.]\n點擊網頁的研究"), "點擊網頁的研究");
   assert.equal(stripBrowserContext("[Sent while you were working. x]\nhi\n\n<browser_context>\na\n</browser_context>"), "hi");
   assert.equal(stripBrowserContext("[note] kept"), "[note] kept");
+});
+
+test("a panel thread keeps the person's own first words for its name; a terminal's says whether its preview was cut in them", async (t) => {
+  const temp = tempDir("ub-panel-first-");
+  t.after(() => temp.cleanup());
+  const app = await startFakeAppServer({ socketPath: path.join(temp.dir, "app.sock") });
+  t.after(() => app.close());
+  mkdirSync(path.join(temp.dir, "work"), { recursive: true });
+  const work = realpathSync(path.join(temp.dir, "work"));
+  const before = await setup(t, { home: temp.dir, server: app });
+  const tab = { state: "open", title: "訂單", url: "https://shop.example/orders" };
+  // A pointed element with a note, then 「你好」: the server's preview of it ends in 「你」.
+  const pointing = (name) => `The user pointed at span "${name}" [ref=e12] in tab 5 ("訂單") and wrote: "看這裡"`;
+  const text = `${pointing("x".repeat(SERVER_PREVIEW_MAX - 3 - pointing("").length))}\n\n你好`;
+  const { thread } = await before.call("thread.start", { cwd: work });
+  assert.equal(thread.firstText, null, "nothing sent yet");
+  await before.call("turn.start", { threadId: thread.id, text, tab });
+  await before.event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.threadId === thread.id);
+  assert.equal(app.threads.get(thread.id).preview.endsWith("\n\n你"), true, "the case: the cut falls inside 「你好」");
+  // A later message is not the first.
+  await before.call("turn.start", { threadId: thread.id, text: "再看一次", tab });
+  await before.event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.threadId === thread.id);
+  const first = (await before.call("threads.list")).data.find((entry) => entry.id === thread.id);
+  assert.equal(first.firstText, "你好");
+  assert.equal(first.previewCut, true);
+  assert.equal(JSON.parse(readFileSync(panelThreadsPath(temp.dir), "utf8")).threads[0].firstText, "你好");
+  await before.host.close("chrome went away");
+
+  // Kept across a restart, in the list and when the thread is opened.
+  const after = await setup(t, { home: temp.dir, server: app });
+  assert.equal((await after.call("threads.list")).data.find((entry) => entry.id === thread.id).firstText, "你好");
+  assert.equal((await after.call("thread.watch", { threadId: thread.id })).thread.firstText, "你好");
+
+  // 「你好」 alone: the preview holds all of it (the cut fell in the context block), and nothing is cut.
+  const { thread: alone } = await after.call("thread.start", { cwd: work });
+  await after.call("turn.start", { threadId: alone.id, text: "你好", tab });
+  await after.event((m) => m.event === "notification" && m.data.method === "turn/completed" && m.data.params.threadId === alone.id);
+  const aloneListed = (await after.call("threads.list")).data.find((entry) => entry.id === alone.id);
+  assert.deepEqual([aloneListed.firstText, aloneListed.preview, aloneListed.previewCut], ["你好", "你好", false]);
+
+  // A terminal's thread has no first words kept here: its preview, and whether the cut fell in the person's words.
+  const tui = await connectAppServer({ target: dialTargetFor(app.socketPath), clientInfo: { name: "codex-tui", version: "1" } });
+  t.after(() => tui.close());
+  const { thread: terminal } = await tui.request("thread/start", { cwd: work });
+  await tui.request("turn/start", { threadId: terminal.id, input: [{ type: "text", text, text_elements: [] }] });
+  const listed = (await after.call("threads.list")).data.find((entry) => entry.id === terminal.id);
+  assert.deepEqual([listed.firstText, listed.previewCut, listed.preview.endsWith("\n\n你")], [null, true, true]);
+});
+
+test("the person's first words: no pointing lines, context block or steer note; the first line, 80 characters at most", () => {
+  const pointing = 'The user pointed at button "Save" [ref=e2] in tab 5 ("Rabi") and wrote: "this"\nThe user pointed at span [ref=e3] in tab 5 ("Rabi").';
+  assert.equal(personFirstText(`${pointing}\n\n你好\n第二行`), "你好");
+  assert.equal(personFirstText(pointing), "", "only pointing: no words of their own");
+  assert.equal(personFirstText(withBrowserContext("  幫我   看一下  ", { state: "open", title: "x", url: "https://x.example/" })), "幫我 看一下");
+  assert.equal(personFirstText("[Sent while you were working. x]\n點擊網頁的研究"), "點擊網頁的研究");
+  const long = "整理".repeat(60);
+  assert.equal(personFirstText(long), `${long.slice(0, FIRST_TEXT_MAX - 1)}…`);
+  assert.equal([...personFirstText(long)].length, FIRST_TEXT_MAX);
+  assert.equal(personFirstText("😀".repeat(100)).startsWith("😀".repeat(79)), true, "cut by characters, not UTF-16 halves");
 });
