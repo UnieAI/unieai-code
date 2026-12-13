@@ -4,7 +4,7 @@
 //! A session start (the TUI or `exec`, see [`register_on_start`]) checks with
 //! a few stats and small JSON reads, and no process started, whether this
 //! home's bridge registration is missing or stale: no install record, one
-//! from another CLI release, a wrapper, extension copy or node that is gone,
+//! from another CLI release, a wrapper or node that is gone,
 //! a runtime or launcher other than the one this CLI would record, a
 //! manifest that is gone or names another wrapper, or a browser data
 //! directory that has appeared since. Only then it starts
@@ -117,7 +117,7 @@ pub(super) enum Stale {
     LauncherChanged,
     /// The node the wrapper names is gone (Node was upgraded or removed).
     NodeGone,
-    /// The wrapper or the extension copy is gone.
+    /// The wrapper is gone.
     FilesMissing,
     /// A recorded manifest is gone or names another wrapper.
     ManifestMissing,
@@ -278,7 +278,6 @@ struct InstallRecord {
     node_path: Option<PathBuf>,
     bin_path: Option<PathBuf>,
     wrapper: Option<String>,
-    extension_dir: Option<PathBuf>,
     manifests: Vec<RecordedManifest>,
     browser_dirs: Vec<RecordedBrowserDir>,
 }
@@ -341,12 +340,7 @@ fn host_facts(codex_home: &Path, expected: &Expected) -> HostFacts {
             .as_deref()
             .is_none_or(|launcher| record.cli_given.as_deref() == Some(launcher)),
         node_exists: record.node_path.as_deref().is_some_and(Path::is_file),
-        files_exist: !wrapper.is_empty()
-            && Path::new(wrapper).is_file()
-            && record
-                .extension_dir
-                .as_deref()
-                .is_some_and(|dir| dir.join("manifest.json").is_file()),
+        files_exist: !wrapper.is_empty() && Path::new(wrapper).is_file(),
         manifests_ok: record
             .manifests
             .iter()

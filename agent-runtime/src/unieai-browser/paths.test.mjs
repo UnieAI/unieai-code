@@ -7,7 +7,7 @@ import {
   MANIFEST_FILE,
   MAX_SOCKET_PATH_BYTES,
   browserDataDirs,
-  extensionDir,
+  leftoverExtensionDir,
   hostsDir,
   nativeMessagingDir,
   registryFile,
@@ -28,7 +28,7 @@ test("home: CODEX_HOME, then UNIEAI_HOME, then ~/.unieai (the uac server's order
 test("browser files live under <home>/browser", () => {
   assert.equal(hostsDir("/h/.unieai", { platform: "darwin" }), "/h/.unieai/browser/hosts");
   assert.equal(registryFile("/h/.unieai", 42, { platform: "linux" }), "/h/.unieai/browser/hosts/42.json");
-  assert.equal(extensionDir("/h/.unieai", { platform: "darwin" }), "/h/.unieai/browser/extension");
+  assert.equal(leftoverExtensionDir("/h/.unieai", { platform: "darwin" }), "/h/.unieai/browser/extension");
   assert.equal(wrapperPath("/h/.unieai", { platform: "darwin" }), "/h/.unieai/browser/native-host");
   assert.equal(wrapperPath("C:\\Users\\a\\.unieai", { platform: "win32" }), "C:\\Users\\a\\.unieai\\browser\\native-host.bat");
   assert.equal(windowsManifestPath("C:\\Users\\a\\.unieai"), `C:\\Users\\a\\.unieai\\browser\\${MANIFEST_FILE}`);

@@ -3,7 +3,6 @@
  * paths.mjs — where the browser bridge keeps its files, per OS.
  *
  *   <home>/browser/native-host        wrapper Chrome runs (native-host.bat on Windows)
- *   <home>/browser/extension/         the extension copy to load unpacked
  *   <home>/browser/hosts/<pid>.json   live host registry
  *   <home>/browser/hosts/<pid>.sock   host socket (see socketEndpoint for long paths)
  *   <home>/browser/logs/              debug logs (UNIEAI_BROWSER_DEBUG=1)
@@ -29,7 +28,8 @@ const pathFor = (platform) => (platform === "win32" ? path.win32 : path.posix);
 export const browserHome = (home, { platform = process.platform } = {}) => pathFor(platform).join(home, "browser");
 export const hostsDir = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "hosts");
 export const logsDir = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "logs");
-export const extensionDir = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "extension");
+/** Where earlier versions copied an extension to load unpacked; install and uninstall remove it. */
+export const leftoverExtensionDir = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "extension");
 export const installRecordPath = (home, opts) => pathFor(opts?.platform ?? process.platform).join(browserHome(home, opts), "install.json");
 export const registryFile = (home, pid, opts) => pathFor(opts?.platform ?? process.platform).join(hostsDir(home, opts), `${pid}.json`);
 

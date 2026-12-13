@@ -2,7 +2,7 @@
 /**
  * tools/devtools.mjs — inspect, set_viewport, evaluate, console_messages and
  * network_requests: what a person reads off DevTools, as compact text.
- * Browser side: browser-extension/src/handlers/devtools.js.
+ * Browser side: the extension's engine/src/handlers/devtools.js.
  *
  * Script and stylesheet locations in the output are shown as workspace files
  * when they are (source-paths.mjs), so the model can open them.

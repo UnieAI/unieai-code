@@ -1,7 +1,7 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * tools/read.mjs — snapshot, get_text and screenshot. Browser side:
- * browser-extension/src/handlers/read.js.
+ * the extension's engine/src/handlers/read.js.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";

@@ -170,7 +170,7 @@ test("an extension on another protocol is reported, with what to do", async (t) 
   client.send({ type: "request", id: 1, method: "tabs.list", params: {} });
   const answer = await client.next((m) => m.type === "response");
   assert.equal(answer.error.code, "extension_unavailable");
-  assert.match(answer.error.message, /protocol 2.*unieai browser install/s);
+  assert.match(answer.error.message, /Rabi for Chrome extension speaks browser protocol 2.*update whichever/s);
   assert.ok(await ext.none((m) => m.type === "request"));
 });
 

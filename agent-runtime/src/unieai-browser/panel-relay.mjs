@@ -367,7 +367,7 @@ export function previewWords(raw) {
   return { text: words, cut: text.length >= SERVER_PREVIEW_MAX && words === text };
 }
 
-/** Lines the panel puts before the person's text for what they pointed at (browser-extension/src/handlers/user.js addNote). */
+/** Lines the panel puts before the person's text for what they pointed at (the extension's engine/src/handlers/user.js addNote). */
 const POINTED_LINE = /^The user pointed at .+? \[ref=[^\]]*\]/;
 
 /**
@@ -993,7 +993,7 @@ export function createPanelRelay({
 
     async "thread.start"(params) {
       const myInstance = instance();
-      if (!myInstance) throw new PanelError("extension_too_old", "Reload the UnieAI Code extension: this version cannot start sessions.");
+      if (!myInstance) throw new PanelError("extension_too_old", "Update the Rabi for Chrome extension: this version cannot start sessions.");
       // No folder: the host's scratch folder, for a task about pages rather than a project.
       const scratchTask = params?.cwd === undefined || params?.cwd === null || params?.cwd === "";
       const cwd = scratchTask ? ensureScratch() : checkFolder(params?.cwd, { userHome, platform });
@@ -1134,7 +1134,7 @@ export function createPanelRelay({
         if (entry.browserTools !== "client") throw new PanelError("browser_tools_elsewhere", "This session's browser tools come from config.toml; point once it has opened a page.");
         return { sessionId: await sessionIdOf(browserOf(entry)) };
       }
-      if (!instance()) throw new PanelError("extension_too_old", "Reload the UnieAI Code extension: this version cannot start sessions.");
+      if (!instance()) throw new PanelError("extension_too_old", "Update the Rabi for Chrome extension: this version cannot start sessions.");
       if (!unbound) unbound = openBrowser({ thread: null, cwd: null });
       const browser = unbound;
       try {

@@ -7,9 +7,10 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { findChrome, startHarness } from "./harness.mjs";
+import { e2eSkip, findChrome, startHarness } from "./harness.mjs";
 
 const chrome = findChrome();
+const skip = e2eSkip();
 const PASSWORD = "pw-Secret-4242";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,7 +25,7 @@ function refOn(text, pattern) {
 
 const changesOf = (text) => text.split("\nChanges:\n")[1] ?? "";
 
-describe("acting on the page", { skip: chrome ? false : "no Chrome for Testing found" }, () => {
+describe("acting on the page", { skip }, () => {
   let h;
   let workspace;
   const outputs = [];

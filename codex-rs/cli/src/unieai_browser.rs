@@ -1,10 +1,10 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 //! `unieai browser` — lets agent sessions drive the user's own Chrome (their
-//! profile, their sign-ins) through the UnieAI Code browser extension.
+//! profile, their sign-ins) through the Rabi for Chrome extension.
 //!
 //! The work is done by `agent-runtime/bin/unieai-browser.mjs` (see
-//! docs/unieai/browser-protocol.md): it installs the native messaging host and
-//! the extension files, reports status, and serves the browser tools over MCP.
+//! docs/unieai/browser-protocol.md): it installs the native messaging host the
+//! extension talks to, reports status, and serves the browser tools over MCP.
 //! This command finds node and that script and passes the arguments through.
 //! It adds the one part the script leaves to it: the
 //! `[mcp_servers.unieai_browser]` entry in config.toml, which both engines
@@ -75,8 +75,8 @@ pub struct BrowserCommand {
 
 #[derive(Debug, PartialEq, clap::Subcommand)]
 enum BrowserSubcommand {
-    /// Set up the native messaging host and the extension files, and add the
-    /// `unieai_browser` MCP server to config.toml.
+    /// Set up the native messaging host the Rabi for Chrome extension talks
+    /// to, and add the `unieai_browser` MCP server to config.toml.
     Install(InstallArgs),
 
     /// Remove what `install` set up, including the MCP server entry it added.

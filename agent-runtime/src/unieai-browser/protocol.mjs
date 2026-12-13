@@ -1,9 +1,8 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * protocol.mjs — names, versions and limits shared by the browser bridge's
- * Node parts (MCP server, native host, installer). The extension keeps its own
- * copies of the few it needs (it cannot import from here); unit tests check
- * that the two agree.
+ * Node parts (MCP server, native host, installer). The extension (Rabi for
+ * Chrome, released on its own) keeps its own copies of the few it needs.
  *
  * The contract is docs/unieai/browser-protocol.md.
  */
@@ -11,17 +10,13 @@
 /** Native messaging host name (the manifest's `name` and its file name). */
 export const HOST_NAME = "com.unieai.code_browser";
 
-/** Extension ids every manifest allows: the development key's id. */
+/** Extension ids every manifest allows: the id the extension's development key fixes. */
 export const EXTENSION_IDS = Object.freeze(["pihcajjedfmkcahgjkkfjhjblhifehjj"]);
-
-/** The public half of the development key; it fixes the id above for an unpacked load. */
-export const EXTENSION_KEY =
-  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxXsfakhK3vQLkmfwTMqmwgZ0WAMtI9Lyc0J5kjbQXoyeEvSyYTMT/426J/heVPIaRyfJPi7i+Ha052s4JXZS8IedDAYJ/oLwjSocnSlCdwSm9u71SdBIfvWuwDFjfcBAl5TzmCoSyEPC1SgmTx7tOvuJTooN6we1PeOxGMdMztdGn6NDY4+X8Ev/XrRMBsAifiJHEslcv/6AXcFLRj6CkhPJwTtqSQcL+YtB7PrbBETD7a9w2gNjlfXz9lZG3lMtPTtcaUkMKgDF3ZIJYN1AJZCf0TMjqxsML5t0nxuC/I+0Qs+TuXSno35Vp/GlOeIANtI8eCJKR5ks1kkhCKE1XQIDAQAB";
 
 /** Wire protocol of the socket and native messaging messages. */
 export const PROTOCOL = 1;
 
-/** Version of the browser bridge; the extension's manifest carries the same. */
+/** Version of the browser bridge (host and MCP server); the extension has its own. */
 export const BROWSER_VERSION = "0.1.0";
 
 /** The MCP server's name in `[mcp_servers]` and in `initialize`. */
@@ -68,9 +63,12 @@ export const ERROR_CODES = Object.freeze({
 
 /** What the model is told when no native host is live. */
 export const NO_HOST_MESSAGE =
-  "UnieAI Code is not connected to a browser. Open Chrome, check that the UnieAI Code extension is installed and enabled, then try again. If it still fails, ask the user to run `unieai browser status` (or `unieai browser install` if it was never set up).";
+  "UnieAI Code is not connected to a browser. Open Chrome, check that the Rabi for Chrome extension is installed and turned on, then try again. If it still fails, ask the user to run `unieai browser status` (or `unieai browser install` if it was never set up).";
 
-/** What the model is told when host and extension disagree on the protocol. */
+/** What the model is told when two parts of the bridge disagree on the protocol. */
 export function protocolMismatchMessage(side, theirs) {
-  return `The UnieAI Code ${side} speaks browser protocol ${theirs}, this one speaks ${PROTOCOL}. Ask the user to run \`unieai browser install\` again and reload the extension at chrome://extensions.`;
+  // The extension is released apart from UnieAI Code, so either one can be the older; the host and
+  // MCP server come from UnieAI Code installs, so a fresh install and a browser restart line them up.
+  if (side === "extension") return `The Rabi for Chrome extension speaks browser protocol ${theirs}, this UnieAI Code speaks ${PROTOCOL}. Ask the user to update whichever of the two is older.`;
+  return `The UnieAI Code ${side} speaks browser protocol ${theirs}, this one speaks ${PROTOCOL}. Ask the user to run \`unieai browser install\` again and restart the browser.`;
 }

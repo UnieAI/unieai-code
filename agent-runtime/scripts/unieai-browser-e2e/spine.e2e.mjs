@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { findChrome, startHarness, startMcp } from "./harness.mjs";
+import { e2eSkip, findChrome, startHarness, startMcp } from "./harness.mjs";
 
 const chrome = findChrome();
+const skip = e2eSkip();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const tabIdIn = (text) => Number(text.match(/tab (\d+)/)?.[1]);
 
-describe("browser bridge spine", { skip: chrome ? false : "no Chrome for Testing found" }, () => {
+describe("browser bridge spine", { skip }, () => {
   let h;
   before(async () => {
     h = await startHarness({ chrome });
@@ -109,7 +110,7 @@ describe("browser bridge spine", { skip: chrome ? false : "no Chrome for Testing
     assert.match(localhost.text, new RegExp(`^URL: http://localhost:${port}/second\\.html$`, "m"));
   });
 
-  test("refused schemes and the user's block list answer blocked_url", async () => {
+  test("refused schemes and the sites set not to be read answer blocked_url", async () => {
     const before = (await h.call("tabs", { action: "list" })).text;
     for (const url of ["chrome://settings", "file:///etc/hosts", "javascript:alert(1)", "data:text/html,hi", `view-source:${h.url("/page.html")}`, "chrome-extension://pihcajjedfmkcahgjkkfjhjblhifehjj/manifest.json", "https://chromewebstore.google.com/"]) {
       const result = await h.call("navigate", { url });
@@ -121,17 +122,19 @@ describe("browser bridge spine", { skip: chrome ? false : "no Chrome for Testing
 
     const port = h.server.port;
     await h.call("navigate", { url: `http://localhost:${port}/page.html` });
-    await h.extensionEval(`chrome.storage.local.set({ blockedHosts: "# test\\nlocalhost" }).then(() => true)`);
+    // The sites set not to be read live in the extension's settings (`rabi.settings`, `excludedSites`).
+    const saved = await h.extensionEval(`chrome.storage.local.get("rabi.settings").then((s) => s["rabi.settings"] ?? null)`);
+    await h.extensionEval(`chrome.storage.local.set({ "rabi.settings": { ...${JSON.stringify(saved ?? {})}, excludedSites: ["localhost"] } }).then(() => true)`);
     try {
       const blocked = await h.call("navigate", { url: `http://localhost:${port}/second.html` });
       assert.equal(blocked.code, "blocked_url");
-      assert.match(blocked.text, /block list/);
+      assert.match(blocked.text, /not to be read/);
       const reload = await h.call("navigate", { action: "reload" });
       assert.equal(reload.code, "blocked_url", "a tab already on a blocked host is not acted on");
       const away = await h.call("navigate", { url: h.url("/page.html") });
       assert.equal(away.isError, false, "leaving the blocked page is allowed");
     } finally {
-      await h.extensionEval(`chrome.storage.local.remove("blockedHosts").then(() => true)`);
+      await h.extensionEval(saved ? `chrome.storage.local.set({ "rabi.settings": ${JSON.stringify(saved)} }).then(() => true)` : `chrome.storage.local.remove("rabi.settings").then(() => true)`);
     }
   });
 

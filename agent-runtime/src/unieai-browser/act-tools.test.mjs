@@ -1,11 +1,10 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
-// The key table behind keyboard and click modifiers, and the MCP side of the reading and acting
-// tools: their size in tools/list, file paths for fill, saved screenshots, wait_for's wording.
+// The MCP side of the reading and acting tools: their size in tools/list, file paths for fill,
+// saved screenshots, wait_for's wording.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { KeyError, keyEvents, modifierBits, parseCombo, splitPresses } from "../../browser-extension/src/keys.js";
 import act from "./tools/act.mjs";
 import read from "./tools/read.mjs";
 import { tempDir } from "./test-helpers.mjs";
@@ -39,49 +38,6 @@ test("the eight reading and acting tools stay under 4.5 KB in tools/list, with f
     assert.doesNotMatch(JSON.stringify(item.inputSchema), /anyOf|oneOf|allOf|\$ref/, item.name);
     assert.ok(item.description.length <= 200, `${item.name}: ${item.description.length} characters`);
   }
-});
-
-test("parseCombo: modifiers in a fixed order, aliases, ControlOrMeta by platform", () => {
-  assert.deepEqual(parseCombo("shift+control+a").modifiers, ["Control", "Shift"]);
-  assert.equal(parseCombo("ControlOrMeta+k", { mac: true }).modifiers[0], "Meta");
-  assert.equal(parseCombo("ControlOrMeta+k", { mac: false }).modifiers[0], "Control");
-  assert.equal(parseCombo("esc").key.key, "Escape");
-  assert.equal(parseCombo("Control++").key.key, "+");
-  assert.equal(parseCombo("F5").key.code, "F5");
-  assert.equal(parseCombo("Shift").key.modifier, "Shift");
-  assert.throws(() => parseCombo("Hyper+q"), KeyError);
-  assert.throws(() => parseCombo("a+Control"), /only the last part/);
-  assert.throws(() => parseCombo(""), KeyError);
-});
-
-test("keyEvents: modifiers down, the key, modifiers up; text only without a chord", () => {
-  const plain = keyEvents("Shift+a");
-  assert.deepEqual(plain.map((event) => [event.type, event.key]), [["rawKeyDown", "Shift"], ["keyDown", "A"], ["keyUp", "A"], ["keyUp", "Shift"]]);
-  assert.equal(plain[1].text, "A");
-  assert.equal(plain[1].modifiers, 8);
-  assert.equal(plain[3].modifiers, 0);
-  const chord = keyEvents("Control+a");
-  assert.equal(chord[1].type, "rawKeyDown");
-  assert.equal(chord[1].text, undefined);
-  assert.equal(chord[1].modifiers, 2);
-  const enter = keyEvents("Enter");
-  assert.equal(enter[0].text, "\r");
-  assert.equal(enter[0].windowsVirtualKeyCode, 13);
-});
-
-test("on macOS, editing shortcuts carry the editing command", () => {
-  assert.deepEqual(keyEvents("ControlOrMeta+a", { mac: true })[1].commands, ["selectAll"]);
-  assert.deepEqual(keyEvents("Meta+Shift+z", { mac: true }).find((event) => event.key === "z" || event.key === "Z").commands, ["redo"]);
-  assert.deepEqual(keyEvents("Backspace", { mac: true })[0].commands, ["deleteBackward"]);
-  assert.equal(keyEvents("ControlOrMeta+a", { mac: false })[1].commands, undefined, "elsewhere the browser maps the keys itself");
-  assert.equal(keyEvents("Meta+k", { mac: true })[1].commands, undefined);
-});
-
-test("splitPresses and modifierBits", () => {
-  assert.deepEqual(splitPresses(" Tab  Tab Enter "), ["Tab", "Tab", "Enter"]);
-  assert.equal(modifierBits(["Shift", "ControlOrMeta"], { mac: true }), 8 | 4);
-  assert.equal(modifierBits(["Alt", "Control"]), 1 | 2);
-  assert.throws(() => modifierBits(["a"]), /not a modifier/);
 });
 
 test("fill resolves file paths against the session's directory and names missing ones", async (t) => {

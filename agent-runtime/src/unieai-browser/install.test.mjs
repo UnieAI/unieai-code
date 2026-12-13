@@ -21,8 +21,9 @@ import {
   UsageError,
   wrapperScript,
 } from "./install.mjs";
-import { extensionDir, installRecordPath, registryFile, windowsManifestPath, wrapperPath } from "./paths.mjs";
-import { BROWSER_VERSION, HOST_NAME, PROTOCOL } from "./protocol.mjs";
+import { installRecordPath, leftoverExtensionDir, registryFile, windowsManifestPath, wrapperPath } from "./paths.mjs";
+import { HOST_NAME, PROTOCOL } from "./protocol.mjs";
+import { parseArgs } from "./cli.mjs";
 import { tempDir } from "./test-helpers.mjs";
 
 const IS_WINDOWS = process.platform === "win32";
@@ -44,7 +45,7 @@ function fixture(t) {
   return { home, userHome, manifestDir: path.join(profile, "NativeMessagingHosts"), env: {} };
 }
 
-test("install writes the wrapper, the extension copy and the manifest, nothing else", (t) => {
+test("install writes the wrapper and the manifest, nothing else", (t) => {
   const { home, userHome, manifestDir, env } = fixture(t);
   const summary = install({ home, userHome, env, platform: "darwin", manifestDirs: [manifestDir], extensionIds: [OTHER_ID] });
   const wrapper = wrapperPath(home, MAC);
@@ -55,10 +56,7 @@ test("install writes the wrapper, the extension copy and the manifest, nothing e
   assert.match(script, /"\$@"\n$/, "the caller's origin is passed through");
   assert.deepEqual(parseWrapper(script, { platform: "darwin" }), { nodePath: process.execPath, binPath: BIN_PATH, home });
 
-  assert.equal(JSON.parse(readFileSync(path.join(home, "browser", "extension", "manifest.json"), "utf8")).version, BROWSER_VERSION);
-  assert.equal(existsSync(path.join(home, "browser", "extension", "page", "runtime.js")), true);
-  assert.equal(existsSync(path.join(home, "browser", "extension", ".gitignore")), false, "dotfiles stay behind");
-  assert.equal(summary.extensionVersion, BROWSER_VERSION);
+  assert.equal(existsSync(leftoverExtensionDir(home, MAC)), false, "no extension is copied");
 
   const manifestPath = path.join(manifestDir, `${HOST_NAME}.json`);
   assert.deepEqual(summary.manifests, [{ browser: "custom", path: manifestPath, createdDir: true }]);
@@ -73,7 +71,9 @@ test("install writes the wrapper, the extension copy and the manifest, nothing e
 
   assert.match(summary.configHint, /\[mcp_servers\.unieai_browser\]/);
   assert.match(summary.configHint, new RegExp(`env = \\{ UNIEAI_HOME = ${JSON.stringify(home).replace(/[\\/.]/g, "\\$&")} \\}`));
-  assert.match(formatInstall(summary), /Load unpacked/);
+  const text = formatInstall(summary);
+  assert.match(text, /Add the Rabi for Chrome extension to your browser/);
+  assert.doesNotMatch(text, /Load unpacked|chrome:\/\/extensions/);
   assert.equal(install({ home, userHome, env: { UNIEAI_BROWSER_VIA_CLI: "1" }, platform: "darwin", manifestDirs: [manifestDir] }).configHint, null);
 });
 
@@ -88,6 +88,25 @@ test("installing again gives the same files", (t) => {
   assert.deepEqual(again.manifests, [{ browser: "custom", path: manifestPath, createdDir: true }], "the directory install created is still known as created");
   const record = JSON.parse(readFileSync(path.join(home, "browser", "install.json"), "utf8"));
   assert.deepEqual(record.manifests, again.manifests);
+});
+
+test("install and uninstall remove the extension copy earlier versions left", (t) => {
+  const { home, userHome, manifestDir, env } = fixture(t);
+  const leftover = leftoverExtensionDir(home, MAC);
+  const plant = () => {
+    mkdirSync(path.join(leftover, "page"), { recursive: true });
+    writeFileSync(path.join(leftover, "manifest.json"), "{}");
+  };
+  plant();
+  install({ home, userHome, env, platform: "darwin", manifestDirs: [manifestDir] });
+  assert.equal(existsSync(leftover), false);
+  plant();
+  assert.ok(uninstall({ home, userHome, env, platform: "darwin" }).removed.includes(leftover));
+  assert.equal(existsSync(leftover), false);
+});
+
+test("install takes no --open", () => {
+  assert.throws(() => parseArgs(["install", "--open"]), /Unknown option for install/);
 });
 
 test("without --manifest-dir only browsers whose data directory exists get a manifest", (t) => {
@@ -124,7 +143,6 @@ test("uninstall removes what install wrote and leaves everything else", (t) => {
     path.join(manifestDir, `${HOST_NAME}.json`),
     path.join(chromeDir, `${HOST_NAME}.json`),
     wrapperPath(home, MAC),
-    extensionDir(home, MAC),
     installRecordPath(home, MAC),
   ].sort(), "both installs' manifests are remembered");
   assert.equal(existsSync(chromeDir), false, "a directory install created and left empty goes too");

@@ -2,7 +2,7 @@
 /**
  * tools/tabs.mjs — the tabs a session controls, page navigation, and
  * answering the confirm/prompt dialogs a page raises. Browser side:
- * browser-extension/src/handlers/tabs.js.
+ * the extension's engine/src/handlers/tabs.js.
  */
 import { BridgeError } from "../bridge-client.mjs";
 import { ACTS, camelParams, clampInt, formatActionResult, formatTab, hookBlocks, objectSchema, oneLine, param, textResult } from "../tool-format.mjs";

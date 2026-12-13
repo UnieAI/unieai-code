@@ -1,13 +1,14 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * folder-dialog-check.mjs — a manual check, on a Mac with a desktop, that the
- * side panel's folder dialog takes clicks. Not part of the e2e suite: it opens
+ * folder dialog the host opens for the side panel takes clicks. Not part of the e2e suite: it opens
  * a real window and takes the focus for about three seconds.
  *
- *   node agent-runtime/scripts/unieai-browser-e2e/folder-dialog-check.mjs
+ *   UNIEAI_BROWSER_E2E_EXTENSION=<Rabi for Chrome build> node agent-runtime/scripts/unieai-browser-e2e/folder-dialog-check.mjs
  *
  * The dialog is started the way the side panel starts it: Chrome for Testing
- * with the extension, its native host, `folder.browse` from the side panel.
+ * with the extension, its native host, `folder.browse` sent on a panel port
+ * (`unieai-panel`) opened from the side panel page.
  * The host runs a stand-in that runs the real MAC_SCRIPT with a timer added
  * before `runModal`, which reports from inside the dialog's own run loop
  * whether the app is active and the panel key (a panel that is neither shows
@@ -19,10 +20,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAC_SCRIPT } from "../../src/unieai-browser/folder-dialog.mjs";
-import { EXTENSION_ID, findChrome, startHarness } from "./harness.mjs";
+import { EXTENSION_ID, e2eSkip, findChrome, startHarness } from "./harness.mjs";
 
 if (process.platform !== "darwin") {
   console.log("macOS only.");
+  process.exit(0);
+}
+if (e2eSkip()) {
+  console.log(`skipped: ${e2eSkip()}`);
   process.exit(0);
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,10 +59,18 @@ try {
   const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
   await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
   for (let i = 0; i < 100; i++) {
-    if (await h.extensionPageEval("sidepanel.html", "Boolean(globalThis.panelApi)").catch(() => false)) break;
+    if (await h.extensionPageEval("sidepanel.html", "document.readyState === 'complete'").catch(() => false)) break;
     await sleep(200);
   }
-  await h.extensionPageEval("sidepanel.html", `panelApi.call("folder.browse", {}).catch(() => null)`);
+  // Resolves once the host answers, which is after the stand-in closed the dialog.
+  await h.extensionPageEval(
+    "sidepanel.html",
+    `new Promise((resolve) => {
+      const port = chrome.runtime.connect({ name: "unieai-panel" });
+      port.onMessage.addListener((message) => { if (message?.id === "check") { port.disconnect(); resolve(true); } });
+      port.postMessage({ id: "check", op: "folder.browse", params: {} });
+    })`,
+  );
   const lines = readFileSync(report, "utf8").trim().split("\n").filter(Boolean);
   console.log(lines.join("\n"));
   const first = lines.find((line) => line.includes("active=true") && line.includes("key=true"));

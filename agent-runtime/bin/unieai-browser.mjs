@@ -2,11 +2,11 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * unieai-browser.mjs — UnieAI Code in the user's Chrome: install the native
- * messaging host and extension, check them, and run the MCP server and the
- * native host. The Rust CLI exposes the same commands as
+ * messaging host the Rabi for Chrome extension talks to, check it, and run
+ * the MCP server and the native host. The Rust CLI exposes the same commands as
  * `unieai browser <command>` and passes the arguments through.
  *
- *   node agent-runtime/bin/unieai-browser.mjs install [--extension-id ID]... [--manifest-dir DIR]... [--json] [--open] [--auto]
+ *   node agent-runtime/bin/unieai-browser.mjs install [--extension-id ID]... [--manifest-dir DIR]... [--json] [--auto]
  *   node agent-runtime/bin/unieai-browser.mjs uninstall [--manifest-dir DIR]... [--json]
  *   node agent-runtime/bin/unieai-browser.mjs status [--json]
  *   node agent-runtime/bin/unieai-browser.mjs mcp [--allow-origin PATTERN]...
@@ -51,7 +51,7 @@ async function main(argv) {
       const { install, formatInstall, UsageError: InstallUsageError } = await import("../src/unieai-browser/install.mjs");
       let summary;
       try {
-        summary = install({ home, extensionIds: options.extensionIds, manifestDirs: options.manifestDirs, open: options.open, auto: options.auto });
+        summary = install({ home, extensionIds: options.extensionIds, manifestDirs: options.manifestDirs, auto: options.auto });
       } catch (error) {
         if (!(error instanceof InstallUsageError)) throw error;
         process.stderr.write(`unieai browser install: ${error.message}\n`);

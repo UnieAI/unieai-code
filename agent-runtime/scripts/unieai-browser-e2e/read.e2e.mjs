@@ -7,9 +7,10 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { findChrome, startHarness } from "./harness.mjs";
+import { e2eSkip, findChrome, startHarness } from "./harness.mjs";
 
 const chrome = findChrome();
+const skip = e2eSkip();
 const SECRET = "hunter2-very-secret";
 
 /** The ref on the first line of `text` that matches `pattern`. */
@@ -36,7 +37,7 @@ function imageSize(buffer) {
   throw new Error("no JPEG frame header");
 }
 
-describe("reading the page", { skip: chrome ? false : "no Chrome for Testing found" }, () => {
+describe("reading the page", { skip }, () => {
   let h;
   before(async () => {
     h = await startHarness({ chrome });

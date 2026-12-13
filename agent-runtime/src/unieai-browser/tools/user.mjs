@@ -2,7 +2,7 @@
 /**
  * tools/user.mjs — ask_user: hand the tab to the person for something only
  * they can do (sign in, a captcha, a payment), ask them a question, or have
- * them point at an element. Browser side: browser-extension/src/handlers/user.js.
+ * them point at an element. Browser side: the extension's engine/src/handlers/user.js.
  */
 import { camelParams, clampInt, formatActionResult, objectSchema, oneLine, param, READ_ONLY, textResult } from "../tool-format.mjs";
 

@@ -10,11 +10,11 @@
  * too, and node runs through a wrapper that counts its starts, to show that
  * a start with nothing to do starts none.
  *
- * Then Chrome for Testing loads the extension from a home registered only by
- * that check: the extension's first connection has the host run the CLI,
- * which adds the browser MCP server to config.toml, and a session the side
- * panel starts (on the fake app server) gets the browser tools from that
- * entry, run as the uac server would run it.
+ * Then Chrome for Testing loads the extension (UNIEAI_BROWSER_E2E_EXTENSION)
+ * with a home registered only by that check: the extension's first
+ * connection has the host run the CLI, which adds the browser MCP server to
+ * config.toml, and that entry, run as the uac server would run it, serves
+ * the browser tools.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -23,9 +23,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { uacSocketPath } from "../../src/unieai-browser/app-server-client.mjs";
-import { startFakeAppServer } from "../../src/unieai-browser/fake-app-server.mjs";
-import { EXTENSION_ID, findChrome, startHarness } from "./harness.mjs";
+import { e2eSkip, findChrome, startHarness } from "./harness.mjs";
 
 const IS_WINDOWS = process.platform === "win32";
 const DEBUG_CLI = fileURLToPath(new URL(`../../../codex-rs/target/debug/${IS_WINDOWS ? "codex.exe" : "codex"}`, import.meta.url));
@@ -104,7 +102,7 @@ test("a session start registers the bridge, does nothing the next time, and leav
   assert.equal(installed.auto, true);
   assert.equal(installed.cliGiven, CLI);
   assert.deepEqual(installed.manifestDirs, [manifestDir]);
-  assert.equal(existsSync(path.join(home, "browser", "extension", "manifest.json")), true);
+  assert.equal(existsSync(path.join(home, "browser", "extension")), false, "no extension is copied");
   assert.equal(mcpEntry(env), null, "no MCP server before the extension has connected");
   const nodeStarts = lines(nodeLog).length;
   assert.ok(nodeStarts > 0);
@@ -161,42 +159,29 @@ test("starts at the same moment install once", { skip: noCli, timeout: 180_000 }
   assert.equal(existsSync(path.join(home, "browser", "install.lock")), false, "the lock is released");
 });
 
-test("registered only by the start-up check, the extension connects, and the side panel's first session gets the browser tools", { skip: noCli || (!chrome && "no Chrome for Testing"), timeout: 240_000 }, async (t) => {
+test("registered only by the start-up check, the extension connects, and the entry the CLI adds serves the browser tools", { skip: noCli || e2eSkip(), timeout: 240_000 }, async (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "ub-e2e-")));
   const userHome = path.join(root, "user");
   mkdirSync(userHome, { recursive: true });
-  // The relay's way to the server: `remote-control devices` answers once the fake server listens, as
-  // ensure_uac_server would start one; `browser …` is the real CLI, as the host runs it.
+  // Records each call; `browser …` is the real CLI, as the host runs it. Anything else (the relay
+  // looking for an app server) finds none.
   const fakeCli = path.join(root, "fake-cli.mjs");
   writeFileSync(
     fakeCli,
     `import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
-import net from "node:net";
+import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(process.env.CODEX_HOME + "/cli-calls", args.join(" ") + "\\n");
-if (args[0] === "browser") process.exit(spawnSync(${JSON.stringify(CLI)}, args, { stdio: "inherit" }).status ?? 1);
-const socket = readFileSync(process.env.CODEX_HOME + "/fake-socket", "utf8");
-const target = process.platform === "win32" ? (() => { try { return { port: JSON.parse(readFileSync(socket + ".json", "utf8")).port, host: "127.0.0.1" }; } catch { return null; } })() : { path: socket };
-const live = await new Promise((resolve) => { if (!target) return resolve(false); const s = net.connect(target); s.once("connect", () => { s.destroy(); resolve(true); }); s.once("error", () => resolve(false)); });
-process.exit(live ? 0 : 1);
+process.exit(args[0] === "browser" ? (spawnSync(${JSON.stringify(CLI)}, args, { stdio: "inherit" }).status ?? 1) : 1);
 `,
   );
-  let socketPath = null;
   let env = null;
-  let app = null;
-  const browsed = [];
   const h = await startHarness({
     root,
     chrome,
     browserArgs: ["--enable-unsafe-extension-debugging"],
     // Reaches the host and the CLI it runs: the manifest stays in the profile, CI does not turn the CLI off.
     browserEnv: { UNIEAI_BROWSER_CLI: fakeCli, UNIEAI_BROWSER_MANIFEST_DIRS: path.join(root, "profile", "NativeMessagingHosts"), CI: undefined, CODEX_SANDBOX: undefined, UNIEAI_BROWSER_AUTO_INSTALL: undefined },
-    prepareHome: (home) => {
-      socketPath = uacSocketPath(home);
-      writeFileSync(path.join(home, "unieai.json"), JSON.stringify({ gateway_base_url: "https://gateway.test/v1" }));
-      writeFileSync(path.join(home, "fake-socket"), socketPath);
-    },
     // No `unieai browser install`: only what a session start does.
     install: async ({ home, manifestDir }) => {
       env = cliEnv({ home, userHome, manifestDir });
@@ -206,7 +191,6 @@ process.exit(live ? 0 : 1);
     },
   });
   t.after(async () => {
-    if (app) await app.close();
     const leftovers = await h.close();
     assert.deepEqual(leftovers, [], "no process outlived the run");
   });
@@ -219,38 +203,10 @@ process.exit(live ? 0 : 1);
   assert.ok(lines(path.join(h.home, "cli-calls")).includes("browser install --auto"));
   assert.match(lines(path.join(h.home, "browser", "logs", "auto-install.log")).join("\n"), /Added MCP server `unieai_browser`/);
 
-  // A session the side panel starts: the server reads config.toml as the thread opens and runs the entry
-  // (`unieai` is this CLI, as PATH would find it), bound to the thread.
-  mkdirSync(path.dirname(socketPath), { recursive: true });
-  app = await startFakeAppServer({
-    socketPath,
-    browse: async (threadId, url) => {
-      const configured = mcpEntry(env);
-      if (!configured) return "no browser tools";
-      const mcp = await h.startMcp({ command: CLI, argv: configured.transport.args, env: { UNIEAI_BROWSER_THREAD: threadId } });
-      const tools = (await mcp.listTools()).map((tool) => tool.name);
-      const opened = await mcp.call("navigate", { url });
-      browsed.push({ threadId, tools, opened });
-      return `browser tools: ${tools.length}; ${opened.isError ? `failed: ${opened.text}` : opened.text.split("\n")[0]}`;
-    },
-  });
-
-  const panel = `chrome-extension://${EXTENSION_ID}/sidepanel.html`;
-  const pe = (expression) => h.extensionPageEval("sidepanel.html", expression);
-  const [tab] = (await h.devtools.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
-  await h.devtools.send("Extensions.triggerAction", { id: EXTENSION_ID, targetId: tab.targetId });
-  await until(async () => ((await h.targets()).some((target) => target.url === panel) ? {} : null), { what: "the side panel" });
-  await until(async () => ((await pe(`Boolean(globalThis.panelApi) && document.body.dataset.view === "ready" && innerWidth > 0`)) ? {} : null), { what: "the ready view", timeoutMs: 20_000 });
-  await until(async () => ((await pe(`(() => { const node = document.querySelector("#input"); node?.focus(); return document.activeElement === node; })()`)) ? {} : null), { what: "the message field" });
-  await h.inPage("sidepanel.html", async (send) => {
-    await send("Input.insertText", { text: `BROWSE ${h.url("/page.html")}` });
-    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r" });
-    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  });
-  const answer = await until(async () => (await pe(`[...document.querySelectorAll(".agent")].map((n) => n.textContent).find((text) => text.includes("browser tools:")) ?? null`)) ?? null, { what: "the session's answer", timeoutMs: 40_000 });
-  assert.equal(browsed.length, 1);
-  assert.ok(browsed[0].tools.includes("navigate") && browsed[0].tools.includes("snapshot"), browsed[0].tools.join(", "));
-  assert.equal(browsed[0].opened.isError, false, browsed[0].opened.text);
-  assert.match(answer, new RegExp(`browser tools: ${browsed[0].tools.length}`));
-  assert.equal(app.threads.get(browsed[0].threadId) !== undefined, true, "the thread the panel started");
+  // The entry as the uac server runs it (`unieai` is this CLI, as PATH would find it), bound to a thread.
+  const mcp = await h.startMcp({ command: CLI, argv: entry.transport.args, env: { UNIEAI_BROWSER_THREAD: "thread-1" } });
+  const tools = (await mcp.listTools()).map((tool) => tool.name);
+  assert.ok(tools.includes("navigate") && tools.includes("snapshot"), tools.join(", "));
+  const opened = await mcp.call("navigate", { url: h.url("/page.html") });
+  assert.equal(opened.isError, false, opened.text);
 });

@@ -202,7 +202,7 @@ export async function startHost({
       respondError(client, id, code, text);
     };
     if (!(await waitForExtension())) {
-      return answer(ERROR_CODES.extensionUnavailable, "The UnieAI Code extension is not connected to this browser's host. Ask the user to check that the extension is enabled, then try again.");
+      return answer(ERROR_CODES.extensionUnavailable, "The Rabi for Chrome extension is not connected to this browser's host. Ask the user to check that the extension is turned on, then try again.");
     }
     if (extension.protocol !== PROTOCOL) return answer(ERROR_CODES.extensionUnavailable, protocolMismatchMessage("extension", extension.protocol));
     if (client.pending.get(id) !== entry || client.socket.destroyed || !sessions.has(client.sessionId)) return;

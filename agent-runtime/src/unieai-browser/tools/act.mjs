@@ -1,7 +1,7 @@
 // Copyright (c) 2026 UnieAI. All rights reserved.
 /**
  * tools/act.mjs — click, fill, keyboard, scroll and wait_for. Browser side:
- * browser-extension/src/handlers/act.js. Every action answers with what it
+ * the extension's engine/src/handlers/act.js. Every action answers with what it
  * did to the page (`Changes:`), so the model rarely needs another snapshot.
  */
 import { statSync } from "node:fs";

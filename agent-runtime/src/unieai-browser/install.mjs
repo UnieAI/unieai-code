@@ -8,17 +8,21 @@
  *                                  with a bare environment where a version
  *                                  manager's node is not on PATH, and it passes
  *                                  the home explicitly for the same reason
- *   extension/                     a copy of the extension to load unpacked
  *   install.json                   what was written, so uninstall removes
  *                                  exactly that, and the UnieAI Code CLI the
  *                                  host runs to start the app server for the
- *                                  side panel (`cliLauncher`: the CLI that ran
+ *                                  panel's local conversations (`cliLauncher`: the CLI that ran
  *                                  install, else `unieai` on PATH or beside
  *                                  node; Chrome's bare environment has no
  *                                  PATH to find it on)
  * and the native messaging manifest for every Chromium browser whose data
  * directory exists (or only into the `--manifest-dir`s given). On Windows the
  * manifest stays in `<home>/browser/` and HKCU registry values point at it.
+ *
+ * The extension itself is the Rabi for Chrome extension, installed in the
+ * browser on its own; install only registers the host it talks to. Both
+ * install and uninstall remove `<home>/browser/extension/`, where earlier
+ * versions copied an extension to load unpacked.
  *
  * Registering the MCP server in config.toml is the Rust command's part; run
  * on its own, install prints the lines to add (not when
@@ -32,8 +36,8 @@
  * `cliVersion`, `cliGiven` (the UNIEAI_BROWSER_CLI it was handed) and
  * `browserDirs` (which browser data directories existed).
  */
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,8 +49,8 @@ import {
   browserHome,
   connectedMarkerPath,
   disabledMarkerPath,
-  extensionDir,
   installRecordPath,
+  leftoverExtensionDir,
   MANIFEST_FILE,
   manifestDirsFromEnv,
   mcpStatePath,
@@ -58,7 +62,6 @@ import {
 } from "./paths.mjs";
 import { BROWSER_VERSION, EXTENSION_IDS, HOST_NAME, MCP_SERVER_NAME, PROTOCOL } from "./protocol.mjs";
 
-export const EXTENSION_SOURCE = fileURLToPath(new URL("../../browser-extension/", import.meta.url));
 export const BIN_PATH = fileURLToPath(new URL("../../bin/unieai-browser.mjs", import.meta.url));
 
 const EXTENSION_ID = /^[a-p]{32}$/;
@@ -195,50 +198,6 @@ export function regTreeIsEmpty(queryOutput, top, below) {
 // execFileSync passes each argument separately, so paths with spaces need no quoting.
 const defaultRunReg = (args) => execFileSync("reg", args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).toString();
 
-export const EXTENSIONS_PAGE = "chrome://extensions";
-
-/**
- * The commands `install --open` runs so that loading the extension unpacked
- * takes two clicks: the browser's extensions page, and the folder to choose
- * (or drag onto that page). Linux has no common way to open a chrome:// page
- * from outside, so only the folder is opened there.
- */
-export function openCommands({ extensionDir, platform = process.platform }) {
-  if (platform === "darwin") {
-    return [
-      { command: "open", args: ["-a", "Google Chrome", EXTENSIONS_PAGE] },
-      { command: "open", args: [extensionDir] },
-    ];
-  }
-  if (platform === "win32") {
-    // `start` is built into cmd; the empty title keeps a quoted path from being read as one.
-    return [
-      { command: "cmd", args: ["/c", "start", "", "chrome", EXTENSIONS_PAGE] },
-      { command: "cmd", args: ["/c", "start", "", extensionDir] },
-    ];
-  }
-  return [{ command: "xdg-open", args: [extensionDir] }];
-}
-
-const defaultRunOpen = ({ command, args }) => {
-  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
-  child.on("error", () => {});
-  child.unref();
-};
-
-/** Run `openCommands`; a command that fails to start only means the person opens the page themselves. Returns what was run. */
-export function openForLoading({ extensionDir, platform = process.platform, runOpen = defaultRunOpen }) {
-  const commands = openCommands({ extensionDir, platform });
-  const opened = [];
-  for (const entry of commands) {
-    try {
-      runOpen(entry);
-      opened.push([entry.command, ...entry.args]);
-    } catch {}
-  }
-  return opened;
-}
-
 /** The default home (`~/.unieai`), to know whether the config hint needs an env line. */
 const isDefaultHome = (home, userHome) => path.resolve(home) === path.resolve(path.join(userHome, ".unieai"));
 
@@ -249,23 +208,6 @@ export function configHint({ home, nodePath, binPath, userHome = homedir() }) {
   // than the default has to be passed explicitly.
   if (!isDefaultHome(home, userHome)) lines.push(`env = { UNIEAI_HOME = ${JSON.stringify(home)} }`);
   return lines.join("\n");
-}
-
-/**
- * Copy the extension to `extDir` through a sibling folder, so a browser that
- * has it loaded finds the old files or the new ones, not a half-copied folder,
- * for all but the moment between the removal and the rename.
- */
-function replaceExtensionCopy(extensionSource, extDir) {
-  const staging = `${extDir}.${process.pid}.tmp`;
-  rmSync(staging, { recursive: true, force: true });
-  try {
-    cpSync(extensionSource, staging, { recursive: true, filter: (source) => !path.basename(source).startsWith(".") });
-    rmSync(extDir, { recursive: true, force: true });
-    renameSync(staging, extDir);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
 }
 
 /**
@@ -284,11 +226,8 @@ export function install({
   manifestDirs = [],
   nodePath = process.execPath,
   binPath = BIN_PATH,
-  extensionSource = EXTENSION_SOURCE,
   runReg = defaultRunReg,
   now = () => new Date(),
-  open = false,
-  runOpen = defaultRunOpen,
   findLauncher = launcherToRecord,
   auto = false,
 } = {}) {
@@ -306,9 +245,7 @@ export function install({
   writeFileSync(wrapper, wrapperScript({ platform, nodePath, binPath, home }), { mode: 0o755 });
   if (platform !== "win32") chmodSync(wrapper, 0o755);
 
-  const extDir = extensionDir(home, { platform });
-  replaceExtensionCopy(extensionSource, extDir);
-  const extensionVersion = readJson(path.join(extDir, "manifest.json"))?.version ?? null;
+  rmSync(leftoverExtensionDir(home, { platform }), { recursive: true, force: true });
 
   const manifest = `${JSON.stringify(hostManifest({ wrapper, extensionIds: ids }), null, 2)}\n`;
   const manifests = [];
@@ -357,7 +294,6 @@ export function install({
     // Looked up now, from the user's terminal: Chrome later starts the host with no PATH to find it on.
     cliLauncher: findLauncher({ env, platform, nodePath }),
     wrapper,
-    extensionDir: extDir,
     extensionIds: ids,
     manifests: [...manifests, ...kept],
     registryKeys: [...registryKeys, ...keptKeys],
@@ -375,18 +311,15 @@ export function install({
   return {
     home,
     wrapper,
-    extensionDir: extDir,
-    extensionVersion,
     extensionIds: ids,
     manifests,
     registryKeys,
     configHint: env.UNIEAI_BROWSER_VIA_CLI === "1" ? null : configHint({ home, nodePath, binPath, userHome }),
-    opened: open && !auto ? openForLoading({ extensionDir: extDir, platform, runOpen }) : [],
   };
 }
 
 /** Human-readable lines for an install summary. */
-export function formatInstall(summary, { platform = process.platform } = {}) {
+export function formatInstall(summary) {
   const lines = [`Installed the UnieAI Code browser bridge in ${path.dirname(summary.wrapper)}.`, "UnieAI Code keeps it up to date by itself each time it starts; `unieai browser uninstall` turns that off."];
   if (summary.manifests.length) {
     lines.push("Native messaging manifest written for:");
@@ -396,16 +329,7 @@ export function formatInstall(summary, { platform = process.platform } = {}) {
   }
   for (const entry of summary.registryKeys) lines.push(`  registry: ${entry.key}`);
   lines.push("", "Next:");
-  if (summary.opened?.length) {
-    lines.push(`  1. On the extensions page that just opened, turn on Developer mode, click "Load unpacked" and choose`);
-    lines.push(`     the folder that opened beside it (or drag that folder onto the page):`);
-  } else {
-    lines.push(`  1. Open chrome://extensions, turn on Developer mode, click "Load unpacked" and choose:`);
-  }
-  lines.push(`       ${summary.extensionDir}`);
-  // The macOS file picker hides dot folders such as ~/.unieai.
-  if (platform === "darwin" && summary.extensionDir.split("/").some((part) => part.startsWith("."))) lines.push("     The file picker hides that folder: press ⌘⇧G and paste the path.");
-  lines.push("     Already loaded? Click its reload button so it picks up this version.");
+  lines.push("  1. Add the Rabi for Chrome extension to your browser, if it is not there yet.");
   if (summary.configHint) {
     lines.push("  2. Add the MCP server to config.toml in your UnieAI home:", "", ...summary.configHint.split("\n").map((line) => `       ${line}`), "");
     lines.push("  3. Check the connection with `unieai browser status`.");
@@ -465,7 +389,7 @@ export function uninstall({ home, userHome = homedir(), platform = process.platf
       }
     } catch {}
   }
-  for (const file of [wrapper, extensionDir(home, { platform }), recordFile, connectedMarkerPath(home, { platform }), mcpStatePath(home, { platform })]) {
+  for (const file of [wrapper, leftoverExtensionDir(home, { platform }), recordFile, connectedMarkerPath(home, { platform }), mcpStatePath(home, { platform })]) {
     if (existsSync(file)) {
       rmSync(file, { recursive: true, force: true });
       removed.push(file);
@@ -508,15 +432,6 @@ export function status({
     }
   }
 
-  const extDir = extensionDir(home, { platform });
-  const extensionCopy = { dir: extDir, exists: exists(path.join(extDir, "manifest.json")), version: null };
-  if (extensionCopy.exists) {
-    extensionCopy.version = readJson(path.join(extDir, "manifest.json"))?.version ?? null;
-    if (extensionCopy.version !== BROWSER_VERSION) problems.push(`The extension copy is version ${extensionCopy.version}, this UnieAI Code ships ${BROWSER_VERSION}; run \`unieai browser install\` and reload the extension.`);
-  } else {
-    problems.push("The extension copy is missing; run `unieai browser install`.");
-  }
-
   const manifests = [];
   const registryKeys = [];
   const checkManifest = (browser, file) => {
@@ -552,17 +467,17 @@ export function status({
     const hostProblems = [];
     if (entry.protocol !== PROTOCOL) hostProblems.push(`The running host (pid ${entry.pid}) speaks protocol ${entry.protocol}, this UnieAI Code speaks ${PROTOCOL}; restart the browser after \`unieai browser install\`.`);
     const ext = entry.extension;
-    if (ext && ext.protocol !== PROTOCOL) hostProblems.push(`The extension in ${browserName(ext.browser)} speaks protocol ${ext.protocol}, this UnieAI Code speaks ${PROTOCOL}; run \`unieai browser install\` and reload the extension.`);
-    else if (ext && ext.version !== BROWSER_VERSION) hostProblems.push(`The extension loaded in ${browserName(ext.browser)} is version ${ext.version}; reload it at chrome://extensions to use ${BROWSER_VERSION}.`);
+    // The extension is released on its own, so only the protocol has to match, not the version.
+    if (ext && ext.protocol !== PROTOCOL) hostProblems.push(`The extension in ${browserName(ext.browser)} speaks protocol ${ext.protocol}, this UnieAI Code speaks ${PROTOCOL}; update whichever of the two is older.`);
     if (!ext) hostProblems.push(`The host (pid ${entry.pid}) has not heard from the extension yet.`);
     problems.push(...hostProblems);
     return { pid: entry.pid, startedAt: entry.startedAt, hostVersion: entry.hostVersion, protocol: entry.protocol, origin: entry.origin, endpoint: entry.endpoint, extension: ext ?? null, sessions: entry.sessions ?? [], problems: hostProblems };
   });
-  if (!hosts.length) notes.push("No browser is connected now. Open Chrome with the UnieAI Code extension enabled.");
+  if (!hosts.length) notes.push("No browser is connected now. Open Chrome with the Rabi for Chrome extension turned on.");
   const autoSetup = exists(disabledMarkerPath(home, { platform })) ? "off" : "on";
   if (autoSetup === "off") notes.push("Automatic setup is off since `unieai browser uninstall`; `unieai browser install` turns it back on.");
 
-  return { home, version: BROWSER_VERSION, protocol: PROTOCOL, ok: problems.length === 0, problems, notes, autoSetup, wrapper, extension: extensionCopy, manifests, registryKeys, hosts };
+  return { home, version: BROWSER_VERSION, protocol: PROTOCOL, ok: problems.length === 0, problems, notes, autoSetup, wrapper, manifests, registryKeys, hosts };
 }
 
 const browserName = (browser) => (browser?.name ? `${browser.name}${browser.version ? ` ${browser.version}` : ""}` : "the browser");
@@ -572,7 +487,6 @@ export function formatStatus(report) {
   const lines = [`UnieAI Code browser bridge ${report.version} (protocol ${report.protocol}), home ${report.home}`];
   const w = report.wrapper;
   lines.push(`Wrapper: ${w.exists ? w.path : "missing"}${w.nodePath ? ` (node ${w.nodePath}${w.nodeExists ? "" : ", missing"})` : ""}`);
-  lines.push(`Extension copy: ${report.extension.exists ? `${report.extension.dir} (version ${report.extension.version})` : "missing"}`);
   const present = report.manifests.filter((entry) => entry.exists);
   lines.push(`Manifests: ${present.length ? present.map((entry) => `${entry.browser}`).join(", ") : "none"}`);
   for (const entry of report.registryKeys) lines.push(`  ${entry.key}: ${entry.ok ? "ok" : entry.value ?? "missing"}`);

@@ -3,8 +3,8 @@
  * harness.mjs — end-to-end harness for the browser bridge. Nothing in the
  * chain is stubbed: it runs the real `install` into a temporary home (with
  * the manifest only in the temporary profile's NativeMessagingHosts/),
- * starts Chrome for Testing on that profile with the installed extension
- * copy, serves the fixture pages on a loopback port, and talks to
+ * starts Chrome for Testing on that profile with a build of the Rabi for
+ * Chrome extension, serves the fixture pages on a loopback port, and talks to
  * `bin/unieai-browser.mjs mcp` over stdio exactly as an engine does.
  *
  *   const h = await startHarness({ routes: { "/x": (req, res) => res.end("x") } });
@@ -16,6 +16,12 @@
  * none, and the tests skip). Branded Chrome ignores --load-extension, and
  * the user's own Chrome and profile are never touched.
  * UNIEAI_BROWSER_E2E_HEADED=1 shows the browser.
+ *
+ * The extension is UNIEAI_BROWSER_E2E_EXTENSION: an unpacked build of the
+ * Rabi for Chrome extension that carries the development key (so its id is
+ * EXTENSION_ID) and reads every site without asking, which its
+ * `npm run build:e2e` writes to `.output/e2e-chrome-mv3`. Without it the
+ * suites skip (`e2eSkip()`).
  *
  * Windows: Chrome finds native messaging hosts only through the registry
  * (HKCU, then HKLM), never in the profile, so for the duration of a run the
@@ -40,6 +46,23 @@ import { HOST_NAME } from "../../src/unieai-browser/protocol.mjs";
 export const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
 export const BIN = fileURLToPath(new URL("../../bin/unieai-browser.mjs", import.meta.url));
 export const EXTENSION_ID = "pihcajjedfmkcahgjkkfjhjblhifehjj";
+
+/** The extension build to load: UNIEAI_BROWSER_E2E_EXTENSION when it names an unpacked extension, else null. */
+export function findExtension(env = process.env) {
+  const dir = env.UNIEAI_BROWSER_E2E_EXTENSION;
+  return dir && existsSync(path.join(dir, "manifest.json")) ? path.resolve(dir) : null;
+}
+
+/** Why a suite that needs the browser cannot run here, or false. */
+export function e2eSkip(env = process.env) {
+  if (!findChrome(env)) return "no Chrome for Testing found; set UNIEAI_BROWSER_E2E_CHROME or install one with Playwright";
+  if (!findExtension(env)) {
+    return env.UNIEAI_BROWSER_E2E_EXTENSION
+      ? `UNIEAI_BROWSER_E2E_EXTENSION (${env.UNIEAI_BROWSER_E2E_EXTENSION}) has no manifest.json`
+      : "UNIEAI_BROWSER_E2E_EXTENSION is not set: point it at a Rabi for Chrome build (`npm run build:e2e` there writes .output/e2e-chrome-mv3)";
+  }
+  return false;
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const IS_WINDOWS = process.platform === "win32";
@@ -420,6 +443,7 @@ async function reap(needle, timeoutMs = 5000) {
 export async function startHarness({
   routes = {},
   chrome = findChrome(),
+  extension = findExtension(),
   headed = process.env.UNIEAI_BROWSER_E2E_HEADED === "1",
   readyTimeoutMs = 30_000,
   browserArgs = [],
@@ -434,6 +458,7 @@ export async function startHarness({
   prepareHome = null,
 } = {}) {
   if (!chrome) throw new Error("No Chrome for Testing found; set UNIEAI_BROWSER_E2E_CHROME or install one with Playwright.");
+  if (!extension) throw new Error("No extension to load; set UNIEAI_BROWSER_E2E_EXTENSION to a Rabi for Chrome build.");
   const root = givenRoot ?? mkdtempSync(path.join(tmpdir(), "ub-e2e-"));
   const home = path.join(root, "home");
   const profile = path.join(root, "profile");
@@ -483,8 +508,8 @@ export async function startHarness({
     const args = [
       ...(headed ? [] : ["--headless=new"]),
       `--user-data-dir=${profile}`,
-      `--load-extension=${summary.extensionDir}`,
-      `--disable-extensions-except=${summary.extensionDir}`,
+      `--load-extension=${extension}`,
+      `--disable-extensions-except=${extension}`,
       "--remote-debugging-port=0",
       "--no-first-run",
       "--no-default-browser-check",
@@ -544,7 +569,7 @@ export async function startHarness({
       home,
       profile,
       chrome,
-      extension: summary,
+      install: summary,
       server: resources.server,
       url: resources.server.url,
       mcp: first,

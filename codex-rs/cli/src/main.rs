@@ -214,7 +214,7 @@ enum Subcommand {
     /// kubectl access to UnieAI Studio vClusters: kubeconfig, token, logout (needs `login`).
     Kube(codex_cli::unieai_kube::KubeCommand),
 
-    /// Let agents use your Chrome through the UnieAI Code extension: install, status, uninstall.
+    /// Let agents use your Chrome through the Rabi for Chrome extension: install, status, uninstall.
     Browser(codex_cli::unieai_browser::BrowserCommand),
 
     /// Execpolicy tooling.

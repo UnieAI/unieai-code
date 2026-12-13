@@ -5,9 +5,10 @@
 //   node --test --test-concurrency=1 agent-runtime/scripts/unieai-browser-e2e/devtools.e2e.mjs
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { FIXTURES, findChrome, startHarness } from "./harness.mjs";
+import { FIXTURES, e2eSkip, findChrome, startHarness } from "./harness.mjs";
 
 const chrome = findChrome();
+const skip = e2eSkip();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const issuesOf = (text) => {
@@ -30,7 +31,7 @@ const routes = {
   },
 };
 
-describe("developer tools", { skip: chrome ? false : "no Chrome for Testing found" }, () => {
+describe("developer tools", { skip }, () => {
   let h;
   before(async () => {
     h = await startHarness({ chrome, routes });

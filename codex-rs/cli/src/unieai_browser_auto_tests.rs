@@ -205,9 +205,7 @@ fn installed() -> Installed {
     let root_path = root.path().canonicalize().expect("canonical");
     let home = root_path.join("home");
     let browser = home.join("browser");
-    let extension = browser.join("extension");
-    std::fs::create_dir_all(&extension).expect("mkdir");
-    std::fs::write(extension.join("manifest.json"), "{}").expect("write");
+    std::fs::create_dir_all(&browser).expect("mkdir");
     let wrapper = browser.join("native-host");
     std::fs::write(&wrapper, "#!/bin/sh\n").expect("write");
     let script = root_path.join("runtime/agent-runtime/bin/unieai-browser.mjs");
@@ -231,7 +229,6 @@ fn installed() -> Installed {
         "nodePath": node,
         "binPath": script,
         "wrapper": wrapper,
-        "extensionDir": extension,
         "manifests": [{ "browser": "custom", "path": manifest, "createdDir": false }],
         "browserDirs": [{ "browser": "Edge", "dataDir": data_dir, "present": false }],
     });
@@ -298,8 +295,8 @@ fn the_check_reads_the_record_against_the_files_it_names() {
     std::fs::remove_file(&fixture.manifest).expect("rm");
     assert_eq!(check(&fixture.expected), host_only(Stale::ManifestMissing));
 
-    // The extension copy gone.
-    std::fs::remove_dir_all(fixture.home.join("browser/extension")).expect("rm");
+    // The wrapper gone.
+    std::fs::remove_file(fixture.home.join("browser/native-host")).expect("rm");
     assert_eq!(check(&fixture.expected), host_only(Stale::FilesMissing));
 
     // A record that is not JSON, then none.

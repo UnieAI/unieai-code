@@ -1,7 +1,7 @@
 # UnieAI Code in the browser — design and protocol v1
 
 UnieAI Code drives the user's own Chrome (their profile, their sign-ins)
-through a browser extension. Four parts take part:
+through the Rabi for Chrome extension. Four parts take part:
 
 ```
  agent session (codex or uac engine)
@@ -13,17 +13,18 @@ through a browser extension. Four parts take part:
  native host           agent-runtime/src/unieai-browser/host.mjs   (one per browser profile)
         │  Chrome native messaging on stdio (4-byte length + JSON)
         ▼
- extension             agent-runtime/browser-extension/            (MV3 service worker, side panel)
+ extension             Rabi for Chrome: engine/native.js, engine/src/   (MV3 service worker, side panel)
         │  chrome.debugger (CDP), chrome.tabs, chrome.tabGroups
         ▼
  the page
 ```
 
-The toolbar button opens the extension's side panel, where the user starts
-and follows sessions, stops them, pauses and resumes a terminal's browser use, hands a
-tab over and answers the agent's questions. The panel's channel to the app
+The extension lives in its own repository and is installed on its own; this
+repository holds the MCP server, the native host and the installer. Its side
+panel can run conversations on this computer, and its channel to the app
 server runs through the same native host; it is described in
-`browser-sidepanel.md`.
+`browser-sidepanel.md`. File paths below that start with `engine/` are in
+the extension's repository.
 
 Chrome starts the native host when the extension connects
 (`chrome.runtime.connectNative`), so nothing listens on a network port and
@@ -34,8 +35,8 @@ extension, tool wording and output budgets live in the MCP server.
 Both engines read `[mcp_servers]` (uac converts the entries for rabi in
 `src/unieai-rabi/unieai-mcp-servers.mjs`), so one MCP server reaches both.
 
-Everything is plain Node built-ins and plain extension JavaScript: no npm
-dependency, no bundler, no build step.
+The Node side is plain Node built-ins: no npm dependency, no bundler, no
+build step.
 
 ## 1. Names and places
 
@@ -47,7 +48,6 @@ dependency, no bundler, no build step.
 | Home | `UNIEAI_HOME`, else `CODEX_HOME`, else `~/.unieai` (same order as the uac server) |
 | Browser home | `<home>/browser/` |
 | Host wrapper Chrome runs | `<home>/browser/native-host` (`native-host.bat` on Windows) |
-| Extension copy to load unpacked | `<home>/browser/extension/` |
 | Live host registry | `<home>/browser/hosts/<pid>.json` |
 | Host socket | `<home>/browser/hosts/<pid>.sock` (see §3 for long paths and Windows) |
 | Install record | `<home>/browser/install.json`: what `install` wrote, and `cliLauncher`, the UnieAI Code CLI the host runs to start the app server for the side panel (looked up when `install` runs, so it is there however install was started) |
@@ -55,12 +55,8 @@ dependency, no bundler, no build step.
 | Side panel's scratch folder | `<home>/browser/workspace` (0700): where a task the side panel starts without a project folder runs |
 | Side panel's threads | `<home>/browser/panel-threads.json` (0600): the threads each browser's side panel started |
 
-The extension's `manifest.json` carries the public half of the development
-key in `key`, which fixes the id above for an unpacked load:
-
-```
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxXsfakhK3vQLkmfwTMqmwgZ0WAMtI9Lyc0J5kjbQXoyeEvSyYTMT/426J/heVPIaRyfJPi7i+Ha052s4JXZS8IedDAYJ/oLwjSocnSlCdwSm9u71SdBIfvWuwDFjfcBAl5TzmCoSyEPC1SgmTx7tOvuJTooN6we1PeOxGMdMztdGn6NDY4+X8Ev/XrRMBsAifiJHEslcv/6AXcFLRj6CkhPJwTtqSQcL+YtB7PrbBETD7a9w2gNjlfXz9lZG3lMtPTtcaUkMKgDF3ZIJYN1AJZCf0TMjqxsML5t0nxuC/I+0Qs+TuXSno35Vp/GlOeIANtI8eCJKR5ks1kkhCKE1XQIDAQAB
-```
+The extension's development builds carry the development key in their
+manifest's `key`, which fixes the id above for an unpacked load.
 
 The host manifest's `allowed_origins` lists the built-in ids plus any given
 with `--extension-id` or `UNIEAI_BROWSER_EXTENSION_IDS` (comma separated).
@@ -72,10 +68,10 @@ same commands as `unieai browser <command>` and passes arguments through.
 
 | Command | Does |
 |---|---|
-| `install [--extension-id ID]... [--manifest-dir DIR]... [--json]` | writes the host wrapper, copies the extension to `<home>/browser/extension`, writes the native messaging manifest for every Chromium browser found (or only into the given `--manifest-dir`s), prints what to do next; turns automatic setup back on |
+| `install [--extension-id ID]... [--manifest-dir DIR]... [--json]` | writes the host wrapper, writes the native messaging manifest for every Chromium browser found (or only into the given `--manifest-dir`s), prints what to do next (add the extension if it is not there yet); turns automatic setup back on. Removes `<home>/browser/extension/`, where earlier versions copied an extension, as `uninstall` does |
 | `install --auto` (hidden) | the run a session start or the host begins: does nothing after `uninstall`, keeps the extension ids and manifest directories an earlier install was given |
 | `uninstall [--manifest-dir DIR]... [--json]` | removes what `install` wrote, and turns automatic setup off (`disabled.json`) |
-| `status [--json]` | wrapper and manifests present, the node the wrapper names still runs, live hosts with their browser, extension version and sessions |
+| `status [--json]` | wrapper and manifests present, the node the wrapper names still runs, live hosts with their browser, extension version and sessions; an extension or host on another protocol is a problem, another extension version is not (the extension is released on its own) |
 | `mcp` | the MCP server on stdio |
 | `native-host` | the native host; Chrome runs it through the wrapper and passes the caller's origin as the first argument |
 
@@ -103,7 +99,7 @@ Two more variables connect the bridge to the side panel:
 
 ### Setting up without a terminal step
 
-Installing UnieAI Code and loading the extension is all a user does;
+Installing UnieAI Code and adding the extension is all a user does;
 `unieai browser install` stays as the explicit and repair command.
 
 **When.** Every session start (`unieai`, `unieai resume|fork|agents`, and
@@ -112,10 +108,10 @@ Installing UnieAI Code and loading the extension is all a user does;
 `install.json` and stats what it names, and nothing more: no node, no
 process. The registration is stale when there is no record or it does not
 parse; it names another CLI release (`cliVersion`, so every update refreshes
-the wrapper and the extension copy); its `binPath` is not the script beside
+the wrapper); its `binPath` is not the script beside
 this CLI; its `cliGiven` is not the launcher this CLI would record (unless
 the user set `UNIEAI_BROWSER_CLI`); the node it names is gone; the wrapper
-or the extension copy is gone; a recorded manifest is gone or names another
+is gone; a recorded manifest is gone or names another
 wrapper; or a browser data directory recorded as absent (`browserDirs`) now
 exists. Only then it starts `<this executable> browser install --auto`
 detached (its own process group; no console on Windows; no stdio) and
@@ -126,7 +122,7 @@ than 2 minutes is taken over), checks again, runs the script's
 starts within the next hour do not try again. The session prints nothing
 and never fails because of any of this.
 
-**What.** The native messaging host: wrapper, extension copy, manifests for
+**What.** The native messaging host: wrapper, manifests for
 the browsers this user has (on Windows the HKCU values), and `install.json`
 with the CLI launcher. Not the MCP server: that waits for the extension.
 When the extension says hello on its protocol, the host writes
@@ -136,7 +132,7 @@ When the extension says hello on its protocol, the host writes
 the way `install` does and writes `mcp.json`. The side panel's first server
 start waits for that run (at most 20 s), so the first session it starts
 reads a config.toml that has the browser tools. A session start that finds
-`connected.json` without `mcp.json` does the same. People who never load
+`connected.json` without `mcp.json` does the same. People who never add
 the extension never get the 17 browser tools in their sessions; an entry
 the user wrote (`is_installed_entry` false) is left exactly as it is and
 recorded as `kept`; an entry the user removed later is not added back.
@@ -269,8 +265,9 @@ The `panel_*` frames are the side panel's channel to the app server
 is ignored.
 
 `protocol` differing on either side is reported by `status` and in the first
-tool error, with the advice to run `unieai browser install` again and reload
-the extension.
+tool error: for the extension, with the advice to update whichever of the
+two is older; for a host or MCP server, to run `unieai browser install`
+again and restart the browser.
 
 ## 6. Sessions and tabs
 
@@ -315,8 +312,8 @@ session ungroups its tabs.
   paused: the infobar and the page's Stop end its running calls
   (`cancelled`) and interrupt its turn (`turn.interrupt`, as the composer's
   Stop), and nothing is refused afterwards.
-- While a session acts in a tab, the page shows it (`src/indicator.js`,
-  `page/user-ui.js` `agentUi`), in ink and paper only, as the extension's own
+- While a session acts in a tab, the page shows it (`engine/src/indicator.js`,
+  `engine/page/user-ui.js` `agentUi`), in ink and paper only, as the extension's own
   pages (no accent colour, glow, gradient, blur or drop shadow), on a 3 px
   pixel unit:
   - a solid 3 px band around the viewport with a 1 px keyline of the other
@@ -373,7 +370,7 @@ session ungroups its tabs.
 Page scripts run through CDP, not `chrome.scripting`, so the extension needs
 no host permissions: an isolated world per document
 (`Page.createIsolatedWorld`, world name `unieai_code`) holds the element
-registry and the snapshot code (files under `browser-extension/page/`, read
+registry and the snapshot code (files under the extension's `engine/page/`, read
 with `fetch(chrome.runtime.getURL(…))` and evaluated once per document).
 A call that loses its context to a navigation is retried once in the new
 document.
@@ -705,51 +702,35 @@ the extension is enabled, run `unieai browser status`.
 
 ## 9. Sites
 
+The extension decides (`engine/src/policy.js`, `engine/src/permissions.js`);
+the host and the MCP server pass its answers on unchanged.
+
 Never, whatever the settings: schemes other than `http:`, `https:` and
 `about:blank` (`chrome:`, `chrome-extension:`, `devtools:`, `edge:`, `file:`,
-`view-source:`, `javascript:`, `data:`), the Chrome Web Store, and hosts on
-the user's block list (options page, `chrome.storage.local` `blockedHosts`:
-one pattern per line, `example.com` covers its subdomains, `*` is a
-wildcard). These answer `blocked_url`.
+`view-source:`, `javascript:`, `data:`), the Chrome Web Store, and the sites
+the user set not to be read in the extension's settings
+(`chrome.storage.local` `rabi.settings.excludedSites`; a domain covers its
+subdomains). These answer `blocked_url`, with words saying the user set the
+site not to be read.
 
-For everything else the question is whether the user let this session work
-on that site. The browser holds their signed-in life, and what a page says
-can steer a model; the realistic harm is the model being talked into
-carrying data to a site of the attacker's choosing, or acting where the user
-never meant it to. So a site has to be allowed before the session navigates
-to it or acts on it:
+A session acts freely in the tabs it opened itself. On a tab the user handed
+over, it may work on the tab's site when:
 
-- **Always allowed**: `localhost`, `*.localhost`, loopback addresses, any
-  port. The development loop needs no question.
-- **Allowed in advance** by whoever configured the MCP server:
-  `--allow-origin` patterns (`https://staging.example.com`, `*.example.com`,
-  `*` for everything). The model cannot change them. This is also how an
-  unattended run (`unieai exec`, CI) gets its sites.
-- **Allowed by the user when asked**: the extension opens a small window of
-  its own (an extension page, never the site's) naming the session and the
-  site, with *Allow for this session*, *Always allow* and *Don't allow*.
-  Keys are ignored for the first moment and no button has focus, so typing
-  that was meant for the terminal cannot answer it. *Always allow* is kept in
-  `chrome.storage.local` `allowedSites` and can be withdrawn in the options
-  page. The request waits up to 60 s, then answers `permission_pending`
-  (the window stays, and the same call works once the user has answered); a
-  refusal answers `origin_denied` for the rest of the session without asking
-  again.
-  While the side panel is open no window opens: the request is a card in
-  the panel, under the same rule (only a real pointer click counts, and only
-  after a short delay). When the panel closes, requests still waiting open
-  their windows.
-- The options page has one switch for people who do not want to be asked:
-  allow every site (the block list still applies).
+- the host is `localhost`, `*.localhost` or a loopback address, any port;
+- an `--allow-origin` pattern of the MCP server matches
+  (`https://staging.example.com`, `*.example.com`, `*` for everything). The
+  model cannot change them; this is how an unattended run (`unieai exec`,
+  CI) gets its sites;
+- or the user allowed it when asked, for the rest of the session. The
+  question is a card in the side panel open in that window, else a small
+  window of the extension's own (`permit.html`); only a real pointer click
+  answers it. The request waits up to 60 s, then answers
+  `permission_pending` (the question stays, and the same call works once the
+  user has answered); a refusal answers `origin_denied` for the rest of the
+  session without asking again.
 
-The check runs when navigating and before every method on a tab, so a click
-that lands on a site not yet allowed is as far as the session gets until the
-user answers.
-
-`tabs.useActive` asks the same way (the window, or a card in an open side
-panel) whether to hand over the tab the
-user is looking at, showing them its title and address; the model learns
-them only after a yes.
+`tabs.useActive` asks the same way whether to hand over the tab the user is
+looking at; the model learns its title and address only after a yes.
 
 ## 10. Files
 
@@ -762,23 +743,14 @@ agent-runtime/
     app-server-client.mjs  app-server-start.mjs  panel-relay.mjs  folder-dialog.mjs   (the side panel's relay)
     tools/index.mjs  tools/tabs.mjs  tools/read.mjs  tools/act.mjs  tools/devtools.mjs  tools/user.mjs
     *.test.mjs  fake-app-server.mjs                                  (tests only)
-  browser-extension/
-    manifest.json  background.js  _locales/{en,zh_TW}/messages.json  icons/
-    src/native-port.js  src/sessions.js  src/cdp.js  src/page-world.js  src/policy.js
-    src/permissions.js  src/errors.js  src/panel.js  src/activity.js
-    src/handlers/index.js  tabs.js  read.js  act.js  devtools.js  user.js
-    page/runtime.js  page/devtools.js  page/user-ui.js     (evaluated in the isolated world)
-    ui.css  options.html  options.js  options.css  permit.html  permit.js  permit.css
-    sidepanel.html  sidepanel.js  sidepanel.css
-    sidepanel/channel.js  sidepanel/markdown.js  sidepanel/transcript.js  sidepanel/words.js  sidepanel/icons.js
   scripts/unieai-browser-e2e/
     harness.mjs  fixtures/  spine.e2e.mjs  read.e2e.mjs  act.e2e.mjs  devtools.e2e.mjs  user.e2e.mjs
-    sidepanel.e2e.mjs
+    auto-install.e2e.mjs  folder-dialog-check.mjs
 ```
 
 A tool group is three files that change together: `tools/<group>.mjs`
-(schema, wording, output), `src/handlers/<group>.js` (the browser side) and
-`<group>.e2e.mjs`.
+(schema, wording, output), the extension's `engine/src/handlers/<group>.js`
+(the browser side) and `<group>.e2e.mjs`.
 
 ## 11. Tests
 
@@ -788,20 +760,24 @@ A tool group is three files that change together: `tools/<group>.mjs`
 - End-to-end (`node --test --test-concurrency=1 agent-runtime/scripts/unieai-browser-e2e/*.e2e.mjs`):
   the harness serves the fixture pages on a loopback port, starts Chrome for
   Testing (headless; `UNIEAI_BROWSER_E2E_HEADED=1` shows it) on a temporary
-  profile with the extension loaded and the host manifest in that profile's
+  profile with the extension build `UNIEAI_BROWSER_E2E_EXTENSION` names
+  loaded (the extension's `npm run build:e2e` writes one to
+  `.output/e2e-chrome-mv3`: the development key, every site readable) and the host manifest in that profile's
   `NativeMessagingHosts/` (on Windows, where Chrome reads only the registry,
   under `HKCU\Software\Chromium\NativeMessagingHosts` for the run, restored
   afterwards), installs into a temporary home, starts the MCP
   server and calls tools over stdio exactly as an engine does. The browser is
   `UNIEAI_BROWSER_E2E_CHROME`, else the newest Chrome for Testing in
-  Playwright's cache; with neither the tests skip. Branded Chrome is not
-  used: it ignores `--load-extension`. `sidepanel.e2e.mjs` opens the side
-  panel as the toolbar button does and talks to `fake-app-server.mjs`, which
-  speaks the app server's wire format with its real thread-client rules.
-  `auto-install.e2e.mjs` runs the Rust CLI (`UNIEAI_BROWSER_E2E_CLI`, else
-  the debug build) through `browser on-start` in temporary homes, then loads
-  the extension from a home only that check registered and has the side
-  panel start a session that gets the browser tools from config.toml.
+  Playwright's cache; without a browser or an extension build the tests
+  skip and say which is missing. Branded Chrome is not used: it ignores
+  `--load-extension`. `auto-install.e2e.mjs` runs the Rust CLI
+  (`UNIEAI_BROWSER_E2E_CLI`, else the debug build) through `browser on-start`
+  in temporary homes, then loads the extension with a home only that check
+  registered and runs the MCP server entry the CLI added once the extension
+  connected. The panel relay is covered by unit tests against
+  `fake-app-server.mjs`, which speaks the app server's wire format with its
+  real thread-client rules; the panel page is tested in the extension's
+  repository.
 
 ## 12. Later
 
@@ -823,10 +799,6 @@ Designed for, not built yet:
   (`Page.startScreencast`) with the steps as captions, written as a
   self-contained HTML replay, or a GIF/MP4 when `ffmpeg` is there: evidence
   for a pull request, and a way to see what the agent did.
-- **Staying current.** The CLI already rewrites the wrapper and the
-  extension copy at the first start after an update (§2); the extension
-  still has to be reloaded by hand. Next: the host asks it to reload itself
-  (`chrome.runtime.reload()`) when its copy on disk is newer.
 - **Remote sessions.** An agent on another machine (SSH, a dev container)
   with the browser on the user's laptop, through the Remote Control relay.
 - `unieai browser call <tool> [json]` for people and scripts, `batch` for

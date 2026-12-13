@@ -27,10 +27,6 @@ AGENT_RUNTIME_FILES = [
     "src/app-server",
     "src/unieai-rabi",
     "src/unieai-browser",
-    # The unpacked extension `unieai browser install` copies out for the
-    # browser to load: every file in it ships (scripts, manifest, pages,
-    # icons).
-    "browser-extension",
 ]
 RESPONSES_API_PROXY_NPM_ROOT = REPO_ROOT / "codex-rs" / "responses-api-proxy" / "npm"
 CODEX_SDK_ROOT = REPO_ROOT / "sdk" / "typescript"

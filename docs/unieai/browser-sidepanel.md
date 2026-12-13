@@ -1,14 +1,13 @@
-# UnieAI Code in the browser — the side panel
+# UnieAI Code in the browser — the side panel relay
 
-The extension's side panel lets the user start and steer a UnieAI Code
-session from Chrome, and watch the ones they started in a terminal. It also
-does what the toolbar popup used to do (there is no popup any more): the
-conversations using the browser (a terminal's with Pause and Resume), the questions waiting for
-an answer, handing the current tab to a session or taking it back, the
-settings link, and what to do when UnieAI Code cannot be reached. This note
-covers the channel under the panel (the messages, who starts what, how a
-session is tied to this browser, approvals, security, failures) and the
-page itself (§11).
+The side panel of the Rabi for Chrome extension can run a conversation on
+this computer ("這台電腦"): it starts and steers a UnieAI Code session from
+Chrome, and watches the ones started in a terminal. This note covers the
+channel under that panel: the messages, who starts what, how a session is
+tied to this browser, approvals, security and failures. The panel page and
+the extension's worker live in the extension's repository (its
+`engine/src/panel.js` is the worker side described here); this repository
+holds the native host's half, the relay.
 
 Only the uac engine is supported. A session the panel starts belongs to the
 panel: it may send turns to it, steer it and stop it. A session started in a
@@ -31,8 +30,7 @@ never sends it a turn or becomes its driver.
  MCP server → host socket → extension        (the existing browser bridge, browser-protocol.md)
 ```
 
-Plain Node built-ins and plain extension JavaScript, as for the rest of the
-bridge.
+The relay uses plain Node built-ins, as the rest of the bridge does.
 
 ## 1. Files
 
@@ -43,11 +41,9 @@ bridge.
 | The system folder dialog (Browse…) | `agent-runtime/src/unieai-browser/folder-dialog.mjs` |
 | The relay (allow-list, threads, approvals, frame fitting) | `agent-runtime/src/unieai-browser/panel-relay.mjs` |
 | Host routing (`panel_request` from stdin only) | `agent-runtime/src/unieai-browser/host.mjs` |
-| Worker side: port, calls, approvals, badge | `agent-runtime/browser-extension/src/panel.js` |
-| Activity record | `agent-runtime/browser-extension/src/activity.js` |
-| Approval fallback window | `permit.html` / `permit.js` with `?approval=<id>` |
-| Panel page | `agent-runtime/browser-extension/sidepanel.html`, `sidepanel.js`, `sidepanel.css` |
-| Panel modules: port, Markdown, transcript model, wording, icons | `agent-runtime/browser-extension/sidepanel/channel.js`, `markdown.js`, `transcript.js`, `words.js`, `icons.js` |
+| Worker side: port, calls, approvals, badge (Rabi for Chrome) | `engine/src/panel.js` |
+| Activity record (Rabi for Chrome) | `engine/src/activity.js` |
+| Approval fallback window (Rabi for Chrome) | `permit.html` with `?approval=<id>` |
 | Owned threads | `<home>/browser/panel-threads.json` (0600) |
 | Scratch folder for tasks without a project folder | `<home>/browser/workspace` (0700) |
 | Fake app server for tests (real wire, real thread-client rules) | `agent-runtime/src/unieai-browser/fake-app-server.mjs` |
@@ -74,7 +70,7 @@ worker → page   { event, data }
 | `hello`, `snapshot` | — | `{ extension, host, server, relay, threads, approvals, browserSessions, activitySessions, permits, asks }`; each browser session says `panel` (it serves a side-panel conversation: the host's own session for it, or config.toml's server bound to its thread) and `stopped` |
 | `host.connect` | — | connects the native port again; the host summary (`state`: connected, connecting, host_missing, forbidden, mismatch, disconnected) |
 | `connect` | — | the relay's server state; starts the app server if needed (§3) |
-| `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }`; a thread carries `preview` (the person's words of it), `previewCut` and `firstText` (how they name it: §11) |
+| `threads.list` | `cursor?, limit?, searchTerm?` | `{ data: [thread], nextCursor, recentCwds }`; a thread carries `preview` (the person's words of it), `previewCut` and `firstText` (what the panel names it by) |
 | `models.list` | — | `{ data: [{ id, model, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }] }` (hidden models dropped) |
 | `folder.check` | `path` (absolute, or starting with `~`) | `{ path }` (resolved), or `folder_refused`, `folder_not_found`, `not_a_folder`, `invalid_params` |
 | `folder.browse` | `start?` (a folder to open the dialog in; dropped unless it passes `folder.check` and is on a local disk, the user's home instead), `title?` (the line saying why it opened), `button?` (the default button's label), both in the panel's language | `{ path }` (checked as `folder.check`), `{ cancelled: true }`, or `dialog_unavailable`, `dialog_open` (one at a time), `dialog_failed` |
@@ -93,7 +89,7 @@ worker → page   { event, data }
 | `tab.active` | `windowId?` | the tab in front of that window (else the last focused one): `{ tabId, title, url, host, sessionId, threadId, movable, blocked, unreadable, pointing }`; `unreadable` is `empty`, `browser`, `store`, `blocked` or null (`policy.js refusalKind`); `movable`: held by another side-panel conversation's session |
 | `tab.share`, `tab.release` | `sessionId, tabId` / `tabId` | hands the tab to a session, or takes it back (the tab leaves the session's group at once) |
 | `tab.give` | `sessionId? \| threadId?, tabId` | gives the tab in front to a conversation by its session, or by its thread (opening the thread's session through the host when it has none); refused on a page the policy blocks |
-| `sessions.names` | `names: { threadId: name }` | the conversation names the panel shows (§11), so tab group titles and the page's words use the same ones |
+| `sessions.names` | `names: { threadId: name }` | the conversation names the panel shows, so tab group titles and the page's words use the same ones |
 | `tab.focus` | `tabId` | brings a tab forward (a question's tab) |
 | `point.start` | `threadId?, windowId?` | starts pointing in the tab in front of the panel: gives it to the thread's browser session first (opening one through the host's `point.session` when there is none; with no `threadId`, one without a thread, for the conversation about to start). `{ started, sessionId, tabId }`, or `tab_unreadable` (message: the `unreadable` kind), `tab_taken` (a terminal agent's tab), `browser_tools_elsewhere` |
 | `notes.take` | `sessionId` | the notes from pointing that were not yet delivered, now taken by the panel |
@@ -382,8 +378,8 @@ turn/completed  { turn: { status: "failed", error: { message: "Internal error: t
 No `codexErrorInfo`. The panel reads a failure as a refused sign-in by
 structure first (`codexErrorInfo` `unauthorized`, or an `httpStatusCode` of
 401) and otherwise by a 401 status or `invalid_api_key`, `invalid_token`,
-`authentication_error`, `token_expired` in the message (`isSignInFailure`
-in `sidepanel/transcript.js`); other structured codes win over the text.
+`authentication_error`, `token_expired` in the message; other structured
+codes win over the text.
 The newest turn then shows "Sign-in expired" with the sign-in command and
 Retry, which sends that turn's message again; older turns say it in one
 line. Self-hosted (`account: "api"`) failures are shown as they are.
@@ -596,175 +592,7 @@ goes away, the server declines it once no subscriber is left (fail closed).
   Chrome on Windows lays the side panel out (0×0 until then) a moment after
   it connects; the e2e waits for a width before clicking.
 
-## 11. The panel page
-
-Words on screen: the thing a person starts and comes back to is a
-**conversation** (對話); "session" never shows. The header reads
-Conversations / New / Settings (所有對話 / 新對話 / 設定). A conversation's
-browser session shows only as what it does: "Using the browser" (正在用瀏覽器)
-lists conversations holding tabs, and paused ones (a pause with no tab left
-would otherwise be invisible).
-
-A side-panel conversation needs two ideas only: **Stop** (停止) ends the
-turn that is running, from the composer (停止目前的工作) or from the status
-tab in the page (browser-protocol.md §6, the page indicator); **Take this tab
-back** (拿回這個分頁) ends its use of one tab. It acts only after the person
-sends a message, so it has no Pause: its row has no button, the tab area
-never calls it paused, and nothing stays refused after a Stop. Infobar
-cancel (Chrome's "cancel debugging") stops its turn too. A session that
-serves a side-panel conversation (`panel`) and is found paused, which only an
-older extension could leave, is resumed as soon as the worker knows the
-conversation is the panel's.
-
-A terminal conversation keeps **Pause / Resume** (暫停 / 繼續), its only
-brake since the panel cannot interrupt a terminal's turn
-(`browser.stop` / `browser.resume`). Paused (已暫停), it can neither see nor
-act in any tab and keeps its tabs and its conversation; its tab group turns
-grey (`UnieAI · 已暫停`) and the label in the page says Pause (暫停). One
-line under the list says what Pause does, only while a terminal conversation
-is listed (暫停終端機的對話後，它不能看也不能操作分頁；對話還在。).
-
-**This tab** (這個分頁) states one fact about the tab in front and offers
-one action: 「X」可以操作這個分頁 with Take this tab back (拿回這個分頁);
-for a paused terminal conversation 「X」已暫停… with Resume and Take this
-tab back; 沒有交給任何對話 with Give to 「X」 (交給「X」) when one
-conversation can take it, or a menu and Give (交給) when several can. A page
-the policy blocks says so and offers nothing.
-
-A failure is said in the person's words wherever the panel shows one
-(`sidepanel.js personError`): the worker's and the host's messages are written
-for the agent or the log, so every code that has a sentence gets it
-(`stopped_by_user`, `tab_taken`, `blocked_url`, `tab_unreadable`,
-`not_found` and `tab_not_found`, the server and folder failures); only the
-rest reads "沒有完成：<message>".
-
-A row's second line is folder · source · state (1 個分頁 / 已暫停); a narrow
-panel cuts the folder, never the state. Every surface names a conversation
-the same way (`words.js threadName`): its name, else the person's own first
-words, else what the first message pointed at, else when it started ("16:37
-的對話", "Conversation from 16:37"); only what names something counts (a Han
-character or two letters or digits), so a bare "?" is never a name. For a
-conversation the panel started, the first words are kept by the relay when the
-first turn is sent (`firstText` in the thread's summary, in
-`panel-threads.json`): the first line of the person's text, without pointing
-lines, context block or steer note, at most 80 characters. For any other the
-first message comes from the server's preview, which is the raw message cut
-at 120 characters: its pointing lines are read as what was pointed at, and
-when the cut fell inside the person's words (`previewCut`) a remainder under
-4 characters is a fragment ("你" of "你好") and passed over. The names go to
-the worker (`sessions.names`) for the tab groups.
-
-Views: **ready** (a new conversation: one line, recent conversations, the
-message field and the folder), **thread** (one conversation), **sessions** (titled
-Conversations: questions waiting for an answer, conversations using the
-browser (a terminal's with Pause / Resume), recent conversations from the panel
-and the terminal in one list, and the tab the user is on with its one fact and
-action) and **setup** (not connected: one sentence,
-the command to run and the one button that helps, per failure in §9). A
-failure that carries a raw message (Chrome's, or the CLI's last line) says
-its cause in one plain sentence in the UI language (missing module,
-program or file not found, permission denied, timeout, port or socket in
-use, connection refused, exited; anything else "something unexpected went
-wrong"; none when the title already says it), and the raw text sits under
-a collapsed Details, selectable and wrapped. A missing module also offers
-`npm install -g @unieai/code`.
-
-- **Header.** No brand row (Chrome's panel title already shows the icon and
-  name): the conversation's title, else nothing, and text buttons. Opening
-  Conversations from the keyboard moves focus to Back; a pointer press
-  moves no focus (a scripted focus would draw the keyboard ring).
-- **Folder.** Optional. The menu lists "No folder", recent folders
-  (`recentCwds`), Browse… (`folder.browse`, when the host has a dialog; a
-  spinner takes its icon's place until the dialog answers, and further
-  presses do nothing; chosen or cancelled, the menu closes, and a cancel
-  puts focus back on the folder button) and
-  last a field for a typed path, with one line saying what a folder is for.
-  A chosen folder is checked by `folder.check` before `thread.start`;
-  without one the task runs in the scratch folder. The choice, including no
-  folder, is remembered in `chrome.storage.local`. No model choice: the
-  server's default is used. Once the conversation started, the folder is
-  a name only: the engine keeps a thread's folder for its whole life
-  (`turn/start` takes no `cwd`), so the chip says on hover and on a press
-  "To use another folder, start a new conversation."
-- **Point.** Works from the first message. Pressed, the tab in front of the
-  panel goes to the conversation's browser session (opened if need be) and
-  the page asks the person to pick something; the pick waits in the
-  composer and goes with the next message, the first one included. Each pick
-  reads as the thing in words, never a tag or role name: 「寫入 Space」按鈕,
-  「通話」, `<span>` for an element with no text (`spokenElement`, the banner's own
-  wording), the person's note under it, and the page's title when the picks
-  come from more than one tab, in the composer and in the sent bubble. The
-  line the agent gets names the tab by id and title: `The user pointed at
-  button "Save" [ref=e5] in tab 12 ("Inbox") and wrote: "…"`. In the page,
-  while picking, the banner is a pill at the top centre and lets clicks
-  through around it, so the page's own header stays in reach; once
-  something is picked it is full width again with the note field and
-  Attach (附上: it goes with the next message), and the picked element
-  keeps a frame while the note is typed. Enter attaches, Esc cancels. On a tab
-  it cannot use, the button says why on hover and in a line under the
-  field when pressed: no page, a browser page, the Web Store, a blocked
-  site, or a terminal agent's tab. A tab another side-panel conversation
-  has moves to this one (the same holds when the agent asks for it with
-  `use_active` and the person says yes).
-- **Sending.** The message leaves the field and shows at once; "Starting…"
-  runs under it until the thread exists. A failure to start shows there
-  (§3), with Retry sending the same message. Nothing about the connection
-  shows before that.
-- **Conversation.** Items from the server's notifications (live) or from
-  `history.page` (ten turns at a time, earlier ones on request). The
-  browser's own activity record replaces the browser tool calls, which reach
-  the thread only as command items: live items carry the time they arrived
-  and are merged with the record by time; history items have none, so the
-  record fills the browser calls in order (`sidepanel/transcript.js`). A
-  step that runs shows a spinner and its elapsed time. A command or file
-  change whose approval card waits (matched by the request's `itemId`)
-  reads "Waiting to run" / "Waiting to change" with a pause icon, no
-  spinner and no time; allowed, it runs as usual; refused, "Not run" /
-  "Not changed" with "Not allowed". A command wrapped in a shell
-  (`bash|sh|zsh|dash|ksh -c/-lc '…'`, `cmd /c …`, `powershell|pwsh
-  [-NoProfile …] -Command …`) shows the command inside, on the step and on
-  its card (`innerCommand`); anything it cannot read for sure (extra
-  arguments, `$` or backticks inside double quotes, broken quotes) shows
-  as given. Each turn is drawn in
-  its own section and only redrawn when it changes; a streamed delta redraws
-  one message.
-- **Markdown.** Paragraphs, bold, inline code, fenced code (scrolls
-  sideways inside itself), lists and links (http, https and mailto only,
-  opened in a new tab), built node by node. Model and page text never go in
-  as markup.
-- **Composer while it works.** Stop (a red square on an outline, the one
-  red control) interrupts the turn; the send arrow stays and adds what is
-  typed to the running turn (`turn.steer`), its name saying so ("Add to the
-  running task"). There is no separate Interject button.
-- **Cards.** Site and tab requests, command and file-change approvals, the
-  server's questions and `ask_user` questions are cards in the conversation
-  (or in the sessions view when no conversation is theirs). Answered, a card
-  becomes one quiet line among the steps that names the decision and what it
-  was about ("You let it work on space.test (this conversation)", "You
-  answered: red"), and opens to the question and its details. Where a step
-  already says it, the line folds into the step: an approved or refused
-  command or file change carries "You allowed" / "Allowed for this
-  conversation" / "Not allowed" on its own step, and a tab handed over that
-  the agent then took reads as that step, "Took over your tab". Cards that decide what the agent may do take
-  only a real pointer click (`isTrusted`, a pointer type or a click count),
-  and only 800 ms after they appear; keys never answer them and a hint says
-  so, as in the permission window.
-- **Terminal conversations.** The message field is replaced by a note; Pause
-  and Resume act on the browser sessions serving that thread (the relay refuses
-  `turn.interrupt` there, so Pause is the panel's only brake for them).
-- **Restarts.** When the worker restarts, the port closes (a stopped
-  worker does not always say so on the page's end, so the page also posts
-  `ping` every 3 s and treats a failed post as closed); the page
-  connects again, asks for a snapshot, watches the open thread again and
-  reloads its newest turns, keeping the earlier ones it shows.
-- **Once.** "It keeps working if you close the side panel." shows under the
-  first task the user starts from the panel (`panelKeepGoingShown` in
-  `chrome.storage.local`).
-
-`globalThis.panelApi` (`call`, `events`, `state`) stays for the console and
-the end-to-end tests.
-
-## 12. Open questions
+## 11. Open questions
 
 - A Rust `unieai app-server ensure --json` (§3) instead of borrowing
   `remote-control devices`.
