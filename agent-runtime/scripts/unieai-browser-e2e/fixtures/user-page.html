@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>User page</title>
+  </head>
+  <body>
+    <h1>User page</h1>
+    <p>A page for asking the user and pointing at things.</p>
+    <button id="save" type="button" onclick="document.title = 'Saved'">Save</button>
+    <a id="away" href="/user-second.html">Go to the second page</a>
+    <a id="jump" href="#">Jump to another site</a>
+    <script>
+      // ?jump=<url> points the jump link at another origin.
+      const jump = new URLSearchParams(location.search).get("jump");
+      if (jump) document.getElementById("jump").href = jump;
+    </script>
+  </body>
+</html>

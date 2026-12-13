@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Waiting</title></head>
+<body>
+  <h1>Waiting</h1>
+  <p id="loading">Loading…</p>
+  <button type="button" onclick="later()">Start job</button>
+  <script>
+    function later() {
+      setTimeout(() => { const p = document.createElement("p"); p.textContent = "Job finished"; document.body.append(p); }, 1200);
+      setTimeout(() => document.getElementById("loading").remove(), 1500);
+    }
+  </script>
+</body>
+</html>

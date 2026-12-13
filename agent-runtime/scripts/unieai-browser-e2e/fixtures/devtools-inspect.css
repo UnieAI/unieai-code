@@ -1,0 +1,18 @@
+/* Rules the inspect tests look for, at known lines. */
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.toolbar .item {
+  flex: 1 1 0;
+  padding: 4px 8px;
+  color: rgb(200, 0, 0);
+}
+
+.clipper {
+  width: 100px;
+  height: 40px;
+  overflow: hidden;
+}

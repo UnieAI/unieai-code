@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Reading page</title>
+<style>
+  .pointer { cursor: pointer; }
+  .gone { opacity: 0; }
+  .ghost { visibility: hidden; }
+  .contents { display: contents; }
+  .collapsed { height: 0; overflow: hidden; }
+  #overlay { position: fixed; top: 0; right: 0; width: 200px; background: #eee; }
+</style></head>
+<body>
+  <header><a href="/">Home</a></header>
+  <nav aria-label="Main">
+    <ul id="nav"></ul>
+  </nav>
+  <main>
+    <h1>Reading page</h1>
+    <p>Intro text with a <a href="https://example.com/docs">docs link</a>.</p>
+    <h2>Account</h2>
+    <form aria-label="Profile">
+      <label>Full name <input id="fullname" name="fullname" value="Ada Lovelace"></label>
+      <label>Secret <input id="secret" type="password" value="hunter2-very-secret"></label>
+      <input id="search" type="search" placeholder="Search orders">
+      <label><input type="checkbox" checked> Subscribed</label>
+      <button type="button" disabled>Locked</button>
+      <button type="button" aria-expanded="false">More options</button>
+    </form>
+    <div class="pointer" id="react-button"><span>Add to cart</span></div>
+    <div aria-hidden="true"><button type="button">Hidden by aria</button></div>
+    <div inert><button type="button">Inert button</button></div>
+    <div class="gone"><button type="button">Invisible button</button></div>
+    <div class="ghost"><button type="button">Ghost button</button></div>
+    <div style="display:none"><button type="button">Display none button</button></div>
+    <div class="collapsed"><button type="button">Collapsed button</button></div>
+    <ul class="contents"><li class="contents"><button type="button">Contents button</button></li></ul>
+    <details><summary>Shipping details</summary><button type="button">Inside closed details</button></details>
+    <h2>Orders</h2>
+    <table id="orders">
+      <thead><tr><th>Order</th><th>Customer</th><th>Action</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <button id="sized" type="button" style="width:240px;height:60px;margin:0;padding:0;border:0">Sized button</button>
+    <h2>Code</h2>
+    <pre><code>const answer = 42;
+console.log(answer);</code></pre>
+    <ol><li>First step</li><li>Second step</li></ol>
+    <p data-unieai-ui>Banner text that must not show</p>
+    <div data-unieai-ui><button type="button">Banner button</button></div>
+    <x-card></x-card>
+    <iframe id="same" title="Same origin frame" srcdoc="<button>Inside frame</button><p>Frame text</p>"></iframe>
+    <iframe id="cross" title="Cross origin frame"></iframe>
+  </main>
+  <div id="overlay">Fixed overlay <button type="button">Close overlay</button></div>
+  <footer><p>Footer text</p></footer>
+  <script>
+    const nav = document.getElementById("nav");
+    for (let i = 1; i <= 80; i++) nav.insertAdjacentHTML("beforeend", `<li><a href="/section/${i}">Section ${i}</a></li>`);
+    const rows = document.getElementById("rows");
+    for (let i = 1; i <= 300; i++) rows.insertAdjacentHTML("beforeend", `<tr><td>#${1000 + i}</td><td>Customer ${i}</td><td><button type="button">Edit</button></td></tr>`);
+    customElements.define("x-card", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<h3>Shadow card</h3><button>Shadow button</button>';
+      }
+    });
+    document.getElementById("cross").src = `http://localhost:${location.port}/read-frame.html`;
+  </script>
+</body>
+</html>

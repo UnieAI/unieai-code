@@ -81,6 +81,69 @@ export function studioMcpServer({ gatewayBaseUrl, gatewayApiKey, env = process.e
   };
 }
 
+const PLAIN_OBJECT = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * The `mcp_servers` part of thread/start's `config` (upstream codex's
+ * per-thread overrides: dotted keys, TOML-shaped values), as
+ * `{ [name]: entry | { [field]: value } }`, or null when it has none.
+ * Taken: `mcp_servers` (a table of servers), `mcp_servers.<name>` (a server)
+ * and `mcp_servers.<name>.<field>` (one field, such as `enabled = false`).
+ */
+export function threadMcpOverrides(config) {
+  if (!PLAIN_OBJECT(config)) return null;
+  const out = {};
+  const put = (name, fields) => {
+    if (typeof name !== "string" || !name || UNSAFE_KEYS.has(name) || !PLAIN_OBJECT(fields)) return;
+    out[name] = { ...(out[name] ?? {}), ...Object.fromEntries(Object.entries(fields).filter(([key]) => !UNSAFE_KEYS.has(key))) };
+  };
+  for (const [key, value] of Object.entries(config)) {
+    const parts = key.split(".");
+    if (parts[0] !== "mcp_servers") continue;
+    if (parts.length === 1 && PLAIN_OBJECT(value)) for (const [name, entry] of Object.entries(value)) put(name, entry);
+    else if (parts.length === 2) put(parts[1], value);
+    else if (parts.length === 3 && !UNSAFE_KEYS.has(parts[2])) put(parts[1], { [parts[2]]: value });
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** config.toml's `mcp_servers` with a thread's overrides laid over them, field by field. */
+export function applyMcpOverrides(configured, overrides) {
+  const base = PLAIN_OBJECT(configured) ? configured : {};
+  if (!overrides) return base;
+  const merged = { ...base };
+  for (const [name, fields] of Object.entries(overrides)) merged[name] = { ...(PLAIN_OBJECT(base[name]) ? base[name] : {}), ...fields };
+  return merged;
+}
+
+/** Name of the browser bridge's MCP server (src/unieai-browser/protocol.mjs MCP_SERVER_NAME). */
+export const BROWSER_SERVER_NAME = "unieai_browser";
+
+/** Whether an ACP stdio server is the browser bridge's MCP server: by name, or by its command line. */
+export function isBrowserServer(server) {
+  if (!server || server.url || server.type === "http") return false;
+  if (server.name === BROWSER_SERVER_NAME) return true;
+  const args = (server.args ?? []).map(String);
+  const browserMcp = args.some((arg, index) => arg === "browser" && args[index + 1] === "mcp");
+  return browserMcp || (args.some((arg) => /unieai-browser\.mjs$/.test(arg)) && args.includes("mcp"));
+}
+
+/**
+ * The servers, with the browser bridge's told which thread it serves
+ * (`UNIEAI_BROWSER_THREAD`): rabi starts MCP servers per session with the
+ * env given here, so the browser can tie its session (tab group, activity)
+ * to the thread, and pick the browser whose side panel started it.
+ */
+export function withBrowserThread(servers, threadId) {
+  if (!threadId) return servers;
+  return servers.map((server) => {
+    if (!isBrowserServer(server)) return server;
+    const env = (server.env ?? []).filter((entry) => entry?.name !== "UNIEAI_BROWSER_THREAD");
+    return { ...server, env: [...env, { name: "UNIEAI_BROWSER_THREAD", value: String(threadId) }] };
+  });
+}
+
 /** The configured servers, with Studio's unless one of that name is configured. */
 export function sessionMcpServers({ configured = [], studio = null }) {
   if (!studio || configured.some((server) => server.name === STUDIO_SERVER_NAME)) return configured;

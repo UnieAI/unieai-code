@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Inspect page</title>
+<link rel="stylesheet" href="/devtools-inspect.css">
+</head>
+<body>
+<h1>Inspect page</h1>
+<div class="toolbar"><span class="item" id="first">First item</span><span class="item" id="second">Second item</span></div>
+<p id="inline" style="margin-top: 20px; color: rgb(0, 128, 0)">Inline styled text</p>
+<div class="clipper"><div id="clipped" style="width: 300px; margin-left: 50px">Clipped content that is wide</div></div>
+<div style="position: relative; height: 60px">
+  <button id="under" style="position: absolute; left: 0; top: 0; width: 120px; height: 40px">Hidden button</button>
+  <div id="cover" class="cover" style="position: absolute; left: 0; top: 0; width: 200px; height: 50px; background: white; z-index: 5">Cover</div>
+</div>
+</body>
+</html>

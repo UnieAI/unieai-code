@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Form controls</title>
+<style>.switch { width: 40px; height: 20px; } #editor { border: 1px solid #999; min-height: 40px; }</style></head>
+<body>
+  <h1>Form controls</h1>
+  <form id="form" aria-label="Order" onsubmit="event.preventDefault(); document.getElementById('submitted').textContent = 'Submitted ' + new FormData(this).get('note');">
+    <label>Note <input name="note" id="note"></label>
+    <label>Count <input id="count" type="number"></label>
+    <label>Plan
+      <select id="plan" name="plan">
+        <option value="basic">Basic</option>
+        <option value="pro">Pro plan</option>
+        <option value="team">Team</option>
+      </select>
+    </label>
+    <label>Toppings
+      <select id="toppings" multiple>
+        <option>Cheese</option><option>Olives</option><option>Basil</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="terms"> I agree to the terms</label>
+    <span id="switch-label">Dark mode</span>
+    <button type="button" role="switch" class="switch" aria-checked="false" aria-labelledby="switch-label" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true')"></button>
+    <fieldset><legend>Size</legend>
+      <label><input type="radio" name="size" value="s"> Small</label>
+      <label><input type="radio" name="size" value="l"> Large</label>
+    </fieldset>
+    <label>Start date <input id="date" type="date"></label>
+    <label>Alarm <input id="time" type="time"></label>
+    <label>Volume <input id="range" type="range" min="0" max="10"></label>
+    <label>Colour <input id="color" type="color"></label>
+    <label>Attachment <input id="file" type="file"></label>
+    <label>Comment <textarea id="comment"></textarea></label>
+    <div id="editor" contenteditable="true" aria-label="Editor"></div>
+    <label>Controlled name <input id="controlled"></label>
+    <label>Controlled day <input id="controlled-date" type="date"></label>
+    <button type="submit">Send</button>
+  </form>
+  <p id="submitted"></p>
+  <p id="state"></p>
+  <p id="files"></p>
+  <x-panel></x-panel>
+  <iframe id="inner" title="Inner frame" srcdoc="<label>Frame field <input id='framed'></label><button onclick=&quot;document.body.dataset.clicked='yes'; this.textContent='Frame clicked'&quot;>Frame button</button>"></iframe>
+  <script>
+    document.getElementById("file").addEventListener("change", (event) => {
+      const file = event.target.files[0];
+      document.getElementById("files").textContent = file ? `Got ${file.name} (${file.size} bytes)` : "No file";
+    });
+    // A controlled input the way React tracks values: the page keeps its own
+    // state and only takes a new value from an input event whose value
+    // differs from what the page itself last wrote; anything else is undone.
+    const state = { "controlled": "", "controlled-date": "" };
+    const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    const render = () => {
+      for (const id of Object.keys(state)) document.getElementById(id).value = state[id];
+      document.getElementById("state").textContent = `State: ${state["controlled"] || "-"} / ${state["controlled-date"] || "-"}`;
+    };
+    for (const id of Object.keys(state)) {
+      const node = document.getElementById(id);
+      let tracked = "";
+      Object.defineProperty(node, "value", { configurable: true, get() { return native.get.call(this); }, set(value) { tracked = String(value); native.set.call(this, value); } });
+      node.addEventListener("input", () => {
+        const current = native.get.call(node);
+        if (current !== tracked) state[id] = current;
+        render();
+      });
+      node.addEventListener("blur", render);
+    }
+    render();
+    customElements.define("x-panel", class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = '<button id="deep">Shadow action</button><span id="said"></span>';
+        root.getElementById("deep").addEventListener("click", () => { root.getElementById("said").textContent = "Shadow clicked"; });
+      }
+    });
+  </script>
+</body>
+</html>

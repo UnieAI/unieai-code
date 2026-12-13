@@ -48,7 +48,7 @@ import {
 } from "../src/unieai-rabi/config.mjs";
 import { createRabiEngine, createRabiHost } from "../src/unieai-rabi/engine.mjs";
 import { loadCredentials } from "../src/config.mjs";
-import { acpMcpServers, attachOAuthTokens, sessionMcpServers, storedOAuthAccessToken, studioMcpServer } from "../src/unieai-rabi/unieai-mcp-servers.mjs";
+import { acpMcpServers, applyMcpOverrides, attachOAuthTokens, sessionMcpServers, storedOAuthAccessToken, studioMcpServer, withBrowserThread } from "../src/unieai-rabi/unieai-mcp-servers.mjs";
 import { codexTokenSource, createMcpAuthProxy } from "../src/unieai-rabi/unieai-mcp-auth-proxy.mjs";
 import { agentFailureReason } from "../src/unieai-rabi/acp-client.mjs";
 import { createOneShotEngine, createOneShotModel } from "../src/unieai-rabi/unieai-oneshot.mjs";
@@ -327,25 +327,29 @@ await launchAppServer({
       return model;
     }
   },
-  buildEngine: ({ cwd, model, modelProvider, sandboxMode: _mode, oneShot, variant, readConfig, probeMcpServer, ...callbacks }) => {
+  buildEngine: ({ cwd, model, modelProvider, sandboxMode: _mode, oneShot, variant, readConfig, probeMcpServer, threadId, mcpOverrides, ...callbacks }) => {
     // The user's `[mcp_servers]` and Studio's (knowledge bases, SQL, skills),
     // read when each session opens so a config edit or new sign-in counts.
     const mcpServers = async () => {
       const { config } = (await readConfig?.()) ?? {};
-      const { servers: converted, skipped } = acpMcpServers(config?.mcp_servers);
+      // The thread's own `mcp_servers` overrides (thread/start `config`): the
+      // browser side panel turns a configured browser server off for a thread
+      // whose browser tools it hosts itself.
+      const configured = applyMcpOverrides(config?.mcp_servers, mcpOverrides?.() ?? null);
+      const { servers: converted, skipped } = acpMcpServers(configured);
       for (const reason of skipped) log("[rabi] MCP server skipped:", reason);
       // OAuth servers go through the auth proxy, which puts codex's current
       // token on every request and has the Rust side refresh it when due.
       const { servers, notes } = probeMcpServer
         ? await attachOAuthTokens(converted, {
-            configured: config?.mcp_servers,
+            configured,
             probe: probeMcpServer,
             readToken: (name, url) => storedOAuthAccessToken({ home: codexHome, name, url }),
             route: (server) => mcpAuthProxy(probeMcpServer).route(server),
           })
         : { servers: converted, notes: [] };
       for (const note of notes) log("[rabi] MCP server", note);
-      return sessionMcpServers({ configured: servers, studio: studioMcpServer(loadCredentials()) });
+      return sessionMcpServers({ configured: withBrowserThread(servers, threadId), studio: studioMcpServer(loadCredentials()) });
     };
     // The TUI re-synced unieai.json with Studio when it launched; carry that
     // into rabi's hot-reloaded settings before this thread picks a model.

@@ -90,9 +90,12 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     onError: (error) => log("[app-server]", error.message),
     onTurnError: (message, { threadId }) => log(`[turn] ${threadId} failed: ${message}`),
     onTrace: (line) => log("[trace]", line),
-    createEngineFor: ({ cwd, model, effort, modelProvider, emit, request, sandboxMode: mode, ids, newItemId, resumeState, onState, clientTools, oneShot, mode: variant, permissions, onSteerDelivered, onGoalChanged, onEngineTurn, onScheduledPrompt, onSubagent, onChildActivity, onExecSession, askUser, onCompaction }) => {
+    createEngineFor: ({ cwd, model, effort, modelProvider, emit, request, sandboxMode: mode, ids, newItemId, resumeState, onState, clientTools, mcpOverrides, oneShot, mode: variant, permissions, onSteerDelivered, onGoalChanged, onEngineTurn, onScheduledPrompt, onSubagent, onChildActivity, onExecSession, askUser, onCompaction }) => {
       const items = createItemBridge(emit);
       return buildEngine({
+        // The thread this engine serves, for MCP servers that act per thread
+        // (the browser bridge binds its session to it).
+        threadId: ids?.()?.threadId ?? null,
         // The effective config as codex resolves it for this directory
         // (profiles, project layers): where `[mcp_servers]` comes from.
         readConfig: () => forwarder.forward("config/read", { cwd }),
@@ -122,6 +125,7 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
         resumeState,
         onState,
         clientTools,
+        mcpOverrides,
         // A client-hosted tool runs in the client: ask it, as the Rust server does.
         callClientTool: ({ callId, namespace, tool, arguments: args, signal }) =>
           request("item/tool/call", { ...ids(), callId, namespace: namespace ?? null, tool, arguments: args ?? {} }, { signal }),
