@@ -242,7 +242,11 @@ impl AppServerSession {
         let mut surviving = vec![Vec::new(); retained_turns.len()];
         let mut remaining = loaded.len();
         let mut cursor = response.items_backwards_cursor.clone();
-        while remaining > 0 && cursor.is_some() {
+        // A reverted thread may answer with no cursor at all. In this protocol that names
+        // the newest page, not an empty history, so always read the first page.
+        let mut first_page = true;
+        while remaining > 0 && (first_page || cursor.is_some()) {
+            first_page = false;
             let limit = remaining.min(HISTORY_ITEM_PAGE_LIMIT as usize) as u32;
             let page = self
                 .thread_items_page(thread_id, /*turn_id*/ None, cursor, limit)
