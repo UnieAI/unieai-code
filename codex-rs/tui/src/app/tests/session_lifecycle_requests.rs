@@ -8784,13 +8784,12 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
     Ok(())
 }
 
-
 #[tokio::test]
 async fn refresh_reverted_history_reads_the_newest_page_without_a_cursor() -> Result<()> {
     use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::ThreadItem;
     use codex_app_server_protocol::ThreadItemEntry;
-    use codex_app_server_client::CloudOperation;
 
     let (client, mut commands, _events) =
         codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
@@ -8800,7 +8799,12 @@ async fn refresh_reverted_history_reads_the_newest_page_without_a_cursor() -> Re
         crate::ThreadParamsMode::Cloud,
     );
     let id = ThreadId::new();
-    let thread = overview_thread(id, /*parent_thread_id*/ None, "Current", ThreadStatus::Idle);
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
     // The Node app-server (Rabi engine) answers a revert with null cursors, naming the
     // newest page rather than an empty history, so the retained prompt must still load.
     let (revert, ()) = tokio::join!(
@@ -8858,6 +8862,168 @@ async fn refresh_reverted_history_reads_the_newest_page_without_a_cursor() -> Re
             .map(ThreadItem::id)
             .collect::<Vec<_>>(),
         vec!["retained-prompt", "retained-reply"]
+    );
+    drop(server);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_reverted_history_keeps_retained_items_when_the_window_is_wider() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItem;
+    use codex_app_server_protocol::ThreadItemEntry;
+
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
+    let (revert, ()) = tokio::join!(
+        server.revert_thread(id, "discarded".into(), /*restore_files*/ false),
+        async {
+            let read = commands.recv().await.unwrap();
+            read.response
+                .send(Ok(Ok(serde_json::json!({
+                    "thread": thread,
+                    "itemsBackwardsCursor": null,
+                    "turnsBackwardsCursor": null,
+                }))))
+                .unwrap();
+        }
+    );
+    let revert = revert?;
+    // The displayed turn has two prompts, but only the edited prompt was persisted; a
+    // live notification for the first prompt never reached the server's history.
+    let stale_prompt = test_user_message("live-only-prompt", "Not saved");
+    let prompt = test_user_message("retained-prompt", "Keep me");
+    let reply = test_agent_message("retained-reply", "Kept");
+    let mut retained_turns = vec![test_turn(
+        "retained",
+        TurnStatus::Completed,
+        vec![stale_prompt, prompt.clone(), reply.clone()],
+    )];
+    let entry = |payload: ThreadItemPayload| ThreadItemEntry {
+        turn_id: "retained".into(),
+        item: ThreadItem::untimed(payload),
+        output_deferred: false,
+        started_at_ms: None,
+        completed_at_ms: None,
+    };
+    let refresh = server.refresh_reverted_history(id, &revert, &mut retained_turns);
+    let serve = async {
+        let read = commands.recv().await.unwrap();
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected an item page request");
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected thread/items/list, got {request:?}");
+        };
+        assert_eq!(params.cursor, None);
+        read.response
+            .send(Ok(Ok(serde_json::json!({
+                "data": [entry(reply.clone()), entry(prompt.clone())],
+                "nextCursor": null,
+                "backwardsCursor": null,
+            }))))
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(refresh, serve);
+    refreshed?;
+    assert_eq!(
+        retained_turns[0]
+            .items
+            .iter()
+            .map(ThreadItem::id)
+            .collect::<Vec<_>>(),
+        vec!["retained-prompt", "retained-reply"]
+    );
+    drop(server);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_reverted_history_rejects_mismatched_retained_prompts() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItem;
+    use codex_app_server_protocol::ThreadItemEntry;
+
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
+    let (revert, ()) = tokio::join!(
+        server.revert_thread(id, "discarded".into(), /*restore_files*/ false),
+        async {
+            let read = commands.recv().await.unwrap();
+            read.response
+                .send(Ok(Ok(serde_json::json!({
+                    "thread": thread,
+                    "itemsBackwardsCursor": null,
+                    "turnsBackwardsCursor": null,
+                }))))
+                .unwrap();
+        }
+    );
+    let revert = revert?;
+    let prompt = test_user_message("retained-prompt", "Keep me");
+    let other_prompt = test_user_message("other-prompt", "Replaced");
+    let mut retained_turns = vec![test_turn(
+        "retained",
+        TurnStatus::Completed,
+        vec![prompt.clone()],
+    )];
+    let entry = |payload: ThreadItemPayload| ThreadItemEntry {
+        turn_id: "retained".into(),
+        item: ThreadItem::untimed(payload),
+        output_deferred: false,
+        started_at_ms: None,
+        completed_at_ms: None,
+    };
+    let refresh = server.refresh_reverted_history(id, &revert, &mut retained_turns);
+    let serve = async {
+        let read = commands.recv().await.unwrap();
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected an item page request");
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected thread/items/list, got {request:?}");
+        };
+        assert_eq!(params.cursor, None);
+        read.response
+            .send(Ok(Ok(serde_json::json!({
+                "data": [entry(other_prompt.clone())],
+                "nextCursor": null,
+                "backwardsCursor": null,
+            }))))
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(refresh, serve);
+    let error = refreshed.expect_err("mismatched prompts must not be accepted");
+    assert!(
+        error
+            .to_string()
+            .contains("retained prompts no longer match the reverted thread")
     );
     drop(server);
     Ok(())

@@ -266,14 +266,38 @@ impl AppServerSession {
             items.reverse();
             let is_prompt =
                 |item: &&ThreadItem| matches!(item.payload, ThreadItemPayload::UserMessage { .. });
-            if !turn
+            let retained: Vec<&str> = turn
                 .items
                 .iter()
                 .filter(is_prompt)
                 .map(ThreadItem::id)
-                .eq(items.iter().filter(is_prompt).map(ThreadItem::id))
-            {
-                color_eyre::eyre::bail!("retained prompts no longer match the reverted thread");
+                .collect();
+            let surviving_prompts: Vec<&str> =
+                items.iter().filter(is_prompt).map(ThreadItem::id).collect();
+            if retained != surviving_prompts {
+                // A displayed window can be wider than the server's persisted history: live
+                // notifications may have shown items the server never saved, and paging can
+                // start before the first retained prompt. Both leave the surviving prompts as a
+                // contiguous suffix of the retained ones, starting at the first prompt the
+                // server still has. Keep everything from that prompt on.
+                let keep_from = if turn.items_view == TurnItemsView::Full {
+                    retained
+                        .iter()
+                        .position(|id| surviving_prompts.contains(id))
+                        .filter(|&start| surviving_prompts == retained[start..])
+                        .and_then(|start| {
+                            let first = retained[start];
+                            items
+                                .iter()
+                                .position(|item| is_prompt(&item) && item.id() == first)
+                        })
+                } else {
+                    None
+                };
+                let Some(keep_from) = keep_from else {
+                    color_eyre::eyre::bail!("retained prompts no longer match the reverted thread");
+                };
+                items.drain(..keep_from);
             }
             turn.items = items;
         }
