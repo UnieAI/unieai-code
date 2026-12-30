@@ -334,6 +334,34 @@ test("a renamed gateway model is selected even when ACP initially advertises the
   assert.equal(selected, stable);
 });
 
+test("a failed model selection after resume never starts a new conversation", async () => {
+  let selected = "GLM-5.2";
+  let attempts = 0;
+  const selectedOptions = () => MODEL_OPTIONS.map((entry) => ({
+    ...entry, currentValue: JSON.stringify(["unieai", selected]),
+  }));
+  const { client, calls } = fakeAgent(async ({ method, params }) => {
+    if (method === "session/resume") return { sessionId: "previous", configOptions: selectedOptions() };
+    if (method === "session/set_config_option") {
+      if (++attempts === 1) throw new Error("model registration not ready");
+      selected = JSON.parse(params.value)[1];
+      return { configOptions: selectedOptions() };
+    }
+    if (method === "session/prompt") {
+      assert.equal(params.sessionId, "previous");
+      assert.equal(selected, "MiniMax-M2");
+      return { stopReason: "end_turn" };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  const engine = createRabiEngine({ host: createRabiHost({ connect: async () => client }), workspace: "/w", model: "MiniMax-M2", resumeState: { sessionId: "previous" } });
+  await assert.rejects(engine.send("first"));
+  await engine.send("retry");
+  assert.equal(engine.sessionId, "previous");
+  assert.equal(calls.filter(({ method }) => method === "session/new").length, 0);
+  assert.equal(attempts, 2);
+});
+
 test("session/new is retried while rabi is still registering providers", async () => {
   let attempts = 0;
   const acp = {

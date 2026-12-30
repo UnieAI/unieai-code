@@ -147,3 +147,51 @@ fn a_login_stored_before_the_move_is_read_with_the_current_origin() {
     assert_eq!(loaded.studio_url, DEFAULT_RABI_URL);
     assert_eq!(loaded.gateway_base_url, rabi_gateway_url(DEFAULT_RABI_URL));
 }
+
+#[tokio::test]
+async fn model_sync_cannot_restore_credentials_after_logout() {
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let credentials = UnieAICredentials {
+        account: UnieAIAccountKind::Rabi,
+        studio_url: server.uri(),
+        access_token: String::new(),
+        refresh_token: String::new(),
+        expires_at: NO_EXPIRY,
+        email: None,
+        active_org_id: None,
+        gateway_base_url: rabi_gateway_url(&server.uri()),
+        gateway_api_key: "test-key".to_string(),
+        gateway_base_url_locked: true,
+        available_model_ids: None,
+        available_models: Some(Vec::new()),
+    };
+    save_unieai_credentials(home.path(), &credentials).expect("save");
+    let request_started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notify = request_started.clone();
+    Mock::given(method("GET"))
+        .and(path("/api/desktop/models"))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(1))
+                .set_body_json(serde_json::json!({"models": [{"value": "new-model"}]}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let path = home.path().to_path_buf();
+    let sync = tokio::spawn(async move { sync_rabi_account(&path, credentials).await });
+    tokio::time::timeout(Duration::from_secs(3), request_started.notified())
+        .await
+        .expect("sync request");
+    assert!(crate::unieai::delete_unieai_credentials(home.path()).expect("logout"));
+    assert!(sync.await.expect("sync task").is_err());
+    assert_eq!(load_unieai_credentials(home.path()), None);
+}

@@ -300,10 +300,13 @@ async fn poll_for_key(
 }
 
 /// Refresh a Rabi account's entitled models (the key itself does not rotate).
-pub(crate) async fn sync_rabi_account(
+pub async fn sync_rabi_account(
     codex_home: &Path,
     mut credentials: UnieAICredentials,
 ) -> io::Result<UnieAICredentials> {
+    if credentials.account != UnieAIAccountKind::Rabi {
+        return Err(io::Error::other("Rabi account required for model sync"));
+    }
     let client = create_client();
     let models = fetch_entitled_models(
         &client,
@@ -311,6 +314,9 @@ pub(crate) async fn sync_rabi_account(
         &credentials.gateway_api_key,
     )
     .await?;
+    // Check and save under the credential write lock so another login,
+    // logout or model sync cannot race between those two operations.
+    let _lock = crate::unieai::lock_unieai_credentials(codex_home)?;
     // Another client may have logged in or out while the request was in
     // flight. Never resurrect a key or overwrite the new account's catalog.
     let Some(current) = crate::unieai::load_unieai_credentials(codex_home) else {
@@ -333,7 +339,7 @@ pub(crate) async fn sync_rabi_account(
     {
         credentials.available_models = Some(models);
         credentials.available_model_ids = None;
-        save_unieai_credentials(codex_home, &credentials)?;
+        crate::unieai::save_unieai_credentials_unlocked(codex_home, &credentials)?;
     }
     Ok(credentials)
 }

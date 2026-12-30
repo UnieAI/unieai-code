@@ -162,6 +162,9 @@ export function authMessage({ baseUrl, account, studioUrl, code = "invalid_api_k
  */
 export function describeTurnError(message, { studioUrl = undefined, now = new Date(), credentials = undefined } = {}) {
   const text = String(message ?? "");
+  if (/"code"\s*:\s*"model_not_entitled"/.test(text)) {
+    return { message: `This model is no longer available to your account. Open /model to refresh and choose an available model.\n\n${text}`, codexErrorInfo: null };
+  }
   const failure = billingFailureOf(text);
   if (failure) {
     const url = studioUrl === undefined ? loadCredentials().studioUrl : studioUrl;

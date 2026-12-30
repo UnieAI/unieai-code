@@ -524,6 +524,9 @@ async fn rabi_catalog_refresh_replaces_a_retired_model_without_restarting() -> a
     );
 
     catalog.refresh_rabi_models(Some("unieai")).await;
+    // A second picker read immediately after a turn does not issue another
+    // HTTP request, and its catalog is still the new one.
+    catalog.refresh_rabi_models(Some("unieai")).await;
     let models = catalog.list_models(RefreshStrategy::Offline).await?;
     assert_eq!(
         models
@@ -532,9 +535,6 @@ async fn rabi_catalog_refresh_replaces_a_retired_model_without_restarting() -> a
             .collect::<Vec<_>>(),
         vec![stable_model]
     );
-    // A second picker read immediately after a turn does not issue another
-    // HTTP request, and its catalog is still the new one.
-    catalog.refresh_rabi_models(Some("unieai")).await;
     assert_eq!(
         codex_login::unieai::load_unieai_credentials(home.path())
             .expect("saved credentials")

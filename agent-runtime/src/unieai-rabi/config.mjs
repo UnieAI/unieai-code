@@ -10,7 +10,8 @@
  * and presets, `unieai login --api`) are declared beside it, or alone when there
  * is no UnieAI sign-in.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -835,6 +836,17 @@ export function replacementModel(model, listed) {
   return stable !== model && listed.includes(stable) ? stable : null;
 }
 
+/** Resolve a Rabi selection without switching to an unrelated billed model. */
+export function resolveRabiEntitledModel(model, listed, requireAvailable = false) {
+  const selected = replacementModel(model, listed);
+  if (selected) return selected;
+  if (!model && listed.length) return listed[0];
+  if (!requireAvailable && model) return model;
+  throw new Error(model
+    ? `Model "${model}" is no longer available. Open /model to choose an available model.`
+    : "No models are available for this account. Open /model after updating your model access.");
+}
+
 /**
  * An explicit choice wins; the TUI's configured model only when the gateway
  * serves it (config.toml may name a model from another provider).
@@ -860,9 +872,25 @@ export function renderCredentials({ apiKey, keys = {} }) {
   return `version: 1\n\nrefs:\n${gateway}  ${LOCAL_KEY_ENV}: "local"\n${extra.join("")}`;
 }
 
-function writePrivate(path, contents) {
-  writeFileSync(path, contents, { mode: 0o600 });
-  chmodSync(path, 0o600);
+function writeAccountFile(path, contents, privateFile = false) {
+  try {
+    if (readFileSync(path, "utf8") === contents) {
+      if (privateFile && (statSync(path).mode & 0o777) !== 0o600) chmodSync(path, 0o600);
+      return;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  // Both files are read by a live Rabi process. Avoid truncating a file
+  // while it is being reloaded or triggering reloads for unchanged turns.
+  const temp = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temp, contents, { mode: 0o600, flag: "wx" });
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
 }
 
 /**
@@ -911,8 +939,8 @@ export function writeRabiAccount({ env = process.env, localProviders = [], provi
     ...selfHosted.map((server) => [selfHostedKeyEnv(server.id), selfHostedKey(server, env)]),
     ...providers.map((provider) => [provider.keyEnv, provider.keyValue]),
   ]);
-  writePrivate(join(home, ".credentials.yaml"), renderCredentials({ apiKey: gateway?.gatewayApiKey || "", keys }));
-  writeFileSync(
+  writeAccountFile(join(home, ".credentials.yaml"), renderCredentials({ apiKey: gateway?.gatewayApiKey || "", keys }), true);
+  writeAccountFile(
     join(home, "settings.yaml"),
     renderSettings({
       baseUrl: gateway?.gatewayBaseUrl ?? null,

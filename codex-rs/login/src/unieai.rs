@@ -152,29 +152,39 @@ pub fn load_unieai_credentials(codex_home: &Path) -> Option<UnieAICredentials> {
     Some(credentials)
 }
 
+/// Serialize credential replacement and logout with model-catalog updates.
+pub(crate) fn lock_unieai_credentials(codex_home: &Path) -> io::Result<std::fs::File> {
+    std::fs::create_dir_all(codex_home)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(codex_home.join("unieai.json.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn save_unieai_credentials_unlocked(
+    codex_home: &Path,
+    credentials: &UnieAICredentials,
+) -> io::Result<()> {
+    let path = unieai_credentials_path(codex_home);
+    let target = codex_utils_path::resolve_symlink_write_paths(&path)?.write_path;
+    let json = serde_json::to_string_pretty(credentials).map_err(io::Error::other)?;
+    codex_utils_path::write_atomically(&target, &format!("{json}\n"))
+}
+
 pub fn save_unieai_credentials(
     codex_home: &Path,
     credentials: &UnieAICredentials,
 ) -> io::Result<()> {
-    std::fs::create_dir_all(codex_home)?;
-    let path = unieai_credentials_path(codex_home);
-    let json = serde_json::to_string_pretty(credentials).map_err(io::Error::other)?;
-
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    use std::io::Write;
-    let mut file = options.open(path)?;
-    file.write_all(json.as_bytes())?;
-    file.write_all(b"\n")?;
-    Ok(())
+    let _lock = lock_unieai_credentials(codex_home)?;
+    save_unieai_credentials_unlocked(codex_home, credentials)
 }
 
 pub fn delete_unieai_credentials(codex_home: &Path) -> io::Result<bool> {
+    let _lock = lock_unieai_credentials(codex_home)?;
     match std::fs::remove_file(unieai_credentials_path(codex_home)) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),

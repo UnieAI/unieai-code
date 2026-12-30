@@ -42,6 +42,7 @@ import {
   localProviderBaseUrl,
   prepareRabi,
   replacementModel,
+  resolveRabiEntitledModel,
   routeModel,
   selfHostedKey,
   selfHostedKeyEnv,
@@ -317,14 +318,16 @@ await launchAppServer({
   // What this account can actually run: a model it does not offer (a config
   // written for another account — Studio's ids differ from Rabi's) becomes
   // its default, so the client shows the model the turns run on.
-  resolveModel: async (model, provider, refreshCatalog) => {
+  resolveModel: async (model, provider, refreshCatalog, { requireAvailable = false } = {}) => {
     if (provider && provider !== "unieai") return model;
     // The Rust catalog owns syncing the saved Rabi entitlements. Reuse it
     // before a turn, even when nobody has opened /model in this TUI.
-    const rabiLogin = loadCredentials().accountId.startsWith("rabi|");
+    const accountId = loadCredentials().accountId;
+    const rabiLogin = accountId.startsWith("rabi|");
     const selfHosted = model && routeModel(model, loadSelfHostedProviders()).server;
     if (rabiLogin && !selfHosted) {
       await refreshCatalog().catch((error) => log("[rabi] model refresh:", error.message));
+      if (loadCredentials().accountId !== accountId) throw new Error("UnieAI account changed. Reopen UnieAI Code.");
     }
     let account;
     try {
@@ -342,8 +345,9 @@ await launchAppServer({
           ...account.selfHosted.flatMap((server) => server.models.map((entry) => `${server.id}/${entry.id}`)),
         ]
       : account.models;
-    const chosen = replacementModel(model, listed) ?? replacementModel(account.defaultModel, listed) ?? listed[0];
-    if (!chosen) throw new Error("No models are available for this account. Open /model after updating your model access.");
+    const chosen = rabiLogin
+      ? resolveRabiEntitledModel(model, listed, requireAvailable)
+      : replacementModel(model, listed) ?? account.defaultModel;
     if (model && model !== chosen) log(`[rabi] this account does not offer "${model}"; using ${chosen}`);
     return chosen;
   },
@@ -382,7 +386,11 @@ await launchAppServer({
     if (ownServer && model && !model.startsWith(`${ownServer.id}/`)) model = `${ownServer.id}/${model}`;
     // Already resolved by `resolveModel` for threads the client started;
     // a stored thread's model is checked again here.
-    const chosen = model && account.models.includes(model) ? model : account.defaultModel;
+    // Preserve a retired Rabi selection while opening its history. The
+    // next user turn must resolve an entitled model before it can run.
+    const chosen = model && (loadCredentials().accountId.startsWith("rabi|") || account.models.includes(model))
+      ? model
+      : account.defaultModel;
     // The client's hidden structured turns (thread titles): one tool-less call.
     if (oneShot) return createOneShotEngine({ oneShot: oneShotModel, model: chosen, onText: callbacks.onText });
     // Where a model runs: a self-hosted server's `<server>/<model>`, else the gateway.

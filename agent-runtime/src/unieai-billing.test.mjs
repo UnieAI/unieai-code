@@ -105,3 +105,12 @@ test("a turn error explains a rejected key and keeps rabi's own words", () => {
   assert.match(described.message, /^The UnieAI gateway at https:\/\/api\.unieai\.com\/v1 rejected/);
   assert.ok(described.message.endsWith(raw), "the original failure stays for a report");
 });
+
+
+test("a retired model explains how to refresh the picker", () => {
+  const raw = 'Internal error: turn failed: 403 {"code":"model_not_entitled","model":"old"}';
+  const result = describeTurnError(raw);
+  assert.match(result.message, /Open \/model/);
+  assert.match(result.message, /model_not_entitled/);
+  assert.equal(result.codexErrorInfo, null);
+});

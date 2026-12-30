@@ -81,7 +81,7 @@ impl ModelCatalog {
     pub(crate) async fn refresh_rabi_models(&self, requested_provider: Option<&str>) {
         use codex_login::unieai::UnieAIAccountKind;
         use codex_login::unieai::load_unieai_credentials;
-        use codex_login::unieai::sync_unieai_account;
+        use codex_login::unieai_rabi::sync_rabi_account;
 
         let mut state = self.state.lock().await;
         if requested_provider.unwrap_or(&state.config.model_provider_id) != UNIEAI_PROVIDER_ID {
@@ -99,8 +99,11 @@ impl ModelCatalog {
             .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
         {
             state.last_rabi_refresh = Some(Instant::now());
-            match tokio::time::timeout(Duration::from_secs(3), sync_unieai_account(home.as_path()))
-                .await
+            match tokio::time::timeout(
+                Duration::from_secs(3),
+                sync_rabi_account(home.as_path(), credentials),
+            )
+            .await
             {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) => tracing::warn!(%err, "Rabi model sync failed; using saved models"),

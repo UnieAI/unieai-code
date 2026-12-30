@@ -250,11 +250,9 @@ export function findModelOption(configOptions = [], model, provider = RABI_PROVI
   const matches = flat
     .map((entry) => ({ value: entry?.value, parsed: parseModelValue(entry?.value) }))
     .filter(({ parsed }) => parsed?.[1] === model);
-  const own = matches.find(({ parsed }) => parsed[0] === provider);
-  // A model from another provider is a fallback only for the gateway's own:
-  // a thread that asked for a local server must never reach the gateway.
-  if (provider !== RABI_PROVIDER_ID) return own?.value ?? null;
-  return (own ?? matches[0])?.value ?? null;
+  // A same-named model on another provider is a different route and may
+  // charge a different account. Wait for the explicitly selected provider.
+  return matches.find(({ parsed }) => parsed[0] === provider)?.value ?? null;
 }
 
 /**
@@ -621,6 +619,7 @@ export function createRabiEngine({
 }) {
   let sessionId = resumeState?.sessionId ?? null;
   let sessionAgent = null;
+  let sessionReady = false;
   let turnActive = false;
   const messages = [];
   const toolCalls = new Map(); // toolCallId -> { name, rawInput }
@@ -976,23 +975,28 @@ export function createRabiEngine({
     }
   };
 
+  const finishSessionSetup = async (acp, offered) => {
+    await selectModel(acp, offered);
+    await registerClientTools();
+    await applyPermissions();
+    sessionReady = true;
+  };
+
   /** Open `sessionId` on the current rabi process, or start a new session. */
   const ensureSession = async () => {
     if (prepare) await prepare();
     const acp = await host.agent();
-    if (sessionId && sessionAgent === acp) return acp;
+    if (sessionId && sessionAgent === acp) {
+      if (!sessionReady) await finishSessionSetup(acp);
+      return acp;
+    }
     if (sessionId) {
       // A stored conversation, or rabi restarted underneath us: sessions are
       // persisted, so resume.
       host.unregister(sessionId);
+      let resumed;
       try {
-        const resumed = await withMcpServers((servers) => acp.request("session/resume", { sessionId, cwd: workspace, mcpServers: servers }));
-        host.register(sessionId, { onUpdate, onPermission, onToolCall, onSteerDelivered, onGoalChanged, onTurnBoundary, onSubagent, onChildActivity, onExecSession, onAskUser, onCompaction: handleCompaction, onScheduledPrompt: ({ text }) => onScheduledPrompt(text) });
-        sessionAgent = acp;
-        await selectModel(acp, resumed?.configOptions);
-        await registerClientTools();
-        await applyPermissions();
-        return acp;
+        resumed = await withMcpServers((servers) => acp.request("session/resume", { sessionId, cwd: workspace, mcpServers: servers }));
       } catch (error) {
         // Still in the old home, whose move waits for an older release to
         // exit (rabi-legacy.mjs): a fresh session here would leave the
@@ -1004,15 +1008,23 @@ export function createRabiEngine({
         }
         onLog(`rabi could not resume ${sessionId} (${error.message}); starting a new session`);
       }
+      if (resumed) {
+        host.register(sessionId, { onUpdate, onPermission, onToolCall, onSteerDelivered, onGoalChanged, onTurnBoundary, onSubagent, onChildActivity, onExecSession, onAskUser, onCompaction: handleCompaction, onScheduledPrompt: ({ text }) => onScheduledPrompt(text) });
+        sessionAgent = acp;
+        sessionReady = false;
+        // A model selection failure does not mean the stored conversation
+        // failed to resume. Retrying setup must keep the same session id.
+        await finishSessionSetup(acp, resumed.configOptions);
+        return acp;
+      }
     }
     const created = await withMcpServers((servers) => newSessionWhenRoutesReady(acp, { cwd: workspace, mcpServers: servers }));
     sessionId = created.sessionId;
     sessionAgent = acp;
     host.register(sessionId, { onUpdate, onPermission, onToolCall, onSteerDelivered, onGoalChanged, onTurnBoundary, onSubagent, onChildActivity, onExecSession, onAskUser, onCompaction: handleCompaction, onScheduledPrompt: ({ text }) => onScheduledPrompt(text) });
     onState({ sessionId });
-    await selectModel(acp, created.configOptions);
-    await registerClientTools();
-    await applyPermissions();
+    sessionReady = false;
+    await finishSessionSetup(acp, created.configOptions);
     return acp;
   };
 
@@ -1124,13 +1136,22 @@ export function createRabiEngine({
       if (routed) nextModel = routed.model;
       const modelChanged = Boolean(nextModel) && (nextModel !== model || (routed && routed.provider !== provider));
       const effortChanged = Boolean(nextEffort) && nextEffort !== effort;
+      const previous = { model, provider, effort };
       if (modelChanged) model = nextModel;
       if (modelChanged && routed) provider = routed.provider;
       if (effortChanged) effort = nextEffort;
       if (!sessionId || !sessionAgent) return;
-      if (modelChanged) await selectModel(sessionAgent);
-      else if (effortChanged) await selectEffort(sessionAgent);
-      if (nextPermissions) await applyPermissions();
+      try {
+        if (modelChanged) await selectModel(sessionAgent);
+        else if (effortChanged) await selectEffort(sessionAgent);
+        if (nextPermissions) await applyPermissions();
+      } catch (error) {
+        // The current route may still be unavailable during hot reload.
+        // Keep the previous settings so the next attempt really selects it.
+        ({ model, provider, effort } = previous);
+        sessionReady = false;
+        throw error;
+      }
     },
 
     /** Mid-turn input, delivered through rabi's own steering queue. */
