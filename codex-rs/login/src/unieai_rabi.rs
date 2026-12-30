@@ -311,9 +311,30 @@ pub(crate) async fn sync_rabi_account(
         &credentials.gateway_api_key,
     )
     .await?;
-    credentials.available_models = Some(models);
-    credentials.available_model_ids = None;
-    save_unieai_credentials(codex_home, &credentials)?;
+    // Another client may have logged in or out while the request was in
+    // flight. Never resurrect a key or overwrite the new account's catalog.
+    let Some(current) = crate::unieai::load_unieai_credentials(codex_home) else {
+        return Err(io::Error::other("Rabi account changed during model sync"));
+    };
+    if current.account != credentials.account
+        || current.studio_url != credentials.studio_url
+        || current.gateway_api_key != credentials.gateway_api_key
+    {
+        return Err(io::Error::other("Rabi account changed during model sync"));
+    }
+    // Another sync with the same key may have completed since our request
+    // started. Its saved list is newer than the snapshot we fetched against.
+    if current.models() != credentials.models() {
+        return Ok(current);
+    }
+    credentials = current;
+    if credentials.available_models.as_ref() != Some(&models)
+        || credentials.available_model_ids.is_some()
+    {
+        credentials.available_models = Some(models);
+        credentials.available_model_ids = None;
+        save_unieai_credentials(codex_home, &credentials)?;
+    }
     Ok(credentials)
 }
 

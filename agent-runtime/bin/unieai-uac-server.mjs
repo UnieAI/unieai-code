@@ -41,6 +41,7 @@ import {
   loadSelfHostedProviders,
   localProviderBaseUrl,
   prepareRabi,
+  replacementModel,
   routeModel,
   selfHostedKey,
   selfHostedKeyEnv,
@@ -316,16 +317,35 @@ await launchAppServer({
   // What this account can actually run: a model it does not offer (a config
   // written for another account — Studio's ids differ from Rabi's) becomes
   // its default, so the client shows the model the turns run on.
-  resolveModel: (model) => {
-    if (!model) return model;
+  resolveModel: async (model, provider, refreshCatalog) => {
+    if (provider && provider !== "unieai") return model;
+    // The Rust catalog owns syncing the saved Rabi entitlements. Reuse it
+    // before a turn, even when nobody has opened /model in this TUI.
+    const rabiLogin = loadCredentials().accountId.startsWith("rabi|");
+    const selfHosted = model && routeModel(model, loadSelfHostedProviders()).server;
+    if (rabiLogin && !selfHosted) {
+      await refreshCatalog().catch((error) => log("[rabi] model refresh:", error.message));
+    }
+    let account;
     try {
-      const account = writeAccount();
-      if (account.models.includes(model)) return model;
-      log(`[rabi] this account does not offer "${model}"; using ${account.defaultModel}`);
-      return account.defaultModel;
-    } catch {
+      account = writeAccount();
+    } catch (error) {
+      if (rabiLogin) throw error;
       return model;
     }
+    // The generated settings can also declare an explicit local default.
+    // For a Rabi login, only advertised gateway ids and configured local
+    // models are eligible; an empty entitlement list must stay empty.
+    const listed = rabiLogin
+      ? [
+          ...loadCredentials().models.map((entry) => entry.id),
+          ...account.selfHosted.flatMap((server) => server.models.map((entry) => `${server.id}/${entry.id}`)),
+        ]
+      : account.models;
+    const chosen = replacementModel(model, listed) ?? replacementModel(account.defaultModel, listed) ?? listed[0];
+    if (!chosen) throw new Error("No models are available for this account. Open /model after updating your model access.");
+    if (model && model !== chosen) log(`[rabi] this account does not offer "${model}"; using ${chosen}`);
+    return chosen;
   },
   buildEngine: ({ cwd, model, modelProvider, sandboxMode: _mode, oneShot, variant, readConfig, probeMcpServer, ...callbacks }) => {
     // The user's `[mcp_servers]` and Studio's (knowledge bases, SQL, skills),

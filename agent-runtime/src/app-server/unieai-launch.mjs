@@ -71,7 +71,9 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     threadStore,
     defaultModel,
     threadMode,
-    resolveModel,
+    resolveModel: (model, provider) => resolveModel
+      ? resolveModel(model, provider, () => forwarder.forward("model/list", { modelProvider: "unieai" }))
+      : model,
     // The server is this client's: when the client goes, so does it, unless
     // another connects first (an engine switch or an update relaunches the
     // client within seconds). Left running, it would serve the next client

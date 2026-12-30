@@ -824,32 +824,27 @@ export function createRabiEngine({
 
   const selectModelOnly = async (acp) => {
     if (!model) return;
-    if (provider !== RABI_PROVIDER_ID) {
-      // rabi reloads settings.yaml on its own schedule: the provider just
-      // declared may not be offered yet. Wait for it; never fall back.
-      // Re-setting the current model is how ACP hands back the current list.
-      let options = configOptions;
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const value = findModelOption(options, model, provider);
-        if (value) {
+    // The settings file may just have changed (a newly added or renamed
+    // gateway model, or a local provider). Wait for the ACP catalog to
+    // catch up before sending a prompt; using the old default can yield 403.
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const value = findModelOption(configOptions ?? [], model, provider);
+      if (value) {
+        if (configOptions?.find((entry) => entry?.id === "model")?.currentValue !== value) {
           await setOption(acp, "model", value);
-          return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        const current = options?.find((option) => option?.id === "model")?.currentValue;
-        if (current) {
-          const refreshed = await setOption(acp, "model", current).catch(() => null);
-          options = refreshed?.configOptions ?? options;
-        }
+        return;
       }
-      throw new AcpError(`${provider} does not offer the model "${model}"`);
+      const target = JSON.stringify([provider, model]);
+      // The requested model may already be registered even when the ACP
+      // option snapshot is old. A rejected selection is safe to retry.
+      const selected = await setOption(acp, "model", target).catch(() => null);
+      if (selected?.configOptions?.find((entry) => entry?.id === "model")?.currentValue === target) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const current = configOptions?.find((entry) => entry?.id === "model")?.currentValue;
+      if (current) await setOption(acp, "model", current).catch(() => null);
     }
-    const value = findModelOption(configOptions, model, provider);
-    if (value) {
-      if (configOptions?.find((entry) => entry?.id === "model")?.currentValue !== value) await setOption(acp, "model", value);
-    } else {
-      onLog(`rabi offers no model "${model}"; using its default`);
-    }
+    throw new AcpError(`${provider} does not offer the model "${model}". Open /model to choose an available model.`);
   };
 
   // Client tool calls still waiting on the client. An interrupt ends them:

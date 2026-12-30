@@ -179,6 +179,9 @@ impl CatalogRequestProcessor {
         &self,
         params: ModelListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.model_catalog
+            .refresh_rabi_models(params.model_provider.as_deref())
+            .await;
         let (active_config, active_models_manager) = self
             .model_catalog
             .current()

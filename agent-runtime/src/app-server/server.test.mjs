@@ -82,6 +82,36 @@ test("a turn answers immediately and reports progress as notifications", async (
   assert.equal(methods.at(-1), "thread/status/changed", "and the thread goes back to idle");
 });
 
+test("a reused thread resolves a renamed gateway model before its next turn", async () => {
+  const old = "UNAI-DeepSeek-V4.1-Flash-1017";
+  const stable = "UNAI-DeepSeek-V4.1-Flash";
+  let available = old;
+  const used = [];
+  const emitted = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: old,
+    resolveModel: async (model) => model === old ? available : model,
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => { if (changed) model = changed; },
+      send: async () => { used.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit: (method, params) => emitted.push([method, params]) };
+  const started = await h["thread/start"]({ model: old }, ctx);
+  await h["turn/start"]({ threadId: started.thread.id, input: "first" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  available = stable;
+  await h["turn/start"]({ threadId: started.thread.id, model: old, input: "second" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(used, [old, stable]);
+  assert.equal(emitted.find(([method]) => method === "thread/settings/updated")?.[1].threadSettings.model, stable);
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.model, stable);
+  const next = await h["thread/start"]({}, ctx);
+  assert.equal(next.model, stable, "a new window no longer inherits the daemon's retired default");
+});
+
 test("the thread preview is the first thing the user asked", async () => {
   const engine = fakeEngine();
   const h = createHandlers({ createEngineFor: engine.factory, codexHome: "/h" });

@@ -825,14 +825,24 @@ export function pickVisionModel(catalog, defaultModel) {
   return [...candidates].sort((a, b) => score(b) - score(a))[0];
 }
 
+/** The same catalog model, or its stable alias if a release suffix was removed. */
+export function replacementModel(model, listed) {
+  if (!model) return null;
+  if (listed.includes(model)) return model;
+  // Platform model ids can lose a dated release suffix when promoted to a
+  // stable alias. Prefer that exact alias over a different model family.
+  const stable = model.replace(/-\d{4}$/, "");
+  return stable !== model && listed.includes(stable) ? stable : null;
+}
+
 /**
  * An explicit choice wins; the TUI's configured model only when the gateway
  * serves it (config.toml may name a model from another provider).
  */
 export function pickDefaultModel({ explicit, configured, listed }) {
   if (explicit) return explicit;
-  if (configured && (listed.length === 0 || listed.includes(configured))) return configured;
-  return listed[0] ?? configured ?? null;
+  if (configured && listed.length === 0) return configured;
+  return replacementModel(configured, listed) ?? listed[0] ?? configured ?? null;
 }
 
 /** rabi's credential store: refs by env-var name, reloaded on change. */

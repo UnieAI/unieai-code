@@ -456,3 +456,91 @@ async fn catalog_reload_recovers_original_project_after_startup_fallback() -> an
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn rabi_catalog_refresh_replaces_a_retired_model_without_restarting() -> anyhow::Result<()> {
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::header;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+
+    let home = tempdir()?;
+    let project = tempdir()?;
+    let server = MockServer::start().await;
+    let old_model = "UNAI-DeepSeek-V4.1-Flash-1017";
+    let stable_model = "UNAI-DeepSeek-V4.1-Flash";
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = 'unieai'\n",
+    )?;
+    std::fs::write(
+        home.path().join("unieai.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "account": "rabi",
+            "studio_url": server.uri(),
+            "access_token": "",
+            "refresh_token": "",
+            "expires_at": i64::MAX,
+            "gateway_base_url": format!("{}/api/desktop/v1", server.uri()),
+            "gateway_api_key": "test-desktop-key",
+            "available_models": [{"id": old_model}],
+        }))?,
+    )?;
+    Mock::given(method("GET"))
+        .and(path("/api/desktop/models"))
+        .and(header("authorization", "Bearer test-desktop-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "models": [{"value": stable_model, "label": "DeepSeek-V4.1-Flash"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let manager = crate::config_manager::ConfigManager::without_managed_config_for_tests(
+        home.path().to_path_buf(),
+    );
+    let cwd = project.path().to_path_buf();
+    let config = Arc::new(manager.load_startup_config(Some(cwd.clone())).await?.config);
+    let auth = codex_login::AuthManager::shared_from_config(
+        config.as_ref(),
+        /*enable_codex_api_key_env*/ false,
+    )
+    .await?;
+    let catalog = ModelCatalog::new(
+        manager,
+        Some(cwd),
+        Arc::clone(&config),
+        test_thread_manager(&config, /*models_manager*/ None, auth),
+    );
+    let models = catalog.list_models(RefreshStrategy::Offline).await?;
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![old_model]
+    );
+
+    catalog.refresh_rabi_models(Some("unieai")).await;
+    let models = catalog.list_models(RefreshStrategy::Offline).await?;
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![stable_model]
+    );
+    // A second picker read immediately after a turn does not issue another
+    // HTTP request, and its catalog is still the new one.
+    catalog.refresh_rabi_models(Some("unieai")).await;
+    assert_eq!(
+        codex_login::unieai::load_unieai_credentials(home.path())
+            .expect("saved credentials")
+            .models()[0]
+            .id,
+        stable_model
+    );
+    Ok(())
+}
