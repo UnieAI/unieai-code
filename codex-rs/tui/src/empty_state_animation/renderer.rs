@@ -40,7 +40,7 @@ pub(super) struct Renderer {
     depth: Vec<f32>,
     colors: Vec<u32>,
     cells: Vec<Cell>,
-    pose: Option<([usize; 2], [f64; 2], f64, Lighting)>,
+    pose: Option<([usize; 2], [f64; 2], f64, usize, Lighting)>,
 }
 
 impl Default for Renderer {
@@ -103,7 +103,13 @@ impl Renderer {
             scale_y *= fit / pixels_per_y;
         }
         // Editing a draft repeatedly requests the same settled projection.
-        let pose = ([columns, rows], [scale_x, scale_y], phase, light.clone());
+        let pose = (
+            [columns, rows],
+            [scale_x, scale_y],
+            phase,
+            mark,
+            light.clone(),
+        );
         if self.pose.as_ref() == Some(&pose) {
             return &self.cells[..rows * columns];
         }

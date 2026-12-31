@@ -1151,7 +1151,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     }
     let list = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     assert!(list.contains("Team gateway"));
-    assert!(list.contains("Default for new chats: openai"));
+    assert!(list.contains("Default for new chats: unieai"));
     server.shutdown().await?;
     Ok(())
 }

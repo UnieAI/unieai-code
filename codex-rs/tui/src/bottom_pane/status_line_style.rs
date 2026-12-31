@@ -46,6 +46,7 @@ pub(crate) enum StatusLineAccent {
     Thread,
     #[serde(rename = "status-progress")]
     Progress,
+    #[serde(rename = "status-update")]
     Update,
 }
 

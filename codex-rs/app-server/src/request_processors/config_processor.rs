@@ -1163,6 +1163,10 @@ mod tests {
     #[tokio::test]
     async fn repeated_feature_sync_finishes_user_reload_after_mcp_refresh() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
+        std::fs::write(
+            home.path().join("config.toml"),
+            "model_provider = 'openai'\n",
+        )?;
         let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
         let initial = manager.load_non_project_config().await?;
         let threads = Arc::new(
@@ -1179,7 +1183,7 @@ mod tests {
             .unwrap();
         std::fs::write(
             home.path().join("config.toml"),
-            "[auto_review]\npolicy = 'new user fallback'",
+            "model_provider = 'openai'\n[auto_review]\npolicy = 'new user fallback'",
         )?;
         reload_user_config(&manager, &threads).await;
 
@@ -1215,7 +1219,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
         let user_config = home.path().join("config.toml");
-        let opt_out = "[features]\nmcp_2026_07_28 = false";
+        let opt_out = "model_provider = 'openai'\n[features]\nmcp_2026_07_28 = false";
         std::fs::write(&user_config, opt_out)?;
         let mut initial = manager.load_non_project_config().await?;
         // Only Guardian reads this requirements file, so local reloads can still succeed.

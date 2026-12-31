@@ -466,7 +466,7 @@ async fn broken_selection_requires_explicit_repair() {
     assert!(
         error
             .to_string()
-            .contains("codex app-server daemon update --from-cli")
+            .contains("unieai app-server daemon update --from-cli")
     );
     let start_error = daemon.start(&BTreeMap::new()).await.unwrap_err();
     assert_eq!(start_error.failure_reason(), "install");

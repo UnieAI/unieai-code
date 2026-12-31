@@ -2923,7 +2923,7 @@ async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -
     app.local_settings.tui.animations = false;
     std::fs::write(
         &app.local_settings.user_config_path,
-        "[features]\ntui_workspace = true\n[tui]\nanimations = false\n",
+        "model_provider = \"openai\"\n[features]\ntui_workspace = true\n[tui]\nanimations = false\n",
     )?;
     app.config.features.enable(Feature::TuiWorkspace)?;
     let mut tui = crate::tui::test_support::make_test_tui_with_size(Size::new(
@@ -3146,7 +3146,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     app.local_settings.tui.close_command_center_on_chat_switch = true;
     std::fs::write(
         &app.local_settings.user_config_path,
-        "thread_unload_delay_secs = 0\n",
+        "model_provider = \"openai\"\nthread_unload_delay_secs = 0\n",
     )?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
         app.chat_widget.config_ref(),
@@ -4261,7 +4261,7 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
-        "[tui]\nresume_cwd = \"current\"\n",
+        "model_provider = \"openai\"\n[tui]\nresume_cwd = \"current\"\n",
     )?;
     for cwd in [test_path_buf("/"), app.config.cwd.to_path_buf()] {
         crate::legacy_core::config::set_project_trust_level(

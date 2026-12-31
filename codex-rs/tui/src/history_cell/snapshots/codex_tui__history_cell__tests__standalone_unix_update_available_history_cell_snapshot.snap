@@ -4,8 +4,8 @@ expression: rendered
 ---
 ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ✨ Update available! 0.0.22-dev-uc0.5.0-ac0.4.0 -> 9.9.9                                                   │
-│ Run sh -c 'curl -fsSL https://raw.githubusercontent.com/UnieAI/Unieai-Code-Publish/main/install.sh | sh'   │
-│ to update.                                                                                                 │
+│ Run sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/UnieAI/Unieai-Code-Publish/main/install.sh) && │
+│ CODEX_NON_INTERACTIVE=1 eval "$s"' to update.                                                              │
 │                                                                                                            │
 │ See full release notes:                                                                                    │
 │ https://github.com/UnieAI/Unieai-Code-Publish/releases/latest                                              │

@@ -55,7 +55,7 @@ async fn embedded_registration_respects_account_update_opt_out(
     std::fs::write(
         home.path().join("config.toml"),
         format!(
-            "chatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'\n",
+            "model_provider = 'openai'\nchatgpt_base_url = '{}/backend-api/'\ncli_auth_credentials_store = 'file'\n",
             backend.uri()
         ),
     )?;

@@ -575,7 +575,7 @@ mod tests {
                 feedback_to_openai: true,
                 no_remote_relay: true,
             }),
-            vec!["app", "voice", "rc", "apps", "feedback"]
+            vec!["app", "voice", "dot", "rc", "apps", "feedback"]
         );
     }
 
@@ -589,8 +589,20 @@ mod tests {
                 no_remote_relay: true,
             }),
             vec![
-                "approve", "memories", "hooks", "review", "app", "plan", "voice", "side", "btw",
-                "rc", "apps", "plugins",
+                "approve",
+                "memories",
+                "hooks",
+                "review",
+                "app",
+                "plan",
+                "voice",
+                "persistent",
+                "dot",
+                "side",
+                "btw",
+                "rc",
+                "apps",
+                "plugins",
             ]
         );
     }

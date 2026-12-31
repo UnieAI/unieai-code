@@ -718,6 +718,7 @@ async fn search_mcp_preference_uses_effective_thread_settings() -> Result<()> {
     std::fs::write(
         tmp.path().join(CONFIG_TOML_FILE),
         r#"
+model_provider = "openai"
 tools.web_search.allowed_domains = ["example.org"]
 openai_base_url = "https://example.org"
 chatgpt_base_url = "https://chatgpt.com/backend-api"

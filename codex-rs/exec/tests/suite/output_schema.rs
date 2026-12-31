@@ -25,7 +25,7 @@ fn exec_review_rejects_output_schema() -> anyhow::Result<()> {
         .lines()
         .find(|line| line.starts_with("Error: "))
         .expect("expected a CLI error");
-    insta::assert_snapshot!(error, @"Error: --output-schema is not supported with `codex exec review`. Use `codex exec --output-schema` with a review prompt instead.");
+    insta::assert_snapshot!(error, @"Error: --output-schema is not supported with `unieai exec review`. Use `unieai exec --output-schema` with a review prompt instead.");
 
     test.cmd()
         .args([

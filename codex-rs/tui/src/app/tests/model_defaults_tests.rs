@@ -853,7 +853,7 @@ async fn model_default_saves_report_server_outcomes_and_target_server_profile() 
         let base_path = server_home.path().join("config.toml");
         let profile_path = server_home.path().join("work.config.toml");
         let endpoint = "https://server.example.test/v1";
-        let base = format!("openai_base_url = '{endpoint}'\n");
+        let base = format!("model_provider = 'openai'\nopenai_base_url = '{endpoint}'\n");
         std::fs::write(&base_path, &base)?;
         std::fs::write(&profile_path, "")?;
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();

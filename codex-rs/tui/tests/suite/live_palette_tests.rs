@@ -124,7 +124,7 @@ fn orca_screen_transition_retires_the_previous_query() -> Result<()> {
     terminal.write_input(b"\x1b")?;
     terminal.wait_for_screen("Theme")?;
     terminal.write_input(b"\x1b")?;
-    terminal.wait_for_screen("Ask Codex")?;
+    terminal.wait_for_screen("Ask UnieAI Code")?;
     terminal.write_input(b"new draft")?;
     terminal.wait_for_screen("new draft")?;
     terminal.write_input(b"\x07")?;
@@ -411,7 +411,7 @@ fn verify_timeout_and_exit(shortcut: &[u8], message: &str) -> Result<()> {
 
     // Clear the draft with Ctrl+U so Ctrl+D quits even while MCP servers are starting.
     terminal.write_input(b"\x15")?;
-    terminal.wait_for_screen("Ask Codex to do anything")?;
+    terminal.wait_for_screen("Ask UnieAI Code to do anything")?;
     terminal.output.clear();
     terminal.write_input(b"\x04")?;
     terminal.wait_for_exit_query(b"\x1b[?30000$p", Instant::now() + STARTUP_TIMEOUT)?;

@@ -358,7 +358,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
     } = cli;
     if output_schema_path.is_some() && matches!(command, Some(ExecCommand::Review(_))) {
         anyhow::bail!(
-            "--output-schema is not supported with `unieai exec review`. Use `codex exec --output-schema` with a review prompt instead."
+            "--output-schema is not supported with `unieai exec review`. Use `unieai exec --output-schema` with a review prompt instead."
         );
     }
     if cyber_access_program.is_some() {

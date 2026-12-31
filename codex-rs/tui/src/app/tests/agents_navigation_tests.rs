@@ -534,7 +534,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                     let (mut app, mut events, _ops) = Box::pin(make_test_app_with_channels()).await;
                     std::fs::write(
                         app.local_settings.user_config_path.as_path(),
-                        "[tui]\nresume_cwd = \"session\"\n",
+                        "model_provider = \"openai\"\n[tui]\nresume_cwd = \"session\"\n",
                     )?;
                     app.cli_kv_overrides.push((
                         "projects".into(),

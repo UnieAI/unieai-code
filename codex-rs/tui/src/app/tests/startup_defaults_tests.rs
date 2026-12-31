@@ -1257,6 +1257,7 @@ async fn startup_with_server_defaults() -> Result<()> {
         "model = \"server-model\"\nmodel_reasoning_effort = \"high\"\n",
     )?;
     crate::test_support::pin_openai_provider(client_home.path());
+    crate::test_support::pin_openai_provider(server_home.path());
     let config = ConfigBuilder::default()
         .codex_home(client_home.path().to_path_buf())
         .loader_overrides(LoaderOverrides::without_managed_config_for_tests())

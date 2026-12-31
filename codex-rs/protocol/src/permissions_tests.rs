@@ -1219,7 +1219,10 @@ fn metadata_walk_distinguishes_repeated_links_from_cycles() -> std::io::Result<(
     symlink_dir(Path::new("cycle-hop"), &link)?;
     symlink_dir(Path::new("pivot/../.codex/child"), &hop)?;
     let roots = native()?.writable_roots;
-    assert_eq!(roots[0].read_only_subpaths, vec![link]);
+    assert_eq!(
+        roots[0].read_only_subpaths,
+        vec![link, root.join(".unieai")]
+    );
     assert!(roots[0].protected_entries.contains(&hop));
     assert!(roots[0].protected_entries.contains(&pivot));
     Ok(())

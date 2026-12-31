@@ -98,7 +98,7 @@ async fn package_update_runs_outside_the_project() -> anyhow::Result<()> {
         .assert()
         .failure()
         .stderr(contains("CLI update succeeded"))
-        .stderr(contains("codex app-server daemon update"))
+        .stderr(contains("unieai app-server daemon update"))
         .stderr(contains("/daemon"))
         .stderr(contains("codex app-server daemon start"));
     Ok(())

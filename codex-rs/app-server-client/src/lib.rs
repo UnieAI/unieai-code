@@ -979,6 +979,12 @@ mod tests {
         enabled_features: &[Feature],
     ) -> TestClient {
         let codex_home = TempDir::new().expect("temp dir");
+        // The unieai provider has no models without a Studio sign-in.
+        std::fs::write(
+            codex_home.path().join("config.toml"),
+            "model_provider = \"openai\"\n",
+        )
+        .expect("write test config");
         let mut config = build_test_config_for_codex_home(codex_home.path()).await;
         for &feature in enabled_features {
             config.features.enable(feature).unwrap();

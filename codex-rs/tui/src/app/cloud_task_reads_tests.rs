@@ -24,6 +24,7 @@ async fn cloud_task_reads_require_both_a_device_selection_and_a_retained_message
             ThreadHistoryMode::Legacy => create_fake_rollout,
         };
         let home = tempfile::tempdir()?;
+        crate::test_support::pin_openai_provider(home.path());
         let config = ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
             .build()
