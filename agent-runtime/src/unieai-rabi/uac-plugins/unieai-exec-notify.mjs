@@ -35,7 +35,7 @@ import { isLiveAgent, pluginNotice, positiveInt } from "./unieai-loop-common.mjs
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-exec-notify";
-export const inject = ["systemPrompt", "agents"];
+export const inject = ["systemPrompt"];
 
 export const DEFAULTS = Object.freeze({
   noticeOutputTokens: 2_000,
@@ -139,15 +139,17 @@ export function apply(ctx, rawConfig = {}) {
     // session then throws `cannot append outside a SessionStore` and takes
     // rabi down with it. An agent that is no longer live has no one to tell.
     if (!isLive(agent)) return;
-    const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
-    const notice = pluginNotice(name, MESSAGES.finished(texts), summary);
+    const id = agent?.id;
     // The liveness check is not a lock: the agent can still be torn down
-    // between it and the append. A failed append is not worth a crash.
+    // between it and the append. A failed append is not worth a crash, and
+    // reading the agent's own state goes in the same try for the same reason.
     try {
+      const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
+      const notice = pluginNotice(name, MESSAGES.finished(texts), summary);
       if (agent.status === "idle" && idleDelivery === "wakeup") agent.followup(notice);
       else agent.inject(notice);
     } catch (error) {
-      ctx.logger?.warn?.(`${name}: could not tell session ${agent.id} about its finished command: ${error?.message ?? error}`);
+      ctx.logger?.warn?.(`${name}: could not tell session ${id} about its finished command: ${error?.message ?? error}`);
     }
   };
 
