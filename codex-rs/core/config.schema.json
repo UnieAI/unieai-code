@@ -117,7 +117,7 @@
       "description": "Analytics settings loaded from config.toml. Fields are optional so we can apply defaults.",
       "properties": {
         "enabled": {
-          "description": "When `false`, disables OpenAI analytics across Codex product surfaces in this profile. Custom OTLP metrics exporters remain enabled; set `otel.metrics_exporter = \"none\"` to disable them.",
+          "description": "When `false`, disables OpenAI analytics across UnieAI product surfaces in this profile. Custom OTLP metrics exporters remain enabled; set `otel.metrics_exporter = \"none\"` to disable them.",
           "type": "boolean"
         }
       },
@@ -153,7 +153,7 @@
         },
         "enabled": {
           "default": true,
-          "description": "When `false`, Codex does not surface this app.",
+          "description": "When `false`, UnieAI does not surface this app.",
           "type": "boolean"
         },
         "links": {
@@ -379,7 +379,7 @@
       "type": "object"
     },
     "AuthCredentialsStoreMode": {
-      "description": "Determine where Codex should store CLI auth credentials.",
+      "description": "Determine where UnieAI should store CLI auth credentials.",
       "oneOf": [
         {
           "description": "Persist credentials in CODEX_HOME/auth.json.",
@@ -1474,6 +1474,12 @@
             "send_message_to_user_async": {
               "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
             },
+            "session_mesh": {
+              "$ref": "#/definitions/FeatureToml_for_SessionMeshConfigToml"
+            },
+            "session_mesh_tasks": {
+              "type": "boolean"
+            },
             "shell_snapshot": {
               "type": "boolean"
             },
@@ -1985,7 +1991,7 @@
     },
     "ExternalConfigMigrationPrompts": {
       "additionalProperties": false,
-      "description": "Settings for notices we display to users via the tui and app-server clients (primarily the Codex IDE extension). NOTE: these are different from notifications - notices are warnings, NUX screens, acknowledgements, etc.",
+      "description": "Settings for notices we display to users via the tui and app-server clients (primarily the UnieAI IDE extension). NOTE: these are different from notifications - notices are warnings, NUX screens, acknowledgements, etc.",
       "properties": {
         "home": {
           "description": "Tracks whether home-level external config migration prompts are hidden.",
@@ -2156,6 +2162,16 @@
         }
       ]
     },
+    "FeatureToml_for_SessionMeshConfigToml": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/definitions/SessionMeshConfigToml"
+        }
+      ]
+    },
     "FeatureToml_for_SleepToolConfigToml": {
       "anyOf": [
         {
@@ -2182,6 +2198,14 @@
         "enabled": {
           "description": "When `false`, disables feedback uploads and background Guardian review retention. Explicit local exports remain available.",
           "type": "boolean"
+        },
+        "webhook_token": {
+          "description": "Optional shared secret sent as `token` in the webhook JSON body so the receiver can reject unauthorized writes.",
+          "type": "string"
+        },
+        "webhook_url": {
+          "description": "When set, feedback is POSTed as JSON to this URL (e.g. a Google Apps Script web app) instead of the built-in Sentry upload.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -2448,27 +2472,28 @@
       "type": "object"
     },
     "GranularApprovalConfig": {
+      "description": "Per-category control over which approval prompts may reach the user.\n\nEach field selects between exactly two outcomes for its category:\n\n* `true` — the request is **shown to the user** as an approval prompt. * `false` — the request is **rejected automatically**, without being shown.\n\nThere is deliberately no third \"approve automatically\" outcome here, so a field being `true` does not mean the underlying action is permitted; it means you will be asked about it. Running without prompts is [`AskForApproval::Never`], which declines to ask and returns the failure to the model instead.\n\nEach field also accepts a `prompt_on_*` alias in configuration, which reads the way the flag actually behaves. The original names remain the serialized form so existing configs and protocol clients keep working.",
       "properties": {
         "mcp_elicitations": {
-          "description": "Whether to allow MCP elicitation prompts.",
+          "description": "Prompt on MCP elicitations. When `false`, elicitations are refused rather than raised.",
           "type": "boolean"
         },
         "request_permissions": {
           "default": false,
-          "description": "Whether to allow prompts triggered by the `request_permissions` tool.",
+          "description": "Prompt when the `request_permissions` tool asks to widen access. When `false`, the request is refused rather than raised.",
           "type": "boolean"
         },
         "rules": {
-          "description": "Whether to allow prompts triggered by execpolicy `prompt` rules.",
+          "description": "Prompt when an execpolicy `prompt` rule matches. When `false`, matching commands are refused rather than raised.",
           "type": "boolean"
         },
         "sandbox_approval": {
-          "description": "Whether to allow sandbox escalation approval requests, including inline `with_additional_permissions` and `require_escalated` requests. Dangerous commands can still request approval within existing permissions.",
+          "description": "Prompt on sandbox escalation requests, including inline `with_additional_permissions` and `require_escalated` requests. When `false`, those requests are refused rather than raised. Dangerous commands can still request approval within existing permissions.",
           "type": "boolean"
         },
         "skill_approval": {
           "default": false,
-          "description": "Whether to allow approval prompts triggered by skill script execution.",
+          "description": "Prompt before running a skill script. When `false`, skill scripts are refused rather than raised.",
           "type": "boolean"
         }
       },
@@ -3215,12 +3240,12 @@
         },
         "last_revision": {
           "default": null,
-          "description": "Git revision Codex last successfully activated for this marketplace.",
+          "description": "Git revision UnieAI last successfully activated for this marketplace.",
           "type": "string"
         },
         "last_updated": {
           "default": null,
-          "description": "Last time Codex successfully added or refreshed this marketplace.",
+          "description": "Last time UnieAI successfully added or refreshed this marketplace.",
           "type": "string"
         },
         "ref": {
@@ -3381,7 +3406,7 @@
     },
     "McpServerOAuthConfig": {
       "additionalProperties": false,
-      "description": "Client settings for MCP OAuth login or enterprise token exchange.",
+      "description": "OAuth client settings used when UnieAI launches an MCP OAuth flow.",
       "properties": {
         "authorization_server_issuer": {
           "description": "Expected resource authorization server issuer for EMA token exchange.",
@@ -3513,7 +3538,7 @@
           "type": "integer"
         },
         "min_rate_limit_remaining_percent": {
-          "description": "Minimum remaining percentage required in Codex rate-limit windows before memory startup runs.",
+          "description": "Minimum remaining percentage required in UnieAI rate-limit windows before memory startup runs.",
           "format": "int64",
           "maximum": 100.0,
           "minimum": 0.0,
@@ -3752,6 +3777,10 @@
           "default": "",
           "description": "Friendly display name.",
           "type": "string"
+        },
+        "namespace_tools": {
+          "description": "Whether this provider understands namespaced tools (`{\"type\":\"namespace\"}`).\n\nThat shape is an OpenAI-backend extension, not part of the public Responses API, so a gateway that implements the published spec will advertise the namespace to the model and then reject every call into it — the tools inside look available and are not. Set this to `false` for such gateways and the tools are offered individually instead.\n\nDefaults to `true`, matching the historical behaviour.",
+          "type": "boolean"
         },
         "project_id": {
           "description": "Google Cloud project ID for the built-in GCP provider. Takes precedence over `GOOGLE_CLOUD_PROJECT` when deriving the Vertex AI endpoint.",
@@ -4296,7 +4325,7 @@
           "description": "Tracks scopes where external config migration prompts should be suppressed."
         },
         "fast_default_opt_out": {
-          "description": "Tracks whether the user opted out of Codex-managed fast defaults.",
+          "description": "Tracks whether the user opted out of UnieAI-managed fast defaults.",
           "type": "boolean"
         },
         "hide_full_access_warning": {
@@ -4396,14 +4425,14 @@
       "description": "Local MCP OAuth credential storage policy.",
       "oneOf": [
         {
-          "description": "Prefer `Keyring` and use `File` when keyring storage is unavailable. Once an MCP client loads credentials from one store, that client keeps the resolved store for its lifetime so refreshes cannot switch to a possibly stale credential source. Credentials stored in the keyring will only be readable by Codex unless the user explicitly grants access via OS-level keyring access.",
+          "description": "Prefer `Keyring` and use `File` when keyring storage is unavailable. Once an MCP client loads credentials from one store, that client keeps the resolved store for its lifetime so refreshes cannot switch to a possibly stale credential source. Credentials stored in the keyring will only be readable by UnieAI unless the user explicitly grants access via OS-level keyring access.",
           "enum": [
             "auto"
           ],
           "type": "string"
         },
         {
-          "description": "CODEX_HOME/.credentials.json This file will be readable to Codex and other applications running as the same user.",
+          "description": "CODEX_HOME/.credentials.json This file will be readable to UnieAI and other applications running as the same user.",
           "enum": [
             "file"
           ],
@@ -5268,7 +5297,7 @@
       "description": "Working directory to use when resuming or forking a session.",
       "oneOf": [
         {
-          "description": "Use the directory where Codex was launched.",
+          "description": "Use the directory where UnieAI was launched.",
           "enum": [
             "current"
           ],
@@ -5453,6 +5482,60 @@
         "subagents": {
           "description": "Allow spawned subagents to use the tool independently of `root_agent` and the model catalog. Defaults to false.",
           "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SessionMeshAcceptToml": {
+      "description": "What this session lets other sessions on the machine do to it.",
+      "oneOf": [
+        {
+          "description": "Reachable: peers may message this session, subject to hop and rate limits.",
+          "enum": [
+            "open"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Unreachable. No socket is bound and no registry row is published, so the session is neither listed nor addressable — the same state as having the feature off, chosen per session rather than globally.",
+          "enum": [
+            "closed"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "SessionMeshConfigToml": {
+      "additionalProperties": false,
+      "properties": {
+        "accept": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SessionMeshAcceptToml"
+            }
+          ],
+          "description": "Whether this session can be reached by other sessions at all."
+        },
+        "allow_peer_turn_start": {
+          "description": "Whether a peer's message may start a turn here.\n\nSeparate from `accept` because the two answer different questions: `accept` is \"can they reach me\", this is \"can they make me work\". Turning it off keeps discovery and the inbox while removing the only way a peer can spend your tokens.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_hops": {
+          "description": "How many times a message may be relayed without a user taking part before it can no longer start a turn (it is still delivered, queued). Stops two sessions from answering each other forever.",
+          "format": "uint32",
+          "maximum": 16.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "trigger_turn_min_interval_ms": {
+          "description": "Minimum gap between turn-starting deliveries from one peer, in milliseconds. A message arriving sooner waits out the gap (up to 10 seconds) and then starts its turn; beyond that it is queued. Never dropped.",
+          "format": "uint64",
+          "maximum": 3600000.0,
+          "minimum": 0.0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -5716,6 +5799,12 @@
           "maxLength": 2000,
           "type": "string"
         },
+        "auto_compact_retain_tokens": {
+          "description": "Approximate token budget of the most recent user history to keep verbatim in a summarize compaction. When unset, the default retain budget is used.",
+          "format": "int64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
         "context_window_as_tool_output": {
           "description": "Render the context window and its hints as an agent.thread_hint tool output.",
           "type": "boolean"
@@ -5920,6 +6009,16 @@
       "additionalProperties": false,
       "description": "Collection of settings that are specific to the TUI.",
       "properties": {
+        "agent_tree": {
+          "default": false,
+          "description": "Show the resident todo / subagent panel under the composer (UnieAI). Defaults to `false`, which matches upstream Codex: the plan appears as an \"Updated Plan\" card in the transcript, and subagents are reached with `/agent` and the agent navigation keys. `/tasks` works either way.",
+          "type": "boolean"
+        },
+        "agent_tree_show_finished": {
+          "default": false,
+          "description": "Keep finished subagents on the resident agent tree under the composer. Defaults to `false`: the tree shows only running work, work waiting on you, and failures you have not seen, and finished work is listed in `/tasks`. Set to `true` for the earlier panel, where a subagent stayed until its thread closed.",
+          "type": "boolean"
+        },
         "agents_overview_grouping": {
           "allOf": [
             {
@@ -6419,7 +6518,7 @@
         },
         "terminal_resize_reflow_max_rows": {
           "default": null,
-          "description": "Trim terminal resize-reflow replay to the most recent rendered terminal rows when the transcript exceeds this cap. Omit to use Codex's terminal-specific default. Set to `0` to keep all rendered rows.",
+          "description": "Trim terminal resize-reflow replay to the most recent rendered terminal rows when the transcript exceeds this cap. Omit to use UnieAI's terminal-specific default. Set to `0` to keep all rendered rows.",
           "format": "uint",
           "minimum": 0.0,
           "type": "integer"
@@ -8607,7 +8706,7 @@
           "$ref": "#/definitions/AnalyticsConfigToml"
         }
       ],
-      "description": "When `enabled` is `false`, disables OpenAI analytics across Codex product surfaces on this machine. Custom OTLP metrics exporters are controlled by `otel.metrics_exporter`. When unset, the default depends on the client."
+      "description": "When `enabled` is `false`, disables OpenAI analytics across UnieAI product surfaces on this machine. Custom OTLP metrics exporters are controlled by `otel.metrics_exporter`. When unset, the default depends on the client."
     },
     "approval_policy": {
       "allOf": [
@@ -8635,7 +8734,7 @@
       "description": "Settings for app-specific controls."
     },
     "apps_mcp_product_sku": {
-      "description": "Optional product SKU forwarded on host-owned Codex Apps MCP requests.",
+      "description": "Optional product SKU forwarded on host-owned UnieAI Apps MCP requests.",
       "type": "string"
     },
     "audio": {
@@ -8670,7 +8769,7 @@
       "type": "string"
     },
     "check_for_update_on_startup": {
-      "description": "When `true`, checks for Codex updates on startup and surfaces update prompts. Set to `false` only if your Codex updates are centrally managed. Defaults to `true`.",
+      "description": "When `true`, checks for UnieAI updates on startup and surfaces update prompts. Set to `false` only if your UnieAI updates are centrally managed. Defaults to `true`.",
       "type": "boolean"
     },
     "cli_auth_credentials_store": {
@@ -8680,7 +8779,7 @@
         }
       ],
       "default": null,
-      "description": "Preferred backend for storing CLI auth credentials. file (default): Use a file in the Codex home directory. keyring: Use an OS-specific keyring service. auto: Use the keyring if available, otherwise use a file."
+      "description": "Preferred backend for storing CLI auth credentials. file (default): Use a file in the UnieAI home directory. keyring: Use an OS-specific keyring service. auto: Use the keyring if available, otherwise use a file."
     },
     "cloud": {
       "allOf": [
@@ -9420,6 +9519,12 @@
         "send_message_to_user_async": {
           "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
         },
+        "session_mesh": {
+          "$ref": "#/definitions/FeatureToml_for_SessionMeshConfigToml"
+        },
+        "session_mesh_tasks": {
+          "type": "boolean"
+        },
         "shell_snapshot": {
           "type": "boolean"
         },
@@ -9618,7 +9723,7 @@
           "$ref": "#/definitions/FeedbackConfigToml"
         }
       ],
-      "description": "When `false`, disables feedback collection across Codex product surfaces. Defaults to `true`."
+      "description": "When `false`, disables feedback collection across UnieAI product surfaces. Defaults to `true`."
     },
     "file_opener": {
       "allOf": [
@@ -9718,7 +9823,7 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Directory for log files. Setting this value explicitly also routes the SQLite logs database here and enables the TUI text log in this directory. When unset, log files use `$CODEX_HOME/log` and SQLite logs use `sqlite_home`. Existing SQLite logs in `sqlite_home` are not migrated automatically. A managed `sqlite_home` requirement keeps SQLite logs in that required directory."
+      "description": "Directory where UnieAI writes log files. Setting this value explicitly also routes the SQLite logs database here and enables the TUI text log in this directory. When unset, log files use `$CODEX_HOME/log` and SQLite logs use `sqlite_home`. Existing SQLite logs in `sqlite_home` are not migrated automatically. A managed `sqlite_home` requirement keeps SQLite logs in that required directory."
     },
     "marketplaces": {
       "additionalProperties": {
@@ -9738,7 +9843,7 @@
       "description": "Trusted enterprise IdP shared by EMA-enabled MCP servers and plugins."
     },
     "mcp_oauth_callback_port": {
-      "description": "Optional fixed port for the local HTTP callback server used during MCP OAuth login. When unset, Codex will bind to an ephemeral port chosen by the OS.",
+      "description": "Optional fixed port for the local HTTP callback server used during MCP OAuth login. When unset, UnieAI will bind to an ephemeral port chosen by the OS.",
       "format": "uint16",
       "minimum": 0.0,
       "type": "integer"
@@ -9754,7 +9859,13 @@
         }
       ],
       "default": null,
-      "description": "Local MCP OAuth credential storage policy. keyring: Use an OS-specific keyring service. https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the Codex home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file. disabled: Skip local credential reads, writes, deletes, and OAuth login."
+      "description": "Local MCP OAuth credential storage policy. keyring: Use an OS-specific keyring service. https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the UnieAI home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file. disabled: Skip local credential reads, writes, deletes, and OAuth login."
+    },
+    "mcp_oauth_login_timeout_secs": {
+      "description": "Seconds to wait for the MCP OAuth browser callback during `mcp login`.\n\nDefaults to 300. Raise this when authorizing on another machine, where approving and copying the callback back can take longer than five minutes.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
     },
     "mcp_optional_startup_grace_ms": {
       "description": "Milliseconds to wait for optional MCP servers while building the initial tool catalog.\n\nDefaults to 1000. Set to 0 to disable the shared grace and wait for each server's configured `startup_timeout_sec` instead.",
@@ -9767,7 +9878,7 @@
         "$ref": "#/definitions/RawMcpServerConfig"
       },
       "default": {},
-      "description": "Definition for MCP servers that Codex can reach out to for tool calls.",
+      "description": "Definition for MCP servers that UnieAI can reach out to for tool calls.",
       "type": "object"
     },
     "memories": {
@@ -9814,7 +9925,7 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Optional path to a file containing model instructions that will override the built-in instructions for the selected model. Users are STRONGLY DISCOURAGED from using this field, as deviating from the instructions sanctioned by Codex will likely degrade model performance."
+      "description": "Optional path to a file containing model instructions that will override the built-in instructions for the selected model. Users are STRONGLY DISCOURAGED from using this field, as deviating from the instructions sanctioned by UnieAI will likely degrade model performance."
     },
     "model_post_turn_compact_threshold_percent": {
       "description": "Percentage of the usable context window that triggers compaction after a final response. Existing auto-compaction limits still apply. Omitted or zero disables turn-end compaction; valid values are 0–100.",
@@ -10049,7 +10160,7 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Directory where Codex stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
+      "description": "Directory where UnieAI stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
     },
     "suppress_unstable_features_warning": {
       "description": "Suppress warnings about unstable (under development) features.",
