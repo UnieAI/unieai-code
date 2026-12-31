@@ -60,15 +60,16 @@ export function positiveInt(value, fallback) {
  * after an await (a completion check, a wait) or from an event that can
  * arrive after teardown must ask: steering a disposed agent appends to a
  * session outside its store and takes rabi down with a fatal load failure.
- * A context without a registry answers "not live": the plugin is going away
- * or was built without the injected `agents`, and either way there is no
- * agent left to tell. Reading the service is inside the try — a plugin
- * context that already went inactive throws on the property access.
+ * The registry is read through `ctx.get`, so a plugin does not have to
+ * declare `agents` as an inject and can go on working without the service.
+ * A context with no registry answers "not live": there is no agent left to
+ * tell. Reading the service is inside the try — a plugin context that
+ * already went inactive throws on the property access.
  */
 export function isLiveAgent(ctx, agent) {
   if (!agent) return false;
   try {
-    const registry = ctx.agents;
+    const registry = (typeof ctx.get === "function" ? ctx.get("agents") : undefined) ?? ctx.agents;
     if (!registry?.get) return false;
     return registry.get(agent.id) === agent;
   } catch {

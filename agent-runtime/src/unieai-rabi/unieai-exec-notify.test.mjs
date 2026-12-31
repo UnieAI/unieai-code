@@ -106,7 +106,7 @@ test("without an agents registry nothing is injected", async () => {
   publishBackground(h.agent, session);
   session.trigger();
   await tick();
-  // `agents` is injected: no registry means the plugin is going away.
+  // No registry: there is no agent row to match, so nothing is sent.
   assert.equal(h.injected.length, 0);
 });
 
@@ -151,7 +151,21 @@ test("an append that throws while the exit is in flight is not fatal", async () 
   assert.equal(h.injected.length, 0);
 });
 
-test("the plugin is named and injects the agents registry", () => {
+test("the plugin is named and does not require the agents service to load", () => {
   assert.equal(name, "unieai-exec-notify");
-  assert.deepEqual(inject, ["systemPrompt", "agents"]);
+  assert.deepEqual(inject, ["systemPrompt"]);
+});
+
+test("a ctx that exposes the registry only through get still reports liveness", async () => {
+  const h = harness();
+  const registry = h.ctx.agents;
+  // A cordis plugin context has no own `agents` property: it reads the
+  // service through `get`. The guard has to find the registry that way too.
+  delete h.ctx.agents;
+  h.ctx.get = (service) => (service === "agents" ? registry : undefined);
+  const session = handle();
+  publishBackground(h.agent, session);
+  session.trigger();
+  await tick();
+  assert.equal(h.injected.length, 1, "the live agent is still told");
 });
