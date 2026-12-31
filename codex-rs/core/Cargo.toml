@@ -71,6 +71,7 @@ codex-rmcp-client = { workspace = true }
 codex-sandboxing = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
+hex = { workspace = true }
 unieai-session-mesh = { workspace = true }
 codex-state = { workspace = true }
 codex-statsig = { workspace = true }

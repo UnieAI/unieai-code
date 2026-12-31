@@ -277,8 +277,7 @@ fn callable_namespace_with_prefix(namespace: &str, prefix_mcp_tool_names: bool) 
 fn sha1_hex(s: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(s.as_bytes());
-    let sha1 = hasher.finalize();
-    format!("{sha1:x}")
+    hex::encode(hasher.finalize())
 }
 
 fn callable_name_hash_suffix(raw_identity: &str) -> String {
