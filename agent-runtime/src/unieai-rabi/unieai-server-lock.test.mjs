@@ -68,4 +68,6 @@ test("a control socket is recognised by the name of its app socket", () => {
   assert.equal(controlSocketPid("uac.62073.rabi.sock", "/tmp/uac.sock"), 62073);
   assert.equal(controlSocketPid("uac.62073.rabi.sock", "/tmp/uac-games.sock"), null);
   assert.equal(controlSocketPid("app-server.rabi.sock", app), null, "no pid");
+  assert.equal(controlSocketPid("app-server.64846.notes.rabi.sock", app), null, "an unknown mode is not a control socket");
+  assert.equal(controlSocketPid("app-server.64846.rabi.sock.bak", app), null, "a backup file is not a control socket");
 });

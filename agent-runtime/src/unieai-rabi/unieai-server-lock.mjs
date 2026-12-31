@@ -69,7 +69,9 @@ export function socketIsLive(path, timeoutMs = 600, { target = appServerDialTarg
 export function controlSocketPid(name, appSocket) {
   const base = String(appSocket).replace(/\\/g, "/").split("/").pop().replace(/\.sock$/, "");
   if (!base || !name.startsWith(`${base}.`)) return null;
-  const pid = Number(/^(\d+)\..*rabi\.sock$/.exec(name.slice(base.length + 1))?.[1]);
+  // `<pid>.rabi.sock` (standard) or `<pid>.<mode>.rabi.sock` (one of the uac
+  // modes); anything else is not a control socket this server wrote.
+  const pid = Number(/^(\d+)(?:\.(?:ptc|cordis|minimal))?\.rabi\.sock$/.exec(name.slice(base.length + 1))?.[1]);
   return Number.isInteger(pid) && pid > 0 ? pid : null;
 }
 
