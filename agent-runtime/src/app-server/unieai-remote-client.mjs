@@ -21,6 +21,9 @@ import {
   toBase64Url,
 } from "./unieai-remote-noise.mjs";
 
+/** How long to wait when the host is refusing handshakes for a while. */
+const BUSY_RETRY_MS = 20_000;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -77,6 +80,8 @@ export function createRemoteClient({
   let channel = null;
   let handshake = null; // { state, mode }
   let hostOnline = false;
+  let stopped = null; // why no request can be answered until the host is back
+  let probing = false;
   let closed = false;
   let streamAbort = null;
   let nextId = 1;
@@ -122,6 +127,41 @@ export function createRemoteClient({
   const sendFrame = (frame) => {
     outbox.push(frame);
     queueMicrotask(flush);
+  };
+
+  /**
+   * The encrypted session is gone: nothing sent on it will be answered. What
+   * was asked is refused rather than sent again, as the host may have acted on
+   * it already; what is asked from now on waits for the next session.
+   */
+  const dropSession = (why) => {
+    handshake = null;
+    probing = false;
+    if (channel) resetReady();
+    channel?.close();
+    channel = null;
+    const waiting = [...pending.values()];
+    pending.clear();
+    for (const { reject } of waiting) reject(new Error(why));
+  };
+
+  /**
+   * The host's stream is back while we still hold a session. Its process may
+   * be another one that knows nothing of it, and with nothing to replay we
+   * would never hear: ask something, so it answers, or resets us.
+   */
+  const probe = () => {
+    if (probing) return;
+    probing = true;
+    const settled = () => (probing = false);
+    pending.set(nextId, {
+      resolve: () => {
+        settled();
+        if (hostOnline) onState("ready", { deviceId: device?.deviceId });
+      },
+      reject: settled,
+    });
+    channel.send({ id: nextId++, method: "initialize", params: {} });
   };
 
   const startHandshake = () => {
@@ -173,8 +213,8 @@ export function createRemoteClient({
       onMessage,
       onError: (error) => log(error.message),
       onOverflow: () => {
-        channel?.close();
-        channel = null;
+        dropSession("the connection to the computer was lost; try again");
+        onState("reset");
         startHandshake();
       },
     });
@@ -208,24 +248,43 @@ export function createRemoteClient({
     switch (frame?.t) {
       case "host":
         hostOnline = frame.state === "online";
-        if (!hostOnline) onState(frame.state === "closed" ? "closed" : "host-offline");
-        else if (channel) channel.replay();
-        else startHandshake();
+        if (hostOnline) {
+          stopped = null;
+          // An answer to an earlier handshake was lost with the stream.
+          handshake = null;
+          if (channel) {
+            channel.replay();
+            probe();
+          } else startHandshake();
+        } else if (frame.state === "closed") {
+          // The host ended every session (§3.2).
+          stopped = "Remote Control is stopped on the computer";
+          dropSession(stopped);
+          onState("closed");
+        } else onState("host-offline");
         return;
       case "hs2":
         onHandshakeReply(frame);
         return;
       case "err":
-        handshake = null;
+        if (frame.code === "busy" && device?.deviceId) {
+          // Too many failed handshakes in the room (§5.2), not ours to give up on.
+          handshake = null;
+          setTimeout(startHandshake, BUSY_RETRY_MS).unref?.();
+          return;
+        }
+        stopped = `the host refused: ${frame.code}`;
+        dropSession(stopped);
         if (frame.code === "unknown_device") device = null;
-        readyReject(new Error(`the host refused: ${frame.code}`));
+        readyReject(new Error(stopped));
         onState("error", frame.code);
         return;
       case "reset":
         // The host lost this session: handshake again and re-read (§7.4).
-        channel?.close();
-        channel = null;
-        resetReady();
+        // It says so once per frame we had sent; the first started the
+        // handshake, and the rest are about the session that is already gone.
+        if (handshake) return;
+        dropSession("the computer restarted the session; try again");
         onState("reset");
         startHandshake();
         return;
@@ -248,10 +307,11 @@ export function createRemoteClient({
           signal: abort.signal,
         });
         if (response.status === 401) {
-          join = await post("/client/join", { roomId: host.roomId, joinToken: host.joinToken });
           // A new client id is a new session: the host knows nothing of it.
-          channel?.close();
-          channel = null;
+          const had = Boolean(channel);
+          dropSession("the connection to the computer expired; try again");
+          if (had) onState("reset");
+          join = await post("/client/join", { roomId: host.roomId, joinToken: host.joinToken });
           continue;
         }
         if (!response.ok || !response.body) throw new Error(`the relay's stream answered ${response.status}`);
@@ -307,7 +367,9 @@ export function createRemoteClient({
 
     /** Call a host method (§8.1). */
     async request(method, params = {}) {
+      if (stopped) throw new Error(stopped);
       await ready;
+      if (!channel) throw new Error(stopped ?? "the connection to the computer was lost; try again");
       const id = nextId++;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
@@ -331,7 +393,8 @@ export function createRemoteClient({
     async close() {
       closed = true;
       streamAbort?.abort();
-      channel?.close();
+      stopped = "this browser disconnected";
+      dropSession(stopped);
       await post("/client/leave", {}).catch(() => {});
       onState("closed");
     },

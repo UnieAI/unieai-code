@@ -131,13 +131,13 @@ async fn start(remote: &UacRemoteControl, args: StartArgs) -> anyhow::Result<()>
     );
     if args.detach {
         println!(
-            "Remote Control runs while the Rabi Harness server does (it stops when no UnieAI Code session is open)."
+            "Remote Control stays on after UnieAI Code closes, until `unieai remote-control stop`."
         );
         return Ok(());
     }
     // Staying connected keeps the uac server, and so Remote Control, running.
     println!(
-        "Press Ctrl-C to stop watching; Remote Control keeps running while a session is open.\n"
+        "Press Ctrl-C to stop watching; Remote Control stays on until `unieai remote-control stop`.\n"
     );
     let mut last = None;
     loop {

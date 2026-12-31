@@ -664,7 +664,8 @@ export function createHandlers({
       ?.send(text, { abortSignal: thread.activeTurn.abort.signal, outputSchema, images, ...(onTurn ? { onTurn } : {}) })
       .then((result) => {
         settle(result);
-        turn.finish();
+        // Stopped by the user, as the history will say of it too.
+        turn.finish(result?.stopReason === "cancelled" ? { status: "interrupted" } : {});
       })
       .catch((error) => {
         settle(null);
@@ -1797,7 +1798,7 @@ export function textOf(input) {
  * — useful in tests, wrong in production, where the platform surface has to
  * reach the Rust app-server.
  */
-export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, startupWarning = null, forward = null, onError = () => {}, onTrace = null, onIdle = null, loopback = false, authToken = null }) {
+export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, startupWarning = null, forward = null, onError = () => {}, onTrace = null, onIdle = null, onRemoteStopped = () => {}, loopback = false, authToken = null }) {
   const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, startupWarning });
   // Ours are unknown to the Rust side: a thread id it would look up is dropped.
   const forwardPlatform = forward
@@ -1814,7 +1815,7 @@ export async function startAppServer({ socketPath, createEngineFor, codexHome, v
   // these handlers through a relay. Started when a local client asks; these
   // methods are local only, a browser can call none of them.
   let remote = null;
-  const remoteBridge = () => (remote ??= createRemoteBridge({ handlers, codexHome, version, log: trace }));
+  const remoteBridge = () => (remote ??= createRemoteBridge({ handlers, codexHome, version, log: trace, onStopped: onRemoteStopped }));
   Object.assign(handlers, {
     "unieai/remote/start": (params) => remoteBridge().start(params ?? {}),
     "unieai/remote/stop": async () => (remote ? remote.stop() : { running: false }),
@@ -1942,8 +1943,11 @@ export async function startAppServer({ socketPath, createEngineFor, codexHome, v
     /** How many clients are connected right now. */
     connections: () => live.size,
     ...transport,
-    // Not part of close(): a server handing its socket over keeps serving
-    // its clients, remote ones included, until they leave.
+    /** Browsers may come back at any time while Remote Control is on. */
+    remoteRunning: () => Boolean(remote?.status().running),
+    /** Turn Remote Control back on if the last server left it on. */
+    restoreRemote: () => remoteBridge().restore(),
+    // Not part of close(): stopping and handing over call it themselves.
     stopRemote: async () => remote?.close(),
     handlers,
     socketPath,

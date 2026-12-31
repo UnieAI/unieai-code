@@ -168,6 +168,12 @@ shown in Ava's machine list; a host MAY send an empty string.
 - `webUrl`: where the browser UI lives. The host builds the pairing link from
   it (§4.1). `UNIEAI_REMOTE_WEB_URL` overrides it on the host.
 
+The host keeps Remote Control on until the user stops it: closing the last
+terminal does not end it, and `$CODEX_HOME/remote-control/state.json` lets the
+next server turn it back on for the same account (`unieai/remote/stop` clears
+it). A host that exits drops its stream without `/host/unregister`, so
+browsers see `offline`, not `closed`.
+
 ### 3.2 Room semantics
 
 - A room has at most **one host stream**. A second `/host/stream` for the same
@@ -422,6 +428,13 @@ sender's next replay fills in.
 Bounds: 4096 frames or 32 MiB per direction per session. A host whose buffer
 overflows drops the session and sends `reset`; the browser re-handshakes and
 re-reads the thread (`thread/read`), which is always a complete picture.
+
+A browser that sees the host come back while it holds a session MUST send
+something (the reference client asks `initialize`): a restarted host knows
+nothing of the session, and answers `reset` only to a `d` frame. It gets one
+`reset` per frame; those that arrive while it is handshaking again are
+ignored. Requests the old session never answered are refused locally, not sent
+again: the host may have acted on them.
 
 A host keeps a session whose browser has gone for **15 minutes**; after that a
 returning `d` frame gets `reset`.
