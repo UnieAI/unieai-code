@@ -249,15 +249,14 @@ export function probeWsl({ env = process.env, spawn = spawnSync, exists = exists
 }
 
 /**
- * Which sandbox the shell uses on Windows, from `UNIEAI_WINDOWS_SANDBOX`:
- * `auto` (the default: WSL when it works, else rabi's Windows runner), `wsl`
- * (WSL or no commands at all) or `native`. Null off Windows and for `native`.
+ * What WSL can do for the shell on Windows. WSL is required: without it no
+ * conversation starts (unieai-setup-check.mjs). `UNIEAI_WINDOWS_SANDBOX=native`
+ * chooses rabi's own, weaker Windows runner instead. Null then and off Windows.
  */
 export function resolveWindowsSandbox({ env = process.env, platform = process.platform, probe = probeWsl } = {}) {
   if (platform !== "win32") return null;
-  const choice = String(env.UNIEAI_WINDOWS_SANDBOX ?? "").trim().toLowerCase() || "auto";
-  if (choice === "native") return null;
-  return { ...probe({ env }), required: choice === "wsl" };
+  if (String(env.UNIEAI_WINDOWS_SANDBOX ?? "").trim().toLowerCase() === "native") return null;
+  return probe({ env });
 }
 
 /** What the model has to know when its shell is in WSL and its file tools are not. */

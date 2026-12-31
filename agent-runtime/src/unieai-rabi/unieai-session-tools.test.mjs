@@ -21,18 +21,9 @@ test("session search: the index plugin is switched on at first search, not at bo
   assert.match(text, /^ {4}- id: tool-session-query\n {6}name: '@unieai\/rabi-tool-session-query'$/m);
 });
 
-test("ralph: inserted over the profile's own subagent provider, with a round cap", () => {
-  const text = patch();
-  assert.match(text, /^ {4}- id: tool-ralph\n {6}name: '@unieai\/rabi-tool-ralph'\n {6}config:\n {8}subagentProvider: spawn\n {8}maxRounds: 64$/m);
-  // The bundle rabi ships also brings its own workflow engine; the ACP profile
-  // already has one over `spawn`, so only the tool is inserted.
-  assert.doesNotMatch(text, /rabi-experimental-ralph-bundle/);
-});
-
-test("minimal mode leaves only the inert disable row, never the tools themselves", () => {
+test("minimal mode does not add the session tools", () => {
   const text = patch({ mode: "minimal" });
-  assert.match(text, /^- id: tool-ralph\n {2}disabled: true$/m);
-  assert.doesNotMatch(text, /@unieai\/rabi-tool-ralph|@unieai\/rabi-tool-session-query/);
+  assert.doesNotMatch(text, /@unieai\/rabi-tool-session-query/);
   // Nothing else would build the index in minimal mode, so the plugin stays as
   // the profile mounts it.
   assert.doesNotMatch(text, /openAt: first-search/);

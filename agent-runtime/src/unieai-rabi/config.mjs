@@ -520,10 +520,8 @@ const MINIMAL_DISABLED = [
   "tool-subagent-control",
   "tool-subagent",
   "tool-subagent-fork",
-  "tool-workflow",
   "tool-todo",
   "tool-goal",
-  "tool-ralph",
   "tool-web",
   "tool-plugin-manager",
   // rabi 0.2.2's team task board (off until a session turns Team mode on).
@@ -545,6 +543,7 @@ export const DEEPSEEK_ROWS_OFF = Object.freeze([
   "llm-deepseek",
   "llm-deepseek-account",
   "deepseek-account",
+  "deepseek-auth",
   "deepseek-llm-api-extensions",
   "session-log-deepseek",
   "plugin-package-inventory-deepseek",
@@ -563,13 +562,10 @@ export function modePatch(mode) {
   const disable = (id) => [`- id: ${id}`, "  disabled: true"];
   switch (mode) {
     case "ptc":
-      // rabi 0.2.2 made the presentation a deployment executor (the `tools`
-      // row's `mode` key is gone): swap the native executor for the PTC one,
-      // both rows of the base composition. run_code is PTC mode's composition
-      // surface; a second model-authored orchestration tool beside it is what
-      // the preset turns off.
+      // Swap the native root tool registry for the PTC one, both rows of the
+      // base composition.
       return {
-        rows: [...disable("tool-executor-native"), "- id: tool-executor-ptc", "  disabled: false", ...disable("tool-workflow")],
+        rows: [...disable("tool-registry-native"), "- id: tool-registry-ptc", "  disabled: false"],
         inserts: [],
       };
     case "cordis":
@@ -661,9 +657,9 @@ export function renderPatch({
   plugins = pluginsForMode(plugins, mode);
   artifacts = artifacts && mode !== "minimal";
   const execTools = plugins.some((plugin) => plugin.execTools);
-  // The shell goes to WSL when WSL works, or when it is required (it then
-  // refuses to run). Only unieai-exec knows how to get there.
-  const wsl = execTools && (windowsSandbox?.available || windowsSandbox?.required) ? windowsSandbox : null;
+  // The shell goes to WSL (and refuses to run when WSL does not work). Only
+  // unieai-exec knows how to get there.
+  const wsl = execTools ? windowsSandbox : null;
   const lines = [];
   if (acp) {
     lines.push("- id: acp", "  config:", `    provider: ${defaultProvider}`, `    model: ${q(defaultModel)}`);
@@ -704,9 +700,10 @@ export function renderPatch({
     "  config:",
     "    thresholdRatio: 0.75",
     "    headroomTokens: 8192",
+    // Keep the newest messages as they were, not only quoted in the summary.
+    "    retainTail: true",
     "    retainRatio: 0.15",
     "    maxTokens: 16384",
-    "    compactionRetries: 2",
     "    maxOverflowRetries: 2",
     // Codex keeps ~10k tokens of a tool result. The spill preview keeps head
     // and tail and the full text stays readable. rabi's key is
@@ -835,16 +832,6 @@ export function renderPatch({
   // second one in an isolated scope.
   if (mode !== "minimal") {
     inserts.push("    - id: tool-session-query", "      name: '@unieai/rabi-tool-session-query'");
-    // A loop the user asks for explicitly, one fresh agent per round. The
-    // bundle also mounts its own workflow engine; the ACP profile already has
-    // one over the same `spawn` provider, so only the tool is added.
-    inserts.push(
-      "    - id: tool-ralph",
-      "      name: '@unieai/rabi-tool-ralph'",
-      "      config:",
-      "        subagentProvider: spawn",
-      "        maxRounds: 64",
-    );
   }
   inserts.push(...parts.inserts, ...modeRows.inserts);
   // Last, so no row above can turn one back on.
@@ -1020,17 +1007,6 @@ export function pickVisionRoute({ catalog, defaultModel, selfHosted = [], gatewa
 let windowsSandbox = null;
 
 /**
- * What to tell a Windows user whose commands are not in WSL, or null. Without
- * WSL they run under rabi's weaker Windows runner (or, required, not at all).
- */
-export function windowsSandboxWarning(sandbox) {
-  if (!sandbox || sandbox.available) return null;
-  return sandbox.required
-    ? `Commands cannot run: UNIEAI_WINDOWS_SANDBOX=wsl and ${sandbox.reason}.`
-    : `Commands are not in the WSL sandbox: ${sandbox.reason}. Until then they use the weaker Windows sandbox (UNIEAI_WINDOWS_SANDBOX=native hides this message).`;
-}
-
-/**
  * Write rabi's home for the account and return the child environment and command.
  * Throws when the user is not signed in: without a gateway rabi has no model.
  */
@@ -1078,7 +1054,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   // launch, so a key there would pin rabi to it across a Studio key rotation.
   delete childEnv[GATEWAY_KEY_ENV];
   for (const name of Object.keys(childEnv)) if (/^UNIEAI_SELF_HOSTED_.*_API_KEY$/.test(name)) delete childEnv[name];
-  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), warning: windowsSandboxWarning(windowsSandbox.found), ...rabiCommand(childEnv, { patch: patchPath }) };
+  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), windowsSandbox: windowsSandbox.found, ...rabiCommand(childEnv, { patch: patchPath }) };
 }
 
 /** The app-server protocol's sandbox names -> rabi's permission modes. */

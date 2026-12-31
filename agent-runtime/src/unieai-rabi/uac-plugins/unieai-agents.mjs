@@ -59,8 +59,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parse as parseYaml } from "yaml";
-import { appendPluginRecord, pluginRecordOf } from "@unieai/rabi-session";
-import { parentAgentOptionsForDelegation } from "@unieai/rabi-subagent";
+import { appendPluginRecord, pluginRecordOf } from "@unieai/rabi-session-store";
 
 export const name = "unieai-agents";
 export const inject = ["tools", "agents", "subagents", "systemPrompt"];
@@ -342,7 +341,8 @@ export function apply(ctx, rawConfig = {}) {
   const pending = new Map(); // child id -> snapshot, until the child is created
   const installed = new WeakSet();
 
-  const globalToolNames = () => new Set(ctx.tools.schemas().map((schema) => schema.name));
+  // Every registered tool: in ptc mode `getAll()` lists only the program entry.
+  const globalToolNames = () => new Set(ctx.tools.names?.()?.known ?? ctx.tools.getAll().map((tool) => tool.name));
 
   /** Give a just-created child its definition's prompt and tool set. */
   const applyToChild = (agent, record) => {
@@ -434,7 +434,7 @@ export function apply(ctx, rawConfig = {}) {
       return;
     }
     // A top-level session: offer its definitions on its `subagent` tool.
-    const base = ctx.tools.get(config.toolName);
+    const base = ctx.tools.getRegistration(config.toolName);
     if (!base) return;
     const cwd = header.cwd ?? process.cwd();
     const { agents, warnings } = loadAgentDefinitions({ ...loadOptions, cwd });
@@ -465,7 +465,7 @@ export function replaceParallelLine(agent, config = DEFAULTS) {
       order,
       interpolate: false,
       text: (context) => {
-        const names = [toolName, forkToolName].filter((tool) => tools.get(tool, context?.scope));
+        const names = [toolName, forkToolName].filter((tool) => tools.getRegistration(tool, context?.scope));
         return names[0] === toolName ? parallelDelegationLine(names) : "";
       },
     });
@@ -490,7 +490,7 @@ export async function resolveModel(ctx, parent, definition, signal, notes = []) 
     notes.push(`${definition.name}: model "${wanted}" is a Claude alias; using the parent's model`);
     return undefined;
   }
-  const parentOptions = parentAgentOptionsForDelegation(parent);
+  const parentOptions = parent.model.current() ?? {};
   const llm = ctx.get("llm");
   let provider = parentOptions.provider;
   let model = wanted;

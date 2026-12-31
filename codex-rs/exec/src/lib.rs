@@ -1640,8 +1640,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
 /// A connection to the uac (Rabi Harness) server when this exec runs on it,
 /// starting the server if needed; None for the embedded codex engine.
 ///
-/// A uac that does not start sends the run to codex when the account can use
-/// codex, as the TUI does; otherwise it is the error, said plainly.
+/// A uac that does not start is the error, with how to fix it, as in the TUI.
 async fn connect_uac_engine(
     codex_home: &Path,
     engine: &unieai_engine::ExecEngine,
@@ -1671,23 +1670,9 @@ async fn connect_uac_engine(
         }),
         Err(err) => Err(err),
     };
-    match (connected, &engine.codex_unavailable) {
-        (Ok(client), _) => Ok(Some(AppServerClient::Remote(client))),
-        (Err(err), Some(reason)) => anyhow::bail!(
-            "This account runs on the uac engine ({uac}), which did not start: {} \
-             The codex engine cannot be used instead: {reason}",
-            unieai_uac::uac_failure_details(codex_home, &err)
-        ),
-        (Err(err), None) => {
-            #[allow(clippy::print_stderr)]
-            {
-                eprintln!(
-                    "warning: {}",
-                    unieai_uac::uac_unavailable_warning(codex_home, &err)
-                );
-            }
-            Ok(None)
-        }
+    match connected {
+        Ok(client) => Ok(Some(AppServerClient::Remote(client))),
+        Err(err) => anyhow::bail!(unieai_uac::uac_start_refusal(codex_home, &err)),
     }
 }
 

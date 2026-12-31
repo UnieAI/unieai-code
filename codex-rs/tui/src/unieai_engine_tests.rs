@@ -98,11 +98,12 @@ fn a_uac_start_failure_names_the_reason_and_the_log() {
         "uac: starting\nunieai-uac-server needs Node.js 22 or newer (found v20.11.0)\n[trace] x\n",
     )
     .expect("write log");
-    let warning = uac_unavailable_warning(
+    let warning = uac_start_refusal(
         home.path(),
         &std::io::Error::other("the uac server did not come up within 20s"),
     );
     assert!(warning.contains("did not start"), "{warning}");
+    assert!(warning.contains("npm install -g @unieai/code"), "{warning}");
     assert!(warning.contains("within 20s"), "{warning}");
     assert!(warning.contains("needs Node.js 22 or newer"), "{warning}");
     assert!(warning.contains(&log.display().to_string()), "{warning}");

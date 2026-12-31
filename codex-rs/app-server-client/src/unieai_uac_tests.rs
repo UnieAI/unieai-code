@@ -64,16 +64,21 @@ fn version_manager_installs_are_searched() {
 #[test]
 fn an_old_node_gets_install_advice() {
     let home = tempfile::tempdir().expect("tempdir");
-    let warning = uac_unavailable_warning(
+    let refusal = uac_start_refusal(
         home.path(),
         &node_too_old(Some((20, 19, 5)), /*unieai_node*/ None),
     );
-    assert_eq!(
-        warning,
-        "Rabi Harness, the default engine, needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer; the node on PATH is Node 20.19.5, \
-         so this session runs on codex. Install Node.js 24 (for example `nvm install 24` or `brew install node@24`) \
-         and restart UnieAI Code; if Node 24 is installed somewhere unusual, set UNIEAI_NODE to its path."
+    assert!(
+        refusal.starts_with(
+            "UnieAI Code did not start: Rabi Harness needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer; the node on PATH is Node 20.19.5.\n"
+        ),
+        "{refusal}"
     );
+    assert!(
+        refusal.contains("\n  nvm:       nvm install 24 && nvm alias default 24\n"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("this session runs on"), "{refusal}");
 }
 
 #[test]

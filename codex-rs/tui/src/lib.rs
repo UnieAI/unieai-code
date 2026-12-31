@@ -626,23 +626,19 @@ async fn connect_or_fallback(
                 ..
             } => {
                 tracing::debug!(%err, "local daemon connection failed; falling back to embedded");
-                // Falling back from the uac engine must be visible: a silent
-                // switch to codex looks exactly like uac running.
-                if let AppServerTarget::LocalDaemon {
-                    endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
-                    ..
-                } = &*target
-                    && unieai_engine::is_uac_socket(codex_home, socket_path.as_path())
-                {
-                    unieai_engine::record_uac_unavailable(unieai_engine::uac_unavailable_warning(
-                        codex_home,
-                        &std::io::Error::other(format!(
-                            "could not connect to the Rabi Harness server ({err})"
-                        )),
-                    ));
-                }
                 *target = AppServerTarget::Embedded;
                 Ok(None)
+            }
+            AppServerTarget::LocalDaemon {
+                endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
+                ..
+            } if unieai_engine::is_uac_socket(codex_home, socket_path.as_path()) => {
+                Err(color_eyre::eyre::eyre!(unieai_engine::uac_start_refusal(
+                    codex_home,
+                    &std::io::Error::other(format!(
+                        "could not connect to the Rabi Harness server ({err})"
+                    )),
+                )))
             }
             AppServerTarget::LocalDaemon { .. } => Err(color_eyre::eyre::eyre!(
                 "{err:#}\n{}",

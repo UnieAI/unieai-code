@@ -212,7 +212,8 @@ function loggedWindow(events) {
 async function unsentPreview(ctx, agent) {
   const preview = { system: 0, tools: [] };
   try {
-    preview.tools = agent.ctx?.tools?.schemas?.(agent) ?? ctx.get?.("tools")?.schemas?.(agent) ?? [];
+    const visible = agent.ctx?.tools?.getAll?.(agent) ?? ctx.get?.("tools")?.getAll?.(agent) ?? [];
+    preview.tools = visible.map(({ name, description, parameters }) => ({ name, description, parameters }));
   } catch {
     // No tool view for this agent.
   }

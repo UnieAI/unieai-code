@@ -358,7 +358,7 @@ export function apply(ctx, config = {}) {
         name: "unieai:apply-patch",
         order: (promptCtx.systemPrompt.getSectionOrder("TOOL_EDIT") ?? 1300) + 2,
         text: ({ scope }) =>
-          ctx.tools.get(toolName, scope) === undefined
+          ctx.tools.getRegistration(toolName, scope) === undefined
             ? ""
             : `Use the ${toolName} tool for multi-line or multi-file changes, creating, moving and deleting files (codex patch format). ` +
               `Do not re-read a file after a successful ${toolName}: the call fails if the patch did not apply.`,

@@ -110,27 +110,39 @@ pub fn configured_engine(codex_home: &Path) -> EngineKind {
         .unwrap_or(EngineKind::Uac)
 }
 
-/// The startup warning for a uac engine that did not start: the reason, the
-/// last line of the server log (where node / rabi report what broke), and
-/// where to look.
-pub fn uac_unavailable_warning(codex_home: &Path, error: &std::io::Error) -> String {
-    // The one cause users can fix themselves: say exactly how.
-    if error.to_string().starts_with(NODE_TOO_OLD) {
-        return format!(
-            "{}, the default engine, {error}, so this session runs on {}. \
-             Install Node.js {AGENT_RUNTIME_NODE_MAJOR} (for example `nvm install {AGENT_RUNTIME_NODE_MAJOR}` \
-             or `brew install node@{AGENT_RUNTIME_NODE_MAJOR}`) and restart UnieAI Code; if Node \
-             {AGENT_RUNTIME_NODE_MAJOR} is installed somewhere unusual, set UNIEAI_NODE to its path.",
-            EngineKind::Uac.display_name(),
+/// What to say when the uac engine, the one this session is set to use, did
+/// not start: the reason and how to fix it. The session does not start; another
+/// engine is only ever the user's own choice.
+pub fn uac_start_refusal(codex_home: &Path, error: &std::io::Error) -> String {
+    let uac = EngineKind::Uac.display_name();
+    let mut message = if error.to_string().starts_with(NODE_TOO_OLD) {
+        // The one cause users can fix themselves: say exactly how.
+        format!(
+            "UnieAI Code did not start: {uac} {error}.\n\
+             UnieAI Code 無法啟動：Node.js 版本不符。\n\n  \
+             nvm:       nvm install {AGENT_RUNTIME_NODE_MAJOR} && nvm alias default {AGENT_RUNTIME_NODE_MAJOR}\n  \
+             Homebrew:  brew install node@{AGENT_RUNTIME_NODE_MAJOR}\n  \
+             Download:  https://nodejs.org/\n\n\
+             If it is installed somewhere unusual, set UNIEAI_NODE to its path. / \
+             裝在其他位置時，把 UNIEAI_NODE 設成它的路徑。"
+        )
+    } else {
+        format!(
+            "UnieAI Code did not start: {uac} failed to start. {}\n\
+             UnieAI Code 無法啟動：{uac} 啟動失敗。\n\n\
+             Reinstall, then start it again: / 請重新安裝後再啟動：\n  \
+             npm install -g @unieai/code",
+            uac_failure_details(codex_home, error)
+        )
+    };
+    if engine_unavailable_reason(codex_home, EngineKind::Codex).is_none() {
+        message.push_str(&format!(
+            "\n\nTo use the {} engine instead: / 要改用 {} 引擎：\n  {ENGINE_ENV_VAR}=codex unieai",
+            EngineKind::Codex.display_name(),
             EngineKind::Codex.display_name()
-        );
+        ));
     }
-    format!(
-        "{} did not start, so this session runs on {}: {}",
-        EngineKind::Uac.display_name(),
-        EngineKind::Codex.display_name(),
-        uac_failure_details(codex_home, error)
-    )
+    message
 }
 
 /// Why the uac server did not start, with the last line of its log and the
@@ -663,7 +675,7 @@ pub fn agent_runtime_node() -> std::io::Result<std::ffi::OsString> {
         .ok_or_else(|| node_too_old(on_path, /*unieai_node*/ None))
 }
 
-/// Marks the error that `uac_unavailable_warning` turns into install advice.
+/// Marks the error that `uac_start_refusal` turns into install advice.
 const NODE_TOO_OLD: &str = "needs Node.js";
 
 fn node_too_old(

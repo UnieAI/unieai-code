@@ -41,8 +41,9 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 ### New
 
 - **Windows：Rabi 的 shell 指令改在 WSL 2 的沙盒裡執行。** Windows 上的指令會進 WSL 2，
-  用 bubblewrap 隔離，跟 Linux 一樣受目前的權限設定限制。沒裝 WSL 時維持原本的
-  方式；`UNIEAI_WINDOWS_SANDBOX` 可以指定。
+  用 bubblewrap 隔離，跟 Linux 一樣受目前的權限設定限制。沒裝好 WSL 時
+  不會開始對話，並說明怎麼安裝；要改用較弱的 Windows 原生沙盒，請自行設定
+  `UNIEAI_WINDOWS_SANDBOX=native`。
 - **瀏覽器控制（預設關閉）。** 透過 Chrome 擴充套件，讓工作階段讀取與操作瀏覽器分頁；
   擴充套件上架前要自己開啟。說明見 [docs/unieai/browser.md](docs/unieai/browser.md)。
 
@@ -55,6 +56,9 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
   `unieai remote-control stop` 結束。
 - **需要 Node.js 24.22.3 以上（24.x），或 26.13.1 以上。** 版本不符時 `unieai` 會說明
   怎麼升級，並直接停止，不會啟動。Node 22 不再支援。
+- **環境沒設定好就不啟動，並說明怎麼設定。** Linux 沒有可用的沙盒（bubblewrap 或
+  Landlock）、Windows 沒有可用的 WSL 2，或 Rabi Harness 啟動失敗時，會列出要執行的指令
+  後停止。以前會帶著警告繼續，或自動改用 codex 引擎。
 - **從 0.0.40 以前的版本升級時，uac 的舊對話不再自動搬過來。** 舊檔案不會被刪；要保留
   舊對話，請先升到 0.0.49 啟動一次，再升到這一版。
 - **`unieai exec` 跟 TUI 用同一個引擎。** Rabi 帳號現在可以跑 `unieai exec`；

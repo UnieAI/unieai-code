@@ -9,7 +9,7 @@
  * class extends can hold.
  *
  * config: the facts of unieai-wsl.mjs's probeWsl, or `{ available: false,
- * reason }` when WSL is required and missing: commands are then refused.
+ * reason }` when WSL is missing: commands are then refused.
  */
 import { spawn } from "node:child_process";
 import { SandboxUnavailableError, workspaceWritableRoots } from "@unieai/rabi-sandbox";

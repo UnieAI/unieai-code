@@ -548,9 +548,6 @@ pub(super) async fn run_main_inner(
     } else {
         explicit_local_daemon_socket
     };
-    // Why the configured uac engine is not running, shown at startup: a
-    // silent fall back to codex looked exactly like uac working.
-    let mut uac_unavailable: Option<String> = None;
     let uac_socket = if implicit_connection
         && unieai_engine::resolve_engine(&codex_home) == unieai_engine::EngineKind::Uac
     {
@@ -560,11 +557,12 @@ pub(super) async fn run_main_inner(
         {
             Ok(socket_path) => Some(socket_path),
             Err(err) => {
-                // Falling back keeps the TUI usable; `/engine` reports the
-                // session is on codex and points at the server log.
-                tracing::warn!(%err, "Rabi Harness engine unavailable; using the codex engine");
-                uac_unavailable = Some(unieai_engine::uac_unavailable_warning(&codex_home, &err));
-                None
+                // Not a fall back to codex: the user fixes the setup first.
+                tracing::warn!(%err, "Rabi Harness engine unavailable");
+                return Err(std::io::Error::other(unieai_engine::uac_start_refusal(
+                    &codex_home,
+                    &err,
+                )));
             }
         }
     } else {
@@ -576,9 +574,7 @@ pub(super) async fn run_main_inner(
     let mut app_server_target = match uac_socket {
         Some(socket_path) => AppServerTarget::LocalDaemon {
             endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
-            // A uac server that dies between the probe and the connect should
-            // still leave the user with a working (codex) session.
-            allow_embedded_fallback: true,
+            allow_embedded_fallback: false,
         },
         None => app_server_target_for_launch(
             cli.cloud.enabled,
@@ -746,9 +742,6 @@ pub(super) async fn run_main_inner(
             strict_config,
         ))
         .await?;
-    if let Some(warning) = uac_unavailable.take() {
-        unieai_engine::record_uac_unavailable(warning);
-    }
     if app_server_target == AppServerTarget::Cloud {
         cloud_backend::validate_cli_config(&config).map_err(std::io::Error::other)?;
     }

@@ -238,10 +238,15 @@ export function createHandlers({
   // for another account names models this one does not have, and the client
   // would otherwise show a model no turn runs on.
   resolveModel = (model) => model,
-  // Something about this machine the user should know (a missing sandbox),
-  // shown when a session starts.
-  startupWarning = null,
+  // `(fullAccess) => message | null`: what the user still has to set up before
+  // commands can run here (a missing sandbox). Refused rather than worked around.
+  sandboxProblem = () => null,
 }) {
+  const requireSandbox = (params, thread = null) => {
+    const sandbox = requestedPermissions(params).sandbox ?? thread?.permissions?.sandbox ?? SANDBOX_NAMES[sandboxMode];
+    const problem = sandboxProblem(sandbox === "danger-full-access");
+    if (problem) throw new RpcError(RPC.INVALID_REQUEST, problem);
+  };
   // Thread state lives here, not in the Rust process: its ThreadStateManager
   // keeps threads in an in-process HashMap, so a thread created there is not
   // reachable from here. One owner is the only coherent choice.
@@ -1161,6 +1166,8 @@ export function createHandlers({
     },
 
     async "thread/start"(params, ctx) {
+      // The client's own one-shot requests (titles) run no command.
+      if (!(params?.ephemeral && Array.isArray(params.environments) && params.environments.length === 0)) requireSandbox(params);
       const thread = newThread({
         cwd: params?.cwd || process.cwd(),
         model: await resolveModel(params?.model ?? defaultModel, params?.modelProvider ?? defaultProvider),
@@ -1204,7 +1211,6 @@ export function createHandlers({
       // The TUI expects the notification as well as the response; without it the
       // session list and header stay empty.
       ctx?.emit?.("thread/started", { thread: response.thread });
-      if (startupWarning && !thread.ephemeral) ctx?.emit?.("warning", { threadId: thread.id, message: startupWarning });
       return response;
     },
 
@@ -1292,6 +1298,7 @@ export function createHandlers({
     async "turn/start"(params, ctx) {
       const thread = getThread(params?.threadId);
       requireIdle(thread, "start a turn");
+      if (!thread.oneShot) requireSandbox(params, thread);
       const text = textOf(params?.input);
       if (!thread.preview) thread.preview = text.slice(0, 120);
       // The client the user is typing in drives the thread from now on: its
@@ -1489,6 +1496,7 @@ export function createHandlers({
       const child = subagentThread(params?.threadId);
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
+      requireSandbox(params, thread);
       await resumeWith(thread, params);
       if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
@@ -1813,8 +1821,8 @@ export function textOf(input) {
  * — useful in tests, wrong in production, where the platform surface has to
  * reach the Rust app-server.
  */
-export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, startupWarning = null, forward = null, onError = () => {}, onTrace = null, onIdle = null, onRemoteStopped = () => {}, loopback = false, authToken = null }) {
-  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, startupWarning });
+export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, sandboxProblem, forward = null, onError = () => {}, onTrace = null, onIdle = null, onRemoteStopped = () => {}, loopback = false, authToken = null }) {
+  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, sandboxProblem });
   // Ours are unknown to the Rust side: a thread id it would look up is dropped.
   const forwardPlatform = forward
     ? (method, params, ...context) => {

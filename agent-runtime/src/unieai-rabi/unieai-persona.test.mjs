@@ -117,7 +117,6 @@ test("every persona with a subagent tool says when to delegate, and the minimal 
     "Call wait_agents only when you are blocked on a result",
     "Use subagent_fork only when the child truly needs this conversation's history",
     "needs no permission from the user",
-    "covers those two tools, not subagent",
     "carry out your brief directly instead of delegating it again",
   ];
   for (const [name, text] of variants()) {

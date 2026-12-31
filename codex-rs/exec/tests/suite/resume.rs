@@ -749,13 +749,13 @@ async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
 
     std::fs::write(
         test.home_path().join("config.toml"),
-        "default_permissions = ':workspace'\nmodel = 'gpt-5.4'\nmodel_reasoning_effort = 'low'\n",
+        "model_provider = 'openai'\ndefault_permissions = ':workspace'\nmodel = 'gpt-5.4'\nmodel_reasoning_effort = 'low'\n",
     )?;
     // Start with settings that differ from the user defaults.
     let marker = format!("resume-by-id-{}", Uuid::new_v4());
     let prompt = format!("echo {marker}");
 
-    test.cmd_with_server(&server)
+    test.cmd_with_server_without_provider(&server)
         .args(["-c", "default_permissions=':read-only'"])
         .args(["--model", "gpt-5.5", "-c", "model_reasoning_effort='high'"])
         .arg("--skip-git-repo-check")
@@ -777,7 +777,7 @@ async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
     let prompt2 = format!("echo {marker2}");
 
     let output = test
-        .cmd_with_server(&server)
+        .cmd_with_server_without_provider(&server)
         .arg("--skip-git-repo-check")
         .args(["--color", "never"])
         .arg(&prompt2)

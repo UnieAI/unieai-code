@@ -147,10 +147,9 @@ wsl --install                                   # then restart Windows
 wsl -u root apt-get install -y bubblewrap       # Ubuntu / Debian
 ```
 
-Install the tools your project needs (node, python, …) in WSL too. Without WSL,
-UnieAI Code says so at the start of a session and uses the weaker native Windows
-sandbox. `UNIEAI_WINDOWS_SANDBOX=wsl` refuses to run commands without WSL, `native`
-never uses it, and `UNIEAI_WSL_DISTRO` picks a distribution other than the default.
+Install the tools your project needs (node, python, …) in WSL too. Without a working
+WSL, UnieAI Code does not start a session and says what to install.
+`UNIEAI_WINDOWS_SANDBOX=native` uses the weaker native Windows sandbox instead, and `UNIEAI_WSL_DISTRO` picks a distribution other than the default.
 The codex engine keeps its own Windows sandbox.
 
 ### Run

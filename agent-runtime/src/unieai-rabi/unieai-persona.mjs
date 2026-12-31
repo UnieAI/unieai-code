@@ -118,7 +118,7 @@ export function buildPersona({
 - Either way, decide by reasoning about the conflict, not by how recently the message arrived. Dropping a half-finished edit for every new idea leaves the workspace in pieces and the earlier request unfinished.
 
 # Delegation
-- subagent starts a separate agent with its own context that works while you do. Starting one needs no permission from the user. The rule to use workflow or ralph only when the user explicitly asks covers those two tools, not subagent.
+- subagent starts a separate agent with its own context that works while you do. Starting one needs no permission from the user.
 - Delegate when:
   - The task splits into two or more independent pieces: start one subagent per piece, all in one message, and do your own piece while they run.
   - Answering a question means searching broadly (more than about five files): delegate the search and ask for a short answer with \`file:line\` references.
