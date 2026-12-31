@@ -58,15 +58,15 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) worktrees_enabled: bool,
     pub(crate) allow_elevate_sandbox: bool,
     pub(crate) side_conversation_active: bool,
-    /// Which listed commands answer "coming soon" instead of running.
+    /// Which commands do not work in this session; see `SlashCommand::hidden`.
     pub(crate) coming_soon: ComingSoonContext,
 }
 
 /// Return the built-ins that should be visible/usable for the current input.
 ///
-/// A coming-soon command stays listed whatever gate would hide it (no ChatGPT
-/// account for /apps, no voice runtime, no collaboration modes on uac): it is
-/// shown with its marker and dispatch answers with a notice.
+/// A coming-soon command is kept whatever gate would drop it (no ChatGPT
+/// account for /apps, no voice runtime, no collaboration modes on uac), so
+/// that typing it gets dispatch's notice; `commands_for_popup` hides it.
 pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static str, SlashCommand)> {
     let soon = |cmd: &SlashCommand| cmd.coming_soon(flags.coming_soon);
     built_in_slash_commands()
@@ -107,7 +107,7 @@ pub(crate) fn commands_for_popup(
             continue;
         }
         // Hidden here, but still found by name: dispatch says why codex lacks it.
-        if crate::unieai_engine::only_uac_serves(cmd) {
+        if crate::unieai_engine::only_uac_serves(cmd) || cmd.hidden(flags.coming_soon) {
             continue;
         }
         commands.push(SlashCommandItem::Builtin(cmd));
@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn coming_soon_commands_stay_listed_past_their_gates() {
+    fn coming_soon_commands_are_hidden_but_resolve_when_typed() {
         let flags = BuiltinCommandFlags {
             collaboration_modes_enabled: false,
             connectors_enabled: false,
@@ -337,13 +337,14 @@ mod tests {
                 uac_engine: true,
                 no_openai_services: true,
                 feedback_to_openai: true,
+                no_remote_relay: true,
             },
             ..all_enabled_flags()
         };
-        for name in ["plan", "apps", "plugins", "voice"] {
+        for name in ["plan", "apps", "plugins", "voice", "remote-control"] {
             assert!(
                 find_builtin_command(name, flags).is_some(),
-                "/{name} should resolve so dispatch can say it is coming soon"
+                "/{name} should resolve so dispatch can say why it does not run"
             );
         }
         let listed = commands_for_popup(flags, &[]);
@@ -354,13 +355,18 @@ mod tests {
             SlashCommand::Review,
             SlashCommand::Side,
             SlashCommand::Hooks,
+            SlashCommand::Memories,
+            SlashCommand::Feedback,
+            SlashCommand::Rc,
+            SlashCommand::RemoteControl,
         ] {
             assert!(
-                listed.contains(&SlashCommandItem::Builtin(command)),
-                "/{} should stay in the popup",
+                !listed.contains(&SlashCommandItem::Builtin(command)),
+                "/{} should not be in the popup",
                 command.command()
             );
         }
+        assert!(listed.contains(&SlashCommandItem::Builtin(SlashCommand::Model)));
     }
 
     #[test]

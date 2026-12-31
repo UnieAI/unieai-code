@@ -2282,7 +2282,6 @@ impl BottomPane {
     pub(crate) fn open_command_palette(&mut self) {
         let view = command_palette_view::CommandPaletteView::new(
             self.composer.palette_command_items(),
-            self.composer.coming_soon_context(),
             self.app_event_tx.clone(),
         );
         self.push_view(Box::new(view));

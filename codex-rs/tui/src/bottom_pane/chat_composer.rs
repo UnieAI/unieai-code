@@ -1125,10 +1125,6 @@ impl ChatComposer {
         self.update_slash_command_catalog(|composer| composer.coming_soon = context);
     }
 
-    pub(crate) fn coming_soon_context(&self) -> ComingSoonContext {
-        self.coming_soon
-    }
-
     fn update_slash_command_catalog(&mut self, update: impl FnOnce(&mut Self)) {
         update(self);
         self.sync_popups();

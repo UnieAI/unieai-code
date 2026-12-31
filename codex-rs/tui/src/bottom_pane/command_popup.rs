@@ -19,7 +19,6 @@ use super::slash_commands::ServiceTierCommand;
 use super::slash_commands::SlashCommandItem;
 use super::slash_commands::commands_for_popup;
 use super::slash_commands::match_command_name;
-use crate::slash_command::COMING_SOON_MARKER;
 use crate::slash_command::ComingSoonContext;
 use crate::slash_command::SlashCommand;
 
@@ -49,7 +48,6 @@ pub(crate) struct CommandPopup {
     side_conversation_active: bool,
     state: ScrollState,
     daybreak_command_description: Option<&'static str>,
-    coming_soon: ComingSoonContext,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -129,7 +127,6 @@ impl CommandPopup {
             side_conversation_active: flags.side_conversation_active,
             state: ScrollState::new(),
             daybreak_command_description: flags.daybreak_command_description,
-            coming_soon: flags.coming_soon,
         }
     }
 
@@ -261,7 +258,7 @@ impl CommandPopup {
                         .daybreak_command_description
                         .unwrap_or(item.description())
                         .to_string(),
-                    _ => item.description_in(self.coming_soon),
+                    _ => item.description().to_string(),
                 };
                 let disabled_reason = self.unavailable_reason(&item);
                 GenericDisplayRow {
@@ -341,16 +338,6 @@ impl CommandItem {
         match self {
             Self::Builtin(cmd) => cmd.command(),
             Self::ServiceTier(command) => &command.name,
-        }
-    }
-
-    /// The description with the coming-soon marker when it applies.
-    pub(crate) fn description_in(&self, coming_soon: ComingSoonContext) -> String {
-        match self {
-            Self::Builtin(cmd) if cmd.coming_soon(coming_soon) => {
-                format!("{}{COMING_SOON_MARKER}", cmd.description())
-            }
-            _ => self.description().to_string(),
         }
     }
 
@@ -575,21 +562,14 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
-    fn app_command_popup_snapshot() {
-        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
-        popup.on_composer_text_change("/app".to_string());
+    fn desktop_handoff_is_not_in_popup() {
+        let popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
 
-        let width = 72;
-        let area = Rect::new(
-            /*x*/ 0,
-            /*y*/ 0,
-            width,
-            popup.calculate_required_height(width),
+        assert!(
+            !popup
+                .filtered_items()
+                .contains(&CommandItem::Builtin(SlashCommand::App))
         );
-        let mut buf = Buffer::empty(area);
-        popup.render_ref(area, &mut buf);
-
-        insta::assert_snapshot!("command_popup_app", format!("{buf:?}"));
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -771,13 +751,14 @@ mod tests {
     }
 
     #[test]
-    fn coming_soon_commands_are_marked_in_popup() {
+    fn coming_soon_commands_are_not_in_popup() {
         let mut popup = CommandPopup::new(
             CommandPopupFlags {
                 coming_soon: ComingSoonContext {
                     uac_engine: true,
                     no_openai_services: true,
                     feedback_to_openai: true,
+                    no_remote_relay: true,
                 },
                 ..CommandPopupFlags::default()
             },
@@ -785,17 +766,12 @@ mod tests {
         );
         popup.on_composer_text_change("/re".to_string());
 
-        let width = 80;
-        let area = Rect::new(
-            /*x*/ 0,
-            /*y*/ 0,
-            width,
-            popup.calculate_required_height(width),
-        );
-        let mut buf = Buffer::empty(area);
-        popup.render_ref(area, &mut buf);
-
-        insta::assert_snapshot!("command_popup_coming_soon", format!("{buf:?}"));
+        let commands = popup
+            .filtered_items()
+            .iter()
+            .map(|item| item.command().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(commands, vec!["rename", "resume", "recap"]);
     }
 
     #[test]

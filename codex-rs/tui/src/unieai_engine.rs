@@ -32,7 +32,9 @@ const UAC_MODE_FILE: &str = "mode";
 const UAC_SOCKET: &str = "app-server.sock";
 const UAC_LOG: &str = "server.log";
 const UAC_SCRIPT: &str = "agent-runtime/bin/unieai-uac-server.mjs";
-const UAC_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// On Windows the server first asks WSL whether it can hold the shell, and a
+/// stopped distribution takes seconds to boot (unieai-wsl.mjs's probe: 2 x 15).
+const UAC_START_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 50 } else { 20 });
 const UAC_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +189,7 @@ pub(crate) fn assumed_coming_soon_context() -> crate::slash_command::ComingSoonC
         uac_engine: session_is_uac(),
         no_openai_services: true,
         feedback_to_openai: true,
+        no_remote_relay: true,
     }
 }
 
