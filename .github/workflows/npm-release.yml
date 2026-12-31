@@ -101,7 +101,7 @@ jobs:
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
+    timeout-minutes: 355
     defaults:
       run:
         working-directory: codex-rs
