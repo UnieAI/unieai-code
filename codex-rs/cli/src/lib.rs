@@ -1,17 +1,17 @@
-pub mod debug_peers;
 pub mod cloud_config;
+pub mod debug_peers;
 pub(crate) mod debug_sandbox;
 mod exit_status;
 mod git_credential;
 pub(crate) mod login;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod shared_sandbox_launcher;
 pub mod unieai_artifact;
 pub mod unieai_browser;
 pub mod unieai_kube;
 pub mod unieai_peers;
 pub mod unieai_remote_control;
 pub mod unieai_self_hosted_login;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub mod shared_sandbox_launcher;
 
 use clap::Args;
 use clap::Parser;

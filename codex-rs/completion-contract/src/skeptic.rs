@@ -98,7 +98,13 @@ fn normalize_bullet(line: &str) -> String {
     // makes the fingerprint insensitive to how the same complaint is phrased.
     let out: String = out
         .chars()
-        .map(|c| if c.is_alphanumeric() && !c.is_numeric() { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() && !c.is_numeric() {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
 
     out.split_whitespace().collect::<Vec<_>>().join(" ")

@@ -111,5 +111,9 @@ fn post_json(url: &str, key: &str, body: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if text.trim().is_empty() { None } else { Some(text) }
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }

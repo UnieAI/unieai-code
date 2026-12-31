@@ -56,7 +56,8 @@ use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::tui::alternate_screen::ALTERNATE_SCREEN;
 pub(super) use crate::tui::event_stream::EventBroker;
-use crate::tui::event_stream::TuiEventStream;
+pub(crate) use crate::tui::event_stream::TerminalInput;
+pub(crate) use crate::tui::event_stream::TuiEventStream;
 #[cfg(unix)]
 use crate::tui::job_control::SuspendContext;
 use crate::tui::screen_size::ScreenSizePolicy;
@@ -67,6 +68,7 @@ mod alternate_screen;
 mod event_stream;
 mod frame_rate_limiter;
 mod frame_requester;
+pub(crate) mod image_cells;
 mod input_boundary;
 #[cfg(unix)]
 mod job_control;
@@ -339,6 +341,8 @@ enum KeyboardRestore {
 pub(crate) enum TerminalHandoff {
     Restore,
     KeepScreen,
+    /// Restore the screen and discard trailing picker input before returning to the draft.
+    Picker,
 }
 
 fn restore_common(
@@ -356,7 +360,7 @@ fn restore_common(
             let _ = execute!(stdout(), keyboard_modes::DisableModifyOtherKeys);
             result
         }
-        TerminalHandoff::Restore | TerminalHandoff::KeepScreen => {
+        TerminalHandoff::Restore | TerminalHandoff::KeepScreen | TerminalHandoff::Picker => {
             ALTERNATE_SCREEN.restore(&mut stdout(), keyboard_restore)
         }
     };
@@ -378,10 +382,6 @@ fn restore_common(
     if !matches!(raw_mode_restore, RawModeRestore::Keep)
         && let Err(err) = disable_raw_mode()
     {
-        first_error.get_or_insert(err);
-    }
-    #[cfg(windows)]
-    if let Err(err) = windows_console::restore_input_mode() {
         first_error.get_or_insert(err);
     }
     let mut out = stdout().lock();
@@ -450,6 +450,10 @@ pub(super) fn restore_after_exit_with_events(events: Option<&EventBroker>) -> Re
         TerminalHandoff::Restore,
     )
     .err();
+    #[cfg(windows)]
+    if let Err(err) = windows_console::restore_input_mode(/*handoff*/ None) {
+        first_error.get_or_insert(err);
+    }
     if let Err(err) = terminal_stderr::finish() {
         first_error.get_or_insert(err);
     }
@@ -610,6 +614,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     #[cfg(not(unix))]
     let implicit_bidi = None;
     tui.bidi_layout = terminal_capabilities::needs_bidi_layout(implicit_bidi);
+    tui.ambiguous_width = terminal_capabilities::ambiguous_width();
     tui.virtual_image_base = session.virtual_image_base();
     let stderr_guard = terminal_stderr::TerminalStderrGuard::install()?;
     let initialized_terminal = InitializedTerminal {
@@ -731,6 +736,7 @@ enum DeferredClear {
 }
 
 pub struct Tui {
+    pub(crate) terminal_resume: Option<Box<crate::terminal_resume::Reporter>>,
     pub(crate) link_hover: link_pointer::LinkHover,
     frame_requester: FrameRequester,
     shortcut_hud: Option<crate::bottom_pane::ShortcutHud>,
@@ -747,12 +753,14 @@ pub struct Tui {
     pub(crate) retained_images: Vec<crate::transcript_image::ImagePlacement>,
     alt_saved_viewport: Option<ratatui::layout::Rect>,
     #[cfg(unix)]
-    suspend_context: SuspendContext,
+    pub(crate) suspend_context: SuspendContext,
     // True when an overlay or the owned transcript uses the alternate screen.
     alt_screen_active: Arc<AtomicBool>,
     // True when terminal/tab is focused; updated internally from crossterm events
     terminal_focused: Arc<AtomicBool>,
     enhanced_keys_supported: bool,
+    // The current screen's keyboard stack entry can opt into standalone modifier events.
+    shortcut_guide_reports_modifier_keys: bool,
     // Cache the startup result so later configuration loads use the same terminal policy.
     pub(crate) prefer_inline_screen: bool,
     pub(crate) probed_kitty_graphics: Option<bool>,
@@ -767,6 +775,8 @@ pub struct Tui {
     // Copies and native ownership survive closing an overlay or startup picker.
     primary_selection: Arc<AtomicBool>,
     pub(crate) clipboard: crate::clipboard_copy::worker::ClipboardWorker,
+    /// A timed-out OS request holds its slot until the native call actually returns.
+    pub(crate) desktop_worker: std::sync::Arc<tokio::sync::Semaphore>,
     // Keeps unmanaged process stderr writes out of the inline viewport.
     _stderr_guard: terminal_stderr::TerminalStderrGuard,
 }
@@ -774,6 +784,7 @@ pub struct Tui {
 struct PendingHistoryLines {
     lines: Vec<HyperlinkLine>,
     wrap_policy: HistoryLineWrapPolicy,
+    finalized_stream: bool,
 }
 
 fn clear_for_viewport_change<B>(terminal: &mut CustomTerminal<B>, new_area: Rect) -> Result<()>
@@ -806,7 +817,7 @@ impl Tui {
         enhanced_keys_supported: bool,
         stderr_guard: terminal_stderr::TerminalStderrGuard,
     ) -> Self {
-        terminal.tracks_stdout_cursor = true;
+        terminal.uses_stdout = true;
         let (draw_tx, _) = broadcast::channel(1);
         let frame_requester = FrameRequester::new(draw_tx.clone());
 
@@ -822,13 +833,14 @@ impl Tui {
         );
 
         Self {
+            terminal_resume: None,
             link_hover: link_pointer::LinkHover::default(),
             frame_requester,
             shortcut_hud: None,
             shortcut_hud_area: None,
             draw_tx,
             event_broker: Arc::new(event_broker),
-            terminal_size_tags: Vec::new(),
+            terminal_size_tags: Default::default(),
             terminal,
             pending_history_lines: vec![],
             clear_on_draw: None,
@@ -842,6 +854,7 @@ impl Tui {
             alt_screen_active: Arc::new(AtomicBool::new(false)),
             terminal_focused: Arc::new(AtomicBool::new(true)),
             enhanced_keys_supported,
+            shortcut_guide_reports_modifier_keys: false,
             prefer_inline_screen: false,
             probed_kitty_graphics: None,
             notification_backend: Some(detect_backend(NotificationMethod::default())),
@@ -852,6 +865,7 @@ impl Tui {
             mouse_capture: MouseCapture::Inherit,
             primary_selection: terminal_capabilities::detect_primary_selection(),
             clipboard: Default::default(),
+            desktop_worker: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             _stderr_guard: stderr_guard,
         }
     }
@@ -994,6 +1008,20 @@ impl Tui {
         self.enhanced_keys_supported
     }
 
+    pub(crate) fn set_shortcut_guide_keyboard_mode(&mut self, enabled: bool) {
+        let enabled = enabled
+            && keyboard_modes::supports_modifier_key_reporting(self.enhanced_keys_supported);
+        if enabled == self.shortcut_guide_reports_modifier_keys {
+            return;
+        }
+        let result =
+            keyboard_modes::set_modifier_key_reporting(self.terminal.backend_mut(), enabled);
+        // A partial enable write can still take effect. Remember to send the disable.
+        if enabled || result.is_ok() {
+            self.shortcut_guide_reports_modifier_keys = enabled;
+        }
+    }
+
     pub fn is_alt_screen_active(&self) -> bool {
         self.alt_screen_active.load(Ordering::Relaxed)
     }
@@ -1016,10 +1044,10 @@ impl Tui {
         #[cfg(unix)]
         if self.enhanced_keys_supported
             && crate::terminal_probe::da1_supported()
-            && terminal_capabilities::supports_live_palette()
+            && let Some(mode) = terminal_capabilities::live_palette()
         {
             self.event_broker
-                .enable_palette_source(self.frame_requester());
+                .enable_palette_source(self.frame_requester(), mode);
         }
         #[cfg(windows)]
         {
@@ -1033,6 +1061,8 @@ impl Tui {
     /// Reclaim terminal modes and stderr after a panic hook ran inside a recovery boundary.
     pub(crate) fn recover_after_caught_panic(&mut self) -> Result<()> {
         set_modes()?;
+        let restore_modifier_reporting =
+            std::mem::take(&mut self.shortcut_guide_reports_modifier_keys);
         #[cfg(windows)]
         {
             self.pause_events();
@@ -1053,6 +1083,7 @@ impl Tui {
             self.enter_alt_screen()?;
             self.alt_saved_viewport = saved.or(self.alt_saved_viewport);
         }
+        self.set_shortcut_guide_keyboard_mode(restore_modifier_reporting);
         self.terminal.invalidate_viewport();
         self.frame_requester().schedule_frame();
         Ok(())
@@ -1065,7 +1096,8 @@ impl Tui {
     /// Pause the event stream and drain all input through crossterm so incomplete bracketed paste
     /// remains safely framed.
     pub(crate) fn discard_pending_input_before_interactive_screen(&mut self) -> Result<()> {
-        self.pause_events();
+        self.link_hover.mouse = None;
+        self.event_broker.pause_for_input_drain();
         let drain_result = discard_pending_terminal_input();
         self.resume_events();
         drain_result
@@ -1074,7 +1106,8 @@ impl Tui {
     /// Keep terminal events paused between batches. The caller retries before showing
     /// the restored composer or allowing fresh input.
     pub(crate) fn discard_pending_input_after_thread_transition(&mut self) -> std::task::Poll<()> {
-        self.pause_events();
+        self.link_hover.mouse = None;
+        self.event_broker.pause_for_input_drain();
         let result = self.event_broker.drain_transition_input();
         if let Err(err) = result {
             if err.kind() == std::io::ErrorKind::TimedOut {
@@ -1103,15 +1136,41 @@ impl Tui {
         F: FnOnce() -> Fut,
         Fut: Future<Output = std::result::Result<R, E>>,
     {
-        // Pause crossterm events to avoid stdin conflicts with external program `f`.
+        self.pause_for_handoff(handoff)?;
+        self.run_with_paused_input(handoff, f).await
+    }
+
+    /// On failure the current screen retains input and can process another batch.
+    pub(crate) fn pause_for_handoff(&mut self, _handoff: TerminalHandoff) -> io::Result<()> {
+        #[cfg(windows)]
+        if matches!(_handoff, TerminalHandoff::Picker)
+            && self.event_broker.has_pending_windows_input()
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         self.link_hover.mouse = None;
         if let Err(err) = self.event_broker.pause_for_handoff(
             #[cfg(windows)]
-            handoff,
+            _handoff,
         ) {
             self.resume_events();
-            return Err(err.into());
+            return Err(err);
         }
+        Ok(())
+    }
+
+    /// Run the operation once after `pause_for_handoff` succeeds, then resume the input stream.
+    pub(crate) async fn run_with_paused_input<R, E, Fut>(
+        &mut self,
+        handoff: TerminalHandoff,
+        f: impl FnOnce() -> Fut,
+    ) -> std::result::Result<R, E>
+    where
+        E: From<io::Error>,
+        Fut: Future<Output = std::result::Result<R, E>>,
+    {
+        let restore_modifier_reporting = self.shortcut_guide_reports_modifier_keys;
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
 
         // Restore both screens' input modes before giving the terminal to an editor. Repaint the
         // last frame on the alternate screen so separate-window editors leave Codex visible.
@@ -1156,6 +1215,12 @@ impl Tui {
             }
             restore_keep_raw(TerminalHandoff::Restore)
         };
+        // Both screens share console input on Windows. Restore it once
+        // after the last screen transition, which can itself change the input mode.
+        #[cfg(windows)]
+        if let Err(err) = windows_console::restore_input_mode(Some(handoff)) {
+            tracing::warn!(%err, "failed to restore Windows console input");
+        }
         if let Err(err) = restore_result {
             tracing::warn!("failed to restore terminal modes before external program: {err}");
         }
@@ -1185,6 +1250,8 @@ impl Tui {
         }
         if let Err(err) = set_modes() {
             tracing::warn!("failed to re-enable terminal modes after external program: {err}");
+        } else {
+            self.shortcut_guide_reports_modifier_keys = false;
         }
         self.terminal.invalidate_cursor_state();
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
@@ -1195,9 +1262,19 @@ impl Tui {
         if was_alt_screen {
             let _ = self.enter_alt_screen();
         }
+        self.set_shortcut_guide_keyboard_mode(restore_modifier_reporting);
 
         crate::terminal_program_status::invalidate_terminal_program_status();
-        self.resume_events();
+        if let Some(resume) = &mut self.terminal_resume {
+            resume.invalidate();
+        }
+        if matches!(handoff, TerminalHandoff::Picker) {
+            // Re-enabling Windows input reporting can queue a second Enter.
+            // Drain after the mode replies, while the draft still owns no input.
+            self.discard_pending_input_before_interactive_screen()?;
+        } else {
+            self.resume_events();
+        }
         self.schedule_screen_size_recheck(Duration::ZERO);
         output
     }
@@ -1293,6 +1370,7 @@ impl Tui {
         if !self.alt_screen_enabled {
             return Ok(());
         }
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
         self.terminal
             .clear_frame_images(&mut self.retained_images)?;
         // Entry can change buffers before later input-mode configuration fails.
@@ -1327,7 +1405,16 @@ impl Tui {
                 size.width,
                 size.height,
             ));
-            let _ = self.terminal.clear();
+            if self.is_owned_screen()
+                && (self.ambient_pet_image_state.has_sixel_area()
+                    || self.pet_picker_preview_image_state.has_sixel_area())
+            {
+                self.terminal.clear_visible_screen()?;
+                self.ambient_pet_image_state.forget_sixel_area();
+                self.pet_picker_preview_image_state.forget_sixel_area();
+            } else {
+                let _ = self.terminal.clear();
+            }
         }
         result
     }
@@ -1348,6 +1435,7 @@ impl Tui {
         if !self.alt_screen_enabled || !self.is_alt_screen_active() {
             return Ok(());
         }
+        self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
         self.terminal
             .clear_frame_images(&mut self.retained_images)?;
         let result = ALTERNATE_SCREEN.leave(self.terminal.backend_mut());
@@ -1392,10 +1480,25 @@ impl Tui {
         {
             last.lines.extend(lines);
         } else {
-            self.pending_history_lines
-                .push(PendingHistoryLines { lines, wrap_policy });
+            self.pending_history_lines.push(PendingHistoryLines {
+                lines,
+                wrap_policy,
+                finalized_stream: false,
+            });
         }
         self.frame_requester().schedule_frame();
+    }
+
+    pub(crate) fn mark_pending_history_finalized(&mut self) {
+        if let Some(batch) = self.pending_history_lines.last_mut() {
+            batch.finalized_stream = true;
+        }
+    }
+
+    pub(crate) fn has_pending_finalized_stream(&self) -> bool {
+        self.pending_history_lines
+            .iter()
+            .any(|batch| batch.finalized_stream)
     }
 
     pub fn clear_pending_history_lines(&mut self) {
@@ -1532,7 +1635,7 @@ impl Tui {
                 && terminal.virtual_image_base.is_none();
             if retained_images.iter().any(|placement| {
                 !preserves_viewport
-                    || !placement.image.protocol.survives_history_insertion()
+                    || !placement.image.survives_history_insertion
                     || placement.area.intersection(viewport) != placement.area
             }) {
                 terminal.clear_frame_images(retained_images)?;
@@ -1614,9 +1717,17 @@ impl Tui {
             .suspend_context
             .prepare_resume_action(&mut self.alt_saved_viewport);
 
-        // Precompute any viewport updates that need a cursor-position query before entering
-        // the synchronized update, to avoid racing with the event reader.
-        let mut pending_viewport_area = self.pending_viewport_area(screen_size)?;
+        let clear_sixel_on_resize = self.is_owned_screen()
+            && screen_size != self.terminal.last_known_screen_size
+            && (self.ambient_pet_image_state.has_sixel_area()
+                || self.pet_picker_preview_image_state.has_sixel_area());
+        // Precompute inline viewport updates that need a cursor-position query before
+        // entering the synchronized update, to avoid racing with the event reader.
+        let mut pending_viewport_area = if clear_sixel_on_resize {
+            None
+        } else {
+            self.pending_viewport_area(screen_size)?
+        };
 
         ensure_virtual_terminal_processing()?;
 
@@ -1654,10 +1765,18 @@ impl Tui {
                 )?;
                 area.y = screen_size.height - area.height;
             }
-            if area != terminal.viewport_area {
+            if clear_sixel_on_resize {
+                terminal.clear_visible_screen()?;
+                // The clear already erased the Sixel pixels. Cleaning their old
+                // coordinates after the text redraw could overwrite the new layout.
+                self.ambient_pet_image_state.forget_sixel_area();
+                self.pet_picker_preview_image_state.forget_sixel_area();
+            } else if area != terminal.viewport_area {
                 // On startup, the old viewport can still be empty. Clear from the
                 // new viewport top so stale shell cells do not show through spaces.
                 clear_for_viewport_change(terminal, area)?;
+            }
+            if area != terminal.viewport_area {
                 terminal.set_viewport_area(area);
             }
 
@@ -1695,6 +1814,10 @@ impl Tui {
         &mut self,
         request: Option<crate::pets::AmbientPetDraw>,
     ) -> std::result::Result<(), crate::pets::PetImageRenderError> {
+        // A missing request must still clear an image drawn before pets were disabled.
+        if request.is_none() && self.ambient_pet_image_state == Default::default() {
+            return Ok(());
+        }
         if let Err(err) = ensure_virtual_terminal_processing() {
             return Err(crate::pets::PetImageRenderError::Terminal(err));
         }

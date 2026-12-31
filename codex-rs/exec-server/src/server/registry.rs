@@ -62,7 +62,7 @@ use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
 use crate::server::ExecServerHandler;
 
-pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
+pub(crate) fn build_router(account_plugin_access: bool) -> RpcRouter<ExecServerHandler> {
     let mut router = RpcRouter::new();
     router.notification(
         INITIALIZED_METHOD,
@@ -79,7 +79,8 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
     router.request_with_id(
         HTTP_REQUEST_METHOD,
         |handler: Arc<ExecServerHandler>, request_id, params: HttpRequestParams| async move {
-            handler.http_request(request_id, params).await
+            handler.http_request(request_id, params).await?;
+            Ok(None)
         },
     );
     router.request_with_trace(
@@ -113,6 +114,14 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
             handler.discover_capability_roots(params).await
         },
     );
+    if account_plugin_access {
+        router.request(
+            crate::protocol::PLUGIN_RECONCILE_METHOD,
+            |handler: Arc<ExecServerHandler>, _params: crate::protocol::PluginReconcileParams| async move {
+                handler.plugin_reconcile().await
+            },
+        );
+    }
     router.request(
         CAPABILITIES_DISCOVER_V2_METHOD,
         |handler: Arc<ExecServerHandler>, params: DiscoverV2CapabilitiesRequest| async move {
@@ -137,24 +146,53 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
             handler.signal(params).await
         },
     );
-    router.request(
+    router.request_with_id(
         EXEC_TERMINATE_METHOD,
-        |handler: Arc<ExecServerHandler>, params: TerminateParams| async move {
-            handler.terminate(params).await
+        |handler: Arc<ExecServerHandler>, request_id, params: TerminateParams| async move {
+            let response = handler.terminate(request_id, params).await?;
+            Ok(response.map(|response| serde_json::json!(response)))
         },
     );
-    router.request(
+    router.request_with_id(
         FS_READ_FILE_METHOD,
-        |handler: Arc<ExecServerHandler>, params: WireFsReadFileParams| async move {
-            let params = params.try_into_request(resolve_filesystem_sandbox)?;
-            handler.fs_read_file(params).await
+        |handler: Arc<ExecServerHandler>, id, mut params: WireFsReadFileParams| {
+            // Reserve before dispatch so a following cancellation cannot overtake the read.
+            let stream = params
+                .stream_response
+                .then(|| handler.reserve_response_stream(id));
+            async move {
+                let check = params.check_config.take();
+                let params = params.try_into_request(resolve_filesystem_sandbox)?;
+                if let Some(stream) = stream {
+                    return handler.stream_file(stream?, params, check).await;
+                }
+                if check.is_some() {
+                    return Err(invalid_params(
+                        "checkConfig requires a streaming read".into(),
+                    ));
+                }
+                let response = handler.fs_read_file(params).await?;
+                Ok(Some(serde_json::json!(response)))
+            }
+        },
+    );
+    router.notification(
+        crate::rpc::binary_response::STREAM_CONTROL_METHOD,
+        |handler: Arc<ExecServerHandler>, control| async move {
+            handler.control_stream(control);
+            Ok(())
         },
     );
     router.request(
         FS_OPEN_METHOD,
-        |handler: Arc<ExecServerHandler>, params: WireFsOpenParams| async move {
-            let params = params.try_into_request(resolve_filesystem_sandbox)?;
-            handler.fs_open(params).await
+        |handler: Arc<ExecServerHandler>, params: WireFsOpenParams| {
+            // Route setup runs before admission, so a later close can cancel even a queued open.
+            let registration = handler.reserve_fs_open(&params.handle_id);
+            async move {
+                let registration = registration?;
+                let params = params.try_into_request(resolve_filesystem_sandbox)?;
+                handler.fs_open(params, registration).await
+            }
         },
     );
     router.request(

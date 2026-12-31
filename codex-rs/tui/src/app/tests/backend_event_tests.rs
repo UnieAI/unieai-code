@@ -18,7 +18,7 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
     let (server, _, proxy) =
         session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
     let owner = server.backend_id();
-    let displayed = BackendId::new();
+    let displayed = app.selected_backend_id();
     let collision = ThreadId::new();
     assert!(app.backend_registry.observe(displayed, collision));
     let collision_row = overview_thread(
@@ -56,8 +56,6 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
             };
             app.handle_polled_backend_event(
                 &server,
-                displayed,
-                &mut HashMap::new(),
                 AppServerSessionEvent {
                     backend_id: owner,
                     event: AppServerEvent::ServerNotification(Box::new(notification)),
@@ -93,8 +91,6 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
             )?);
             app.handle_polled_backend_event(
                 &server,
-                displayed,
-                &mut HashMap::new(),
                 AppServerSessionEvent {
                     backend_id: owner,
                     event: AppServerEvent::ServerNotification(Box::new(notification)),
@@ -125,8 +121,6 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
         app.threads.thread_event_channels.insert(target, channel);
         app.handle_polled_backend_event(
             &server,
-            displayed,
-            &mut HashMap::new(),
             AppServerSessionEvent {
                 backend_id: owner,
                 event: AppServerEvent::ServerNotification(Box::new(
@@ -181,10 +175,9 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let (mut server, requests, proxy) =
         session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
     let id = ThreadId::new();
-    app.primary_thread_id = Some(id);
+    app.bind_task_root(id);
     set_test_initial_prompt(&mut app, String::new());
-    app.chat_widget
-        .handle_thread_session(test_thread_session(id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(id);
     app.chat_widget
         .restore_user_message_to_composer("keep draft".into());
     app.ensure_thread_channel(id);
@@ -197,8 +190,8 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let request = exec_approval_request(id, "foreign-turn", "command", /*approval_id*/ None);
     let loss: codex_app_server_protocol::ErrorNotification =
         serde_json::from_value(serde_json::json!({
-            "threadId": id.to_string(), "turnId": "", "willRetry": false,
-            "error": { "message": "Cloud stream ended. Reopen the conversation to reconnect." }
+            "threadId": id.to_string(), "turnId": "", "willRetry": true,
+            "error": { "message": "Cloud reply stream disconnected." }
         }))?;
     for event in [
         AppServerEvent::ServerNotification(Box::new(turn_started_notification(id, "foreign-turn"))),
@@ -219,6 +212,7 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
         .await;
     }
     let owner = server.backend_id();
+    app.bind_test_backend(foreign);
     for event in [
         AppServerEvent::Lagged { skipped: 1 },
         AppServerEvent::Disconnected {
@@ -253,8 +247,6 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
         }
         app.handle_polled_backend_event(
             &server,
-            foreign,
-            &mut HashMap::new(),
             AppServerSessionEvent {
                 backend_id: server.backend_id(),
                 event,
@@ -316,7 +308,8 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let history =
         super::active_reconnect::drain_history(&mut app, &mut tui, &mut server, &mut events)
             .await?;
-    insta::assert_snapshot!(history, @"■ Cloud stream ended. Reopen the conversation to reconnect.");
+    insta::assert_snapshot!(history, @"");
+    assert!(!app.chat_widget.thread_stream_disconnected);
     server.shutdown().await?;
     proxy.await??;
     Ok(())

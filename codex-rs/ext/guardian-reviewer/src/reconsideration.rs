@@ -6,6 +6,7 @@ use crate::GuardianReviewSessionOutcome;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
 use crate::outcome::ReviewInference;
+use codex_analytics::GuardianReviewAnalyticsResult;
 use codex_guardian_context::TruncatedBytes;
 use codex_otel::SessionTelemetry;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
@@ -29,13 +30,15 @@ struct Selection {
 /// inference identifiers with whichever response survives selection.
 pub struct ReviewResponseSelection {
     reconsider_denials: bool,
+    deny_threshold_basis_points: Option<u16>,
     selection: Mutex<Selection>,
 }
 
 impl ReviewResponseSelection {
-    pub fn new(reconsider_denials: bool) -> Self {
+    pub fn new(reconsider_denials: bool, deny_threshold_basis_points: Option<u16>) -> Self {
         Self {
             reconsider_denials,
+            deny_threshold_basis_points,
             selection: Mutex::default(),
         }
     }
@@ -60,7 +63,8 @@ impl ReviewResponseSelection {
         response_id: &str,
         candidate: Option<String>,
     ) -> bool {
-        let candidate = candidate.map(GuardianReviewResponse::new);
+        let candidate =
+            candidate.map(|raw| GuardianReviewResponse::new(raw, self.deny_threshold_basis_points));
         let mut selection = self
             .selection
             .lock()
@@ -92,6 +96,7 @@ impl ReviewResponseSelection {
         &self,
         mut result: ReviewTurnResult,
         telemetry: Option<&SessionTelemetry>,
+        analytics: &mut GuardianReviewAnalyticsResult,
     ) -> ReviewTurnResult {
         let selection = std::mem::take(
             &mut *self
@@ -107,6 +112,10 @@ impl ReviewResponseSelection {
         }
         if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &mut result.outcome {
             response.truncated = selection.truncated;
+            analytics.guardian_response_id = response
+                .inference
+                .as_ref()
+                .map(|ids| ids.response_id.clone());
         }
         result
     }

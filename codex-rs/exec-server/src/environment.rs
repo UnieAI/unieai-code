@@ -1,7 +1,9 @@
 mod connect_options;
 mod discovery_recovery;
 mod discovery_v2;
+mod executor_config;
 pub use discovery_v2::supports_capability_discovery_v2;
+pub use executor_config::ExecutorPolicyInputs;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -34,6 +36,7 @@ use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT;
 use crate::client_api::ExecServerTransportParams;
 use crate::environment_bootstrap::PreparedEnvironmentManager;
 use crate::environment_bootstrap::PreparedEnvironmentSource;
+use crate::environment_config::DISCOVERY_TIMEOUT;
 use crate::environment_config::read_environment_config;
 use crate::environment_provider::DefaultEnvironmentProvider;
 use crate::environment_provider::EnvironmentDefault;
@@ -116,6 +119,17 @@ pub struct EnvironmentManager {
 pub struct EnvironmentReadyInfo {
     /// Ordered capability roots selected for this environment.
     pub selected_capability_roots: Vec<SelectedCapabilityRoot>,
+}
+
+impl EnvironmentReadyInfo {
+    /// A new Ready report can supersede a read even when it repeats the same roots.
+    pub fn same_report(previous: Option<&Arc<Self>>, current: Option<&Arc<Self>>) -> bool {
+        match (previous, current) {
+            (None, None) => true,
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            _ => false,
+        }
+    }
 }
 
 /// Maximum capability roots accepted from environment ready information.
@@ -323,16 +337,7 @@ impl EnvironmentManager {
             skills,
         } in environments
         {
-            if id.is_empty() {
-                return Err(ExecServerError::Protocol(
-                    "environment id cannot be empty".to_string(),
-                ));
-            }
-            if id == LOCAL_ENVIRONMENT_ID {
-                return Err(ExecServerError::Protocol(format!(
-                    "environment id `{LOCAL_ENVIRONMENT_ID}` is reserved for EnvironmentManager"
-                )));
-            }
+            validate_environment_id(&id)?;
             let environment = Environment::remote_with_transport(
                 transport,
                 /*local_runtime_paths*/ None,
@@ -407,6 +412,19 @@ impl EnvironmentManager {
     /// Returns the local environment instance when one is configured.
     pub fn try_local_environment(&self) -> Option<Arc<Environment>> {
         self.local_environment.as_ref().map(Arc::clone)
+    }
+
+    /// Host-owned files use the host's sandbox helpers even with no local executor selected.
+    /// Callers must still supply the sandbox context for the operation.
+    pub fn host_filesystem(&self) -> Arc<dyn ExecutorFileSystem> {
+        if let Some(local) = &self.local_environment {
+            return local.get_filesystem();
+        }
+        match &self.local_runtime_paths {
+            Some(paths) => Arc::new(LocalFileSystem::with_runtime_paths(paths.clone())),
+            // Without helpers, LocalFileSystem rejects reads that require a sandbox.
+            None => Arc::clone(&crate::LOCAL_FS),
+        }
     }
 
     /// Whether the host configured a local runtime at startup. A local app can
@@ -655,6 +673,11 @@ fn validate_environment_id(environment_id: &str) -> Result<(), ExecServerError> 
             "environment id `{LOCAL_ENVIRONMENT_ID}` is reserved for EnvironmentManager"
         )));
     }
+    if !codex_utils_path_uri::EnvironmentPathUri::supports_remote_owner(environment_id) {
+        tracing::warn!(
+            "This environment ID cannot be used in env:// file links. Use a lowercase UUID or a lowercase name outside the reserved namespaces."
+        );
+    }
     Ok(())
 }
 
@@ -714,6 +737,7 @@ pub struct Environment {
     skills: ScopedSkillsConfig,
     remote_client: Option<LazyRemoteExecServerClient>,
     ready_info: Arc<ArcSwapOption<EnvironmentReadyInfo>>,
+    executor_config: Arc<executor_config::ExecutorConfigCache>,
     // No sender means an ordinary environment. A provisioned environment retains a sender whose
     // value is None while Pending, Some(Ok(())) when Ready, or Some(Err(error)) when Failed.
     provisioning_status_tx: Option<watch::Sender<Option<Result<(), String>>>>,
@@ -732,6 +756,7 @@ impl Environment {
             remote_client: None,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::default()),
@@ -813,6 +838,7 @@ impl Environment {
             remote_client: None,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::with_local_runtime_paths(
@@ -849,6 +875,7 @@ impl Environment {
             remote_client: Some(client.clone()),
             skills,
             ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend,
@@ -977,6 +1004,23 @@ impl Environment {
         }
     }
 
+    /// Bound connection setup and legacy metadata lookup together for discovery.
+    #[tracing::instrument(
+        name = "exec_server.environment.info",
+        skip_all,
+        fields(remote = self.is_remote())
+    )]
+    pub async fn info_for_discovery(&self) -> Result<EnvironmentInfo, ExecServerError> {
+        match &self.remote_client {
+            Some(client) => {
+                client
+                    .environment_info_with_timeout(DISCOVERY_TIMEOUT)
+                    .await
+            }
+            None => Ok(EnvironmentInfo::local()),
+        }
+    }
+
     /// Registration on the installed Noise session, without connecting or refreshing it.
     ///
     /// Returns `None` before a session is installed and for non-Noise environments.
@@ -1029,6 +1073,19 @@ impl Environment {
             )
         })?;
         client.refresh_connection().await
+    }
+
+    /// Permanently retires this remote environment's connection and cancels attempts to connect.
+    ///
+    /// Existing handles share the retirement. Concurrent callers wait for the same
+    /// cleanup, and reconnecting requires a new environment instance.
+    pub async fn retire_connection(&self) -> Result<(), ExecServerError> {
+        let client = self.remote_client.as_ref().ok_or_else(|| {
+            ExecServerError::Protocol(
+                "connection retirement requires a remote environment".to_owned(),
+            )
+        })?;
+        client.retire_connection().await
     }
 
     /// Fetches uncached metadata, connecting or waiting for recovery as needed.

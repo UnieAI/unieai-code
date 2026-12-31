@@ -23,7 +23,7 @@ use crate::resume_picker::SessionSelection;
 use crate::tui::FrameRequester;
 use crate::tui::TuiEvent;
 
-fn startup_test_pump<I>(events: I) -> StartupDraftPump
+pub(crate) fn startup_test_pump<I>(events: I) -> StartupDraftPump
 where
     I: Iterator<Item = TuiEvent> + Send + 'static,
 {
@@ -32,6 +32,7 @@ where
     blossom.start_fresh();
     let header = startup_session_header(/*cwd*/ None);
     StartupDraftPump {
+        command_center: None,
         header,
         blossom: std::cell::RefCell::new(blossom),
         motion: crate::motion::MotionMode::Animated,
@@ -50,7 +51,7 @@ where
         pending_paste_newline: None,
         submission_pending: false,
         key_chord_matcher: Default::default(),
-        key_chords: crate::keymap::RuntimeKeymap::defaults().chords,
+        key_chords: crate::keymap::RuntimeKeymap::defaults().chords.clone(),
     }
 }
 
@@ -263,7 +264,7 @@ fn startup_draft_renders_full_empty_and_multiline_composer_frames() {
 }
 
 #[test]
-fn terminal_app_ssh_fallback_renders_inline_startup() {
+fn ssh_fallback_renders_inline_startup() {
     let pump = startup_test_pump(std::iter::empty());
     let owned_layout = super::layout::OwnedStartupLayout::new(&pump);
     let mut frames = Vec::new();
@@ -308,11 +309,11 @@ fn terminal_app_ssh_fallback_renders_inline_startup() {
             .collect::<Vec<_>>()
             .join("\n");
         frames.push(format!(
-            "terminal_app_over_ssh={prefer_inline_screen}, owned={owned}\n{frame}"
+            "prefer_inline_screen={prefer_inline_screen}, owned={owned}\n{frame}"
         ));
     }
     insta::assert_snapshot!(
-        "terminal_app_ssh_startup",
+        "ssh_startup",
         frames
             .join("\n---\n")
             .replace(crate::version::CODEX_CLI_VERSION, "<VERSION>")
@@ -424,8 +425,13 @@ async fn first_startup_frame_caps_the_draft_without_resizing_the_viewport() -> a
         let mut snapshots = Vec::new();
         for (mode, owned) in [("inline", false), ("owned", true)] {
             let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+            tui.terminal.ambiguous_width = crate::width::AmbiguousWidth::Wide;
             tui.set_owned_screen(owned)?;
-            let mut pump = quiet_startup_test_pump();
+            let mut pump = StartupDraftPump::new(
+                &tui,
+                StartupDraftInitialScreen::Composer,
+                StartupDraftSessionAction::New,
+            );
             pump.motion = crate::motion::MotionMode::Reduced;
             pump.max_conversation_width = Some(80);
             for (text, line) in [("", "Ask UnieAI Code"), (&draft, "› draft")] {
@@ -465,6 +471,11 @@ async fn first_startup_frame_caps_the_draft_without_resizing_the_viewport() -> a
                     ));
                 }
             }
+            // The composer must use the terminal's startup measurement even on the alternate screen.
+            let x = tui.terminal.last_known_cursor_pos.x;
+            pump.bottom_pane.insert_str("①");
+            pump.show(&mut tui)?;
+            assert_eq!(tui.terminal.last_known_cursor_pos.x, x + 2);
             tui.set_owned_screen(/*owned*/ false)?;
         }
         insta::assert_snapshot!("startup_composer_width", snapshots.join("\n"));

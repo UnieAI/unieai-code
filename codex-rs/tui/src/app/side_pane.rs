@@ -1,11 +1,12 @@
 //! Lay out paired conversations and handle pointer resizing for both workspace dividers.
 
 use super::App;
-use super::side_companion::SideCompanion;
 use super::sidebar;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar::SidebarLayout;
+use super::thread_views::ThreadView;
+use crate::bottom_pane;
 use crate::bottom_pane::FooterLayout;
 use crate::bottom_pane::StatusLineFocus;
 use crate::custom_terminal::Frame;
@@ -13,7 +14,6 @@ use crate::legacy_core::config::edit::ConfigEdit;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::local_settings::LocalSettings;
 use crate::render::renderable::Renderable;
-use crate::tui::FrameRequester;
 use crate::tui::Tui;
 use crate::tui::TuiEvent;
 use codex_protocol::ThreadId;
@@ -28,8 +28,7 @@ use crossterm::event::MouseEventKind::Up;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
-use ratatui::widgets::StatefulWidgetRef;
-use std::time::Duration;
+use ratatui::widgets::WidgetRef;
 
 pub(super) const GAP: u16 = 1;
 pub(super) const MIN_SPLIT_WIDTH: u16 = 100;
@@ -190,9 +189,7 @@ pub(super) fn pair_layout(
     } else {
         (parent, sidebar, child)
     };
-    if !app.threads.side_companions.contains_key(&passive_thread) {
-        return None;
-    }
+    app.view_for_thread(passive_thread)?;
     Some(SidePaneLayout {
         focused,
         passive,
@@ -537,18 +534,20 @@ impl SidePaneLayout {
     /// Paint the divider, retained transcript and draft without claiming the terminal cursor.
     pub(super) fn paint_companion(
         &self,
-        companion: &mut SideCompanion,
+        peer: &mut ThreadView,
         frame: &mut Frame<'_>,
         settings: &LocalSettings,
-        frames: &FrameRequester,
+        keymap: &crate::keymap::RuntimeKeymap,
         watch_only: bool,
     ) {
-        companion.flush_answer();
-        // Only the content is capped; keep the split and focus hit area unchanged.
         let area = Rect {
             width: settings.conversation_width(self.passive.width),
             ..self.passive
         };
+        peer.resize_owned_conversation(area.width);
+        peer.sync_owned_transcript(area.width, settings, keymap);
+        let widget = &peer.chat_widget;
+        let view = &mut peer.transcript_view;
         // Keep the live composer's bottom hint row blank on the inactive side.
         let hint_rows = 1;
         let composer_height = if watch_only {
@@ -562,11 +561,7 @@ impl SidePaneLayout {
             hint_rows,
             /*priority_hint_rows*/ hint_rows,
         );
-        let status = companion
-            .display
-            .status_line
-            .as_ref()
-            .filter(|_| !watch_only);
+        let status = widget.status_line_content().filter(|_| !watch_only);
         let wanted_status = status.map_or(0, |status| {
             status.height(footer.status_bounds(area.width, available))
         });
@@ -576,29 +571,47 @@ impl SidePaneLayout {
             height: above.saturating_sub(1),
             ..area
         };
-        if let Some(work) = &companion.display.work {
-            let row = work.row.with_timer(&work.timer);
+        if let Some((mut indicator, timer)) = widget.side_work() {
+            indicator.set_motion_preferences(&settings.tui);
+            let row = indicator.with_timer(timer);
             let height = row.desired_height(area.width).min(transcript.height);
             if height > 0 {
                 transcript.height -= height;
                 let status_area = Rect::new(area.x, transcript.bottom(), area.width, height);
                 row.render(status_area, frame.buffer);
-                frames.schedule_frame_in(Duration::from_secs(1));
             }
         }
-        crate::markdown_render::preferences::with_visible_local_paths(|| {
-            companion.view.render_parked(
-                transcript,
-                frame.buffer,
-                &companion.cells,
-                companion.display.active.as_deref(),
-                &companion.display.auxiliary,
-                settings.tui.collapse_turn_details,
-            );
-        });
-        frame
-            .image_placements
-            .extend(companion.view.image_placements());
+        // Keep clicks on the same text when focus restores the composer and wraps around a pet.
+        let (cells, mut inset) = (&peer.transcript_cells, 0);
+        if !watch_only && view.history.has_unloaded_history() {
+            let (width, cap) = (widget.history_wrap_width(area.width), transcript.height);
+            if width < area.width && view.dot_content_height(cells, area.width, cap) < cap {
+                transcript.width = width;
+            }
+            let mut gap = bottom_pane::ComposerGap::default();
+            if widget.no_modal_or_popup_active() {
+                let now = std::time::Instant::now();
+                let hint = widget.usage_notice(width.saturating_sub(2)).map(Into::into);
+                gap.needs_separator = view.composer_gap_has_content(width, hint.as_ref(), now);
+            }
+            let cols = bottom_pane::inset_footer_hint_area(area).width;
+            let footer = view.footer_with_navigation(cols, crate::motion::MotionMode::Reduced, "");
+            let bottom = widget.bottom_pane_renderable(bottom_pane::ComposerRenderOptions {
+                footer: footer.as_ref(),
+                composer_gap: Some(&gap),
+                command_popup_placement: if view.has_active_interaction() {
+                    bottom_pane::CommandPopupPlacement::Hidden
+                } else {
+                    bottom_pane::CommandPopupPlacement::Overlay
+                },
+                max_height: Some(composer_height_limit(area.height)),
+                ..Default::default()
+            });
+            let reserved = area.height - transcript.height;
+            inset = bottom.desired_height(area.width).saturating_sub(reserved);
+        }
+        view.render_passive(transcript, frame.buffer, cells, inset);
+        frame.image_placements.extend(view.image_placements());
 
         let composer = Rect {
             y: area.y + above,
@@ -615,15 +628,11 @@ impl SidePaneLayout {
             composer.width.saturating_sub(/*rhs*/ 2),
             composer_height - inset,
         );
+        let (prompt, textarea) = widget.side_draft();
         if !text_area.is_empty() {
-            frame.buffer[(composer.x, text_area.y)].set_symbol("›");
-            StatefulWidgetRef::render_ref(
-                &companion.display.draft.as_ref(),
-                text_area,
-                frame.buffer,
-                &mut Default::default(),
-            );
+            frame.buffer[(composer.x, text_area.y)].set_symbol(prompt);
         }
+        WidgetRef::render_ref(&textarea, text_area, frame.buffer);
         if let Some(status) = status {
             status.render(
                 footer.status_area(area),

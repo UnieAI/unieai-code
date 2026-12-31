@@ -5,6 +5,7 @@
 //! app-owned behavior.
 //! Return the large fixture on the heap so async scenarios do not embed it in their stack frames.
 
+pub(crate) use super::dots::connect_with_stable_fixture_login;
 use super::owned_transcript::tests::buffer_text;
 use super::*;
 use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
@@ -14,6 +15,112 @@ use codex_models_manager::test_support::get_model_offline_for_tests;
 
 pub(crate) use super::cloud_switch_wait::ClipboardHandoff;
 pub(crate) use super::cloud_switch_wait::wait_for_cloud_switch;
+
+impl App {
+    pub(super) fn handle_consolidate_agent_message(
+        &mut self,
+        tui: &mut tui::Tui,
+        source: history_cell::AgentMarkdownCell,
+        emitted_cells: usize,
+        scrollback_reflow: crate::app_event::ConsolidationScrollbackReflow,
+        deferred_history_cell: Option<Box<dyn HistoryCell>>,
+    ) -> Result<()> {
+        let reflow = self.update_history(tui, |view, output| {
+            view.consolidate_agent_message(
+                output,
+                source,
+                emitted_cells,
+                scrollback_reflow,
+                deferred_history_cell,
+            )
+        });
+        self.finish_stream_reflow(tui, reflow)
+    }
+
+    pub(super) fn prepend_older_transcript_cells(&mut self, cells: Vec<Arc<dyn HistoryCell>>) {
+        self.thread_views
+            .current_mut()
+            .prepend_older_transcript_cells(cells, self.overlay.as_mut());
+    }
+
+    pub(super) fn join_older_activity_group(&mut self, boundary: usize, turns: &[Turn]) {
+        self.thread_views.current_mut().join_older_activity_group(
+            boundary,
+            turns,
+            self.overlay.as_mut(),
+        );
+    }
+}
+
+impl super::thread_views::ThreadView {
+    pub(super) fn render_transcript(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer) {
+        self.transcript_view
+            .render(area, buf, &self.transcript_cells);
+    }
+
+    pub(super) fn selected_transcript_text(&mut self) -> Option<String> {
+        self.transcript_view.selected_text(&self.transcript_cells)
+    }
+}
+
+impl App {
+    fn set_test_displayed_thread(&mut self, thread_id: ThreadId) {
+        if self.active_thread_id().is_none() {
+            self.bind_thread_view(Some(thread_id));
+            self.thread_views.detach();
+        }
+    }
+
+    pub(super) fn visible_sidebar_tab(&self) -> Option<crate::sidebar_tab_strip::SidebarTab> {
+        self.sidebar()?.visible_content()?.tab()
+    }
+
+    pub(super) async fn open_preview(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        name: &str,
+    ) -> Result<crate::sidebar_tab_strip::SidebarTab> {
+        let source = self
+            .current_displayed_thread_id()
+            .expect("displayed thread");
+        let original = codex_app_server_client::AppServerPath::from_app_server(name);
+        let cwd = codex_utils_path_uri::PathUri::from_abs_path(&self.config.cwd);
+        let path = crate::app_server_session::fs::resolve_preview_path(&original, &cwd)?;
+        let target = crate::markdown_render::FileLink {
+            path: name.into(),
+            location: None,
+            environment: None,
+        }
+        .target();
+        let path = path.into();
+        boxed_future!(self.open_resolved_document(
+            tui, server, source, original, path, target, /*focus*/ true,
+        ))
+        .await?;
+        Ok(self.visible_sidebar_tab().expect("focused document"))
+    }
+
+    pub(super) fn configure_test_thread(&mut self, thread_id: ThreadId) {
+        let session = super::tests::test_thread_session(thread_id, self.config.cwd.to_path_buf());
+        self.configure_test_session(session);
+    }
+
+    pub(super) fn configure_test_session(&mut self, session: ThreadSessionState) {
+        self.set_test_displayed_thread(session.thread_id);
+        self.chat_widget.handle_thread_session(session);
+    }
+
+    pub(super) fn configure_test_thread_quiet(&mut self, thread_id: ThreadId) {
+        let session = super::tests::test_thread_session(thread_id, self.config.cwd.to_path_buf());
+        self.configure_test_session_quiet(session);
+    }
+
+    pub(super) fn configure_test_session_quiet(&mut self, session: ThreadSessionState) {
+        self.set_test_displayed_thread(session.thread_id);
+        self.chat_widget.handle_thread_session_quiet(session);
+    }
+}
 
 /// Opt in to testing the original Command Center modal through the chat widget.
 pub(super) fn use_modal_agents_overview(app: &mut App) {
@@ -62,12 +169,13 @@ pub(crate) async fn make_test_app() -> Box<App> {
         config_notification_test_pending: None,
         model_catalog: chat_widget.model_catalog(),
         session_telemetry,
-        terminal_size_tags: Vec::new(),
+        terminal_size_tags: Default::default(),
         backend_event_generations: HashMap::new(),
-        app_event_tx,
         backend_registry: Default::default(),
         local_settings: chat_widget.local_settings.clone(),
-        chat_widget,
+        app_event_tx,
+        model_offers: Default::default(),
+        thread_views: ThreadViews::new(Default::default(), chat_widget),
         workspace_command_runner: None,
         backend_preference_context: backend_selection::BackendPreferenceContext::new(
             &config,
@@ -76,7 +184,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         launch_cwd: config.cwd.to_path_buf(),
         runtime_working_directory_override: None,
         config,
-        state_db: None,
         realtime_call_client: Arc::default(),
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),
@@ -86,34 +193,22 @@ pub(crate) async fn make_test_app() -> Box<App> {
         runtime_approvals_reviewer_override: None,
         runtime_permission_profile_override: None,
         file_search,
-        transcript_cells: Vec::new(),
-        native_history: Default::default(),
-        transcript_view: Default::default(),
         conversation_frame: Default::default(),
         overlay: None,
         retained_analytics: None,
-        deferred_history_lines: Vec::new(),
-        has_emitted_history_lines: false,
-        transcript_reflow: TranscriptReflowState::default(),
-        initial_history_replay_buffer: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
-        scrollback_has_older_history: false,
         enhanced_keys_supported: false,
         keymap: crate::keymap::RuntimeKeymap::defaults(),
         key_chord_matcher: crate::keymap::KeyChordMatcher::default(),
         routed_key_activation: None,
-        commit_animation: None,
         status_line_invalid_items_warned: Arc::new(AtomicBool::new(false)),
         terminal_title_invalid_items_warned: Arc::new(AtomicBool::new(false)),
-        skill_load_warnings: SkillLoadWarningState::default(),
-        backtrack: BacktrackState::default(),
-        backtrack_render_pending: false,
+        tui_log_dir: Default::default(),
         feedback: codex_feedback::CodexFeedback::new(),
         feedback_audience: FeedbackAudience::External,
         environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
         app_server_target: crate::AppServerTarget::Embedded,
-        app_server_backend_id: None,
         pending_right_click_paste: None,
         right_click_paste_environment: super::right_click_paste::PasteEnvironment {
             platform_default: true,
@@ -131,6 +226,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         threads: Default::default(),
         background_voice: None,
         cloud_title_shutdown: Default::default(),
+        navigation: Default::default(),
         agents_overview: Default::default(),
         saved_openings: Default::default(),
         model_preview_load: None,
@@ -140,8 +236,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         pane_resize: None,
         passive_link_drag: None,
         sidebar_press: None,
-        active_thread_id: None,
-        primary_thread_id: None,
         peer_bus_poller: None,
         unread_peer_messages: 0,
         peer_rows: Vec::new(),
@@ -150,9 +244,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         agent_tokens: HashMap::new(),
         tasks: Default::default(),
         agent_activity: HashMap::new(),
-        last_subagent_backfill_attempt: None,
-        primary_session_configured: None,
-        pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
@@ -171,9 +262,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         pending_mcp_login_start: None,
         active_mcp_login_ids: HashMap::new(),
         last_mcp_authorization: None,
-        pending_plugin_enabled_writes: HashMap::new(),
-        pending_hook_enabled_writes: HashMap::new(),
-        recap: recap::RecapState::default(),
+        pending_toggles: Default::default(),
         _test_codex_home: test_codex_home,
     })
 }

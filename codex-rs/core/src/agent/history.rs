@@ -6,6 +6,7 @@ use crate::compact_remote_v2::retained_client_items;
 use crate::config::Config;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
+use crate::context::CostBudgetReminder;
 use crate::context::CurrentTimeReminder;
 use crate::context::CurrentTimeUnavailable;
 use crate::context::DeveloperInstructions;
@@ -19,10 +20,12 @@ use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::PersistentModeState;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::multi_agents::resolve_usage_hints;
+use crate::session::multi_agents::session_usage_hints;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_manager::ThreadManagerState;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
+use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
@@ -76,7 +79,8 @@ fn sanitize_forked_rollout_item(
         if preserve_fork_prefix
             || explicitly_retained
             || (version.uses_v2_runtime()
-                && matches!(&envelope.item, ResponseItem::Message { role, .. } if role == "user" || role == "assistant"))
+                && matches!(&envelope.item, ResponseItem::Message { role, .. }
+                    if matches!(role.as_str(), "user" | "assistant" | "developer")))
         {
             envelope
                 .metadata
@@ -231,7 +235,11 @@ impl LocalAgentRuntime {
                 retain_in_children: parent_metadata.retain_in_children,
                 retained_source: parent_metadata.retained_source,
                 history_truncation_token_limit: parent_metadata.history_truncation_token_limit,
+                tool_audio_budget_applied: parent_metadata.tool_audio_budget_applied,
                 image_replay_sources: parent_metadata.image_replay_sources,
+                file_audio_transcripts: parent_metadata.file_audio_transcripts,
+                inline_audio_transcripts: parent_metadata.inline_audio_transcripts,
+                omitted_tool_audio_transcripts: parent_metadata.omitted_tool_audio_transcripts,
                 inherited_user_message: true,
                 ..Default::default()
             });
@@ -325,6 +333,7 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
                 .starts_with(crate::guardian::AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX)
             || MultiAgentModeInstructions::matches_text(text)
             || CurrentTimeReminder::matches_text(text)
+            || CostBudgetReminder::matches_text(text)
             || CurrentTimeUnavailable::matches_text(text)
             || usage_hint_texts
                 .iter()
@@ -422,10 +431,14 @@ pub(super) async fn prepare_forked_history(
     let multi_agent_v2_usage_hint_texts_to_filter: Vec<String> =
         if multi_agent_version.uses_v2_runtime() {
             let parent_config = parent_thread.session.get_config().await;
+            // Match unmarked legacy roles rendered from the startup configuration.
+            // The child's new role uses the current session capacity below.
             let parent_usage_hints = resolve_usage_hints(
                 &parent_config.multi_agent_v2,
                 ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                 !parent_config.update_plan_enabled,
+                /*subagent_limit*/ None,
+                parent_config.features.enabled(Feature::ConfigTools),
             );
             [parent_usage_hints.root, parent_usage_hints.subagent]
                 .into_iter()
@@ -481,7 +494,10 @@ pub(super) async fn prepare_forked_history(
             content.retain_mut(|content_item| {
                 if matches!(
                     content_item.kind().as_str(),
-                    BaseInstructionsFragment::KIND | IncrementalToolsUpdate::KIND
+                    BaseInstructionsFragment::KIND
+                        | IncrementalToolsUpdate::KIND
+                        | IncrementalToolsUpdate::DIRECT_NAMESPACES_REMOVED
+                        | IncrementalToolsUpdate::DIRECT_NAMESPACES_RESTORED
                 ) {
                     return preserve_context_baselines;
                 }
@@ -568,10 +584,12 @@ pub(super) async fn prepare_forked_history(
             .as_ref()
             .map(|hints| hints.subagent.clone())
             .unwrap_or_else(|| {
-                resolve_usage_hints(
+                session_usage_hints(
+                    &parent_thread.session,
                     &config.multi_agent_v2,
                     ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                     !config.update_plan_enabled,
+                    /*config_tools_enabled*/ false,
                 )
                 .subagent
             })

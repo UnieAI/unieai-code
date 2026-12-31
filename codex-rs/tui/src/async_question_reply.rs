@@ -1,9 +1,10 @@
-//! Recognize the desktop's existing async-question reply envelope for display and dismissal.
+//! Render and recognize the desktop's existing async-question reply envelope for display and dismissal.
 //! Only complete envelopes, optionally following the standard IDE context prefix, are interpreted.
 
 use codex_app_server_protocol::UserInput;
 use codex_context_fragments::AnsweredQuestion;
 use codex_context_fragments::ContextualUserFragment;
+use codex_utils_string::take_bytes_at_char_boundary;
 use itertools::Itertools;
 use serde::Deserialize;
 
@@ -13,6 +14,50 @@ pub(crate) struct AsyncQuestionReply {
     pub(crate) question_item_id: String,
     pub(crate) question: String,
     pub(crate) answer: String,
+}
+
+/// Keep answers in one ordered envelope, preserving line breaks in tagged questions.
+pub(crate) fn render(answers: &[AsyncQuestionReply]) -> String {
+    // Match AnsweredQuestion's byte limits. Use its plain fallback only when no
+    // reply has a usable ID; otherwise leave oversized IDs empty in the batch.
+    const MAX_FIELD_BYTES: usize = 512;
+    let id_fits = |reply: &AsyncQuestionReply| reply.question_item_id.len() <= MAX_FIELD_BYTES;
+    if !answers.iter().any(id_fits) {
+        return answers
+            .iter()
+            .map(|reply| {
+                AnsweredQuestion::new(&reply.question_item_id, &reply.question, &reply.answer)
+                    .render()
+                    .into_text()
+                    .unwrap_or_default()
+            })
+            .join("\n\n");
+    }
+
+    let entries = answers
+        .iter()
+        .map(|reply| {
+            let id = model_field(if id_fits(reply) {
+                &reply.question_item_id
+            } else {
+                ""
+            });
+            let title = take_bytes_at_char_boundary(&reply.question, MAX_FIELD_BYTES);
+            let question = model_field(&title.replace('\r', " "));
+            let answer = serde_json::json!(reply.answer);
+            format!(r#"{{"answer":{answer},"question":{question},"questionItemId":{id}}}"#)
+        })
+        .join(",");
+    let (start, end) = AnsweredQuestion::type_markers();
+    format!("{start}\n[{entries}]\n{end}")
+}
+
+// Core scans raw text for mentions. Escape only model-authored fields, not the user's answer.
+fn model_field(value: &str) -> String {
+    serde_json::json!(value)
+        .to_string()
+        .replace('$', r"\u0024")
+        .replace('@', r"\u0040")
 }
 
 pub(crate) fn parse(text: &str) -> Option<Vec<AsyncQuestionReply>> {
@@ -27,12 +72,15 @@ pub(crate) fn parse(text: &str) -> Option<Vec<AsyncQuestionReply>> {
     let text = if text.starts_with("# Context from my IDE setup:\n") {
         // This client writes its own product name (ide_context::prompt);
         // replies from other clients (the desktop app) still say Codex.
-        [crate::ide_context::PROMPT_REQUEST_BEGIN, "## My request for Codex:"]
-            .into_iter()
-            .filter_map(|marker| text.rsplit_once(format!("\n{marker}\n").as_str()))
-            .min_by_key(|(_, request)| request.len())?
-            .1
-            .trim()
+        [
+            crate::user_prompt::REQUEST_HEADING,
+            "## My request for UnieAI Code:",
+        ]
+        .into_iter()
+        .filter_map(|marker| text.rsplit_once(format!("\n{marker}\n").as_str()))
+        .min_by_key(|(_, request)| request.len())?
+        .1
+        .trim()
     } else {
         text
     };
@@ -45,6 +93,21 @@ pub(crate) fn parse(text: &str) -> Option<Vec<AsyncQuestionReply>> {
     (!replies.is_empty()).then_some(replies)
 }
 
+/// Restored text can be submitted again. Only the user's answer may mention a tool.
+pub(crate) fn editable_text(text: &str) -> Option<String> {
+    Some(editable_replies(&parse(text)?))
+}
+
+pub(crate) fn editable_replies(replies: &[AsyncQuestionReply]) -> String {
+    replies
+        .iter()
+        .map(|reply| {
+            let quoted = AnsweredQuestion::quoted_question(&reply.question);
+            format!("{quoted}\n\n{}", reply.answer)
+        })
+        .join("\n\n")
+}
+
 pub(crate) fn display_text(text: &str) -> Option<String> {
     Some(display_replies(&parse(text)?))
 }
@@ -52,7 +115,10 @@ pub(crate) fn display_text(text: &str) -> Option<String> {
 pub(crate) fn display_replies(replies: &[AsyncQuestionReply]) -> String {
     replies
         .iter()
-        .map(|reply| format!("> {}\n\n{}", reply.question, reply.answer))
+        .map(|reply| {
+            let question = textwrap::indent(&reply.question, "> ");
+            format!("{question}\n\n{}", reply.answer)
+        })
         .join("\n\n")
 }
 

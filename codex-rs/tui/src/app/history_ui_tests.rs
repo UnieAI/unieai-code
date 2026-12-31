@@ -42,21 +42,25 @@ async fn viewed_image_links_follow_workspace_locality() -> Result<()> {
     let (mut app, _, _) = make_test_app_with_channels().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let local_links = !crate::terminal_capabilities::is_ssh_session();
-    for (target, linked) in [
-        (AppServerTarget::Embedded, local_links),
+    let owner = crate::test_support::local_image_uri(&path);
+    for (target, owner, linked) in [
+        (AppServerTarget::Embedded, None, false),
+        (AppServerTarget::Embedded, Some(&owner), local_links),
         (
             AppServerTarget::LocalDaemon {
                 endpoint: endpoint.clone(),
                 allow_embedded_fallback: false,
             },
+            Some(&owner),
             local_links,
         ),
-        (AppServerTarget::Remote { endpoint }, false),
+        (AppServerTarget::Remote { endpoint }, Some(&owner), false),
     ] {
         app.app_server_target = target;
         let cell = history_cell::new_view_image_tool_call(
             "view".into(),
             codex_utils_path_uri::LegacyAppPathString::from_path(&path),
+            owner,
         );
         app.insert_history_cell(&mut tui, Box::new(cell));
         let rows = app
@@ -78,8 +82,7 @@ async fn owned_clear_resets_navigation_and_retains_one_fresh_header() -> Result<
         &mut tui,
         Box::new(PlainHistoryCell::new(vec!["old".into()])),
     );
-    app.transcript_view
-        .jump_to_entry(&app.transcript_cells, /*index*/ 0);
+    app.jump_to_transcript_entry(/*index*/ 0);
     app.reset_transcript_state_after_clear();
     app.queue_clear_ui_header(&mut tui);
     app.queue_clear_ui_header(&mut tui);

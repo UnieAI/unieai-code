@@ -118,7 +118,8 @@ impl McpServerSource {
         }
     }
 
-    pub(crate) fn is_host_owned_apps(&self, name: &str, config: &McpServerConfig) -> bool {
+    /// Whether this source represents the local, host-owned Apps registration.
+    pub fn is_host_owned_apps(&self, name: &str, config: &McpServerConfig) -> bool {
         name == CODEX_APPS_MCP_SERVER_NAME
             && config.is_local_environment()
             && matches!(
@@ -733,6 +734,11 @@ pub struct ResolvedMcpServer {
 }
 
 impl ResolvedMcpServer {
+    /// Whether this registration is the host-owned Apps server, rather than a server using its name.
+    pub fn is_host_owned_apps(&self) -> bool {
+        self.source.is_host_owned_apps(self.name(), &self.config)
+    }
+
     pub fn name(&self) -> &str {
         self.key.name()
     }

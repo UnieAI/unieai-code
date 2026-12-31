@@ -1,4 +1,5 @@
 use super::super::PreviousSectionState;
+use super::super::WorldState;
 use super::super::test_support::render_section_cases;
 use super::*;
 use crate::context::world_state::test_support::FragmentSectionTestExt as _;
@@ -10,6 +11,18 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol_test_support::ContentItemTestExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+
+#[cfg(windows)]
+#[tokio::test]
+async fn reads_the_installed_powershell_version() {
+    let shell = which::which("powershell.exe").expect("Windows PowerShell is unavailable");
+    // The real query checks availability in one launch, outside the two-second probe deadline.
+    let output = powershell_version_command(shell.as_path())
+        .output()
+        .await
+        .expect("start Windows PowerShell");
+    parse_powershell_version(output).expect("Windows PowerShell must report a parseable version");
+}
 
 #[test]
 fn snapshots() -> Result<()> {
@@ -56,7 +69,7 @@ fn snapshots() -> Result<()> {
     let environments = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "zsh")?,
+            legacy_owner("file:///repo", "zsh")?,
         )]
         .into_iter()
         .collect(),
@@ -95,7 +108,7 @@ fn snapshots() -> Result<()> {
     let foreign_windows = EnvironmentsState {
         environments: [(
             registered("remote"),
-            available("file:///C:/windows", "powershell")?,
+            legacy_owner("file:///C:/windows", "powershell")?,
         )]
         .into_iter()
         .collect(),
@@ -114,7 +127,7 @@ fn snapshots() -> Result<()> {
                 status: EnvironmentStatus::Available,
                 error: None,
                 shell: None,
-                legacy_designation: false,
+                legacy_designation: true,
                 filesystem: None,
                 network_access: None,
             },
@@ -126,7 +139,7 @@ fn snapshots() -> Result<()> {
     let known_shell = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "zsh")?,
+            legacy_owner("file:///repo", "zsh")?,
         )]
         .into_iter()
         .collect(),
@@ -135,7 +148,7 @@ fn snapshots() -> Result<()> {
     let legacy_environment = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "bash")?,
+            legacy_owner("file:///repo", "bash")?,
         )]
         .into_iter()
         .collect(),
@@ -159,6 +172,17 @@ fn snapshots() -> Result<()> {
         (Known(&unknown_shell), Known(&known_shell)),
         (Known(&legacy_environment), Known(&empty)),
     ]));
+
+    let unknown_shell = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        ..unknown_shell
+    };
+    let known_shell = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        ..known_shell
+    };
+    let update = render_section_cases(&[(Known(&unknown_shell), Known(&known_shell))]);
+    insta::assert_snapshot!("shell_discovery_on_use", update);
     Ok(())
 }
 
@@ -267,6 +291,234 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
             .is_none()
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn assigned_environment_ids_survive_detach_and_full_render() -> Result<()> {
+    use super::super::ModelIds;
+
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let mapping = SessionModelIdMapping::new(
+        codex_protocol::SessionId::new(),
+        Ok(Arc::new(codex_state::MemoryModelIdStore::default())),
+    )
+    .start_short_environment_ids()
+    .await?;
+    let selected = &turn.initial_environments;
+    let pairs = selected.environment_ids(&mapping).await?;
+    let first = WorldState {
+        model_ids: Some(ModelIds::for_step(&pairs, /*baseline*/ None)?),
+        ..WorldState::default()
+    };
+    let (baseline, _) = first.render_full();
+
+    let compacted = WorldState {
+        model_ids: Some(ModelIds::for_step(&[], Some(&baseline))?),
+        ..WorldState::default()
+    };
+    let (snapshot, updates) = compacted.render_full();
+    assert_eq!(snapshot, baseline);
+    assert!(updates.is_empty());
+
+    let empty = TurnEnvironmentSnapshot::default();
+    let names = selected.environment_names(&mapping).await?;
+    assert!(empty.environment_names(&mapping).await?.is_assigned());
+    let alias = pairs[0].model().to_string();
+    assert!(empty.get_by_name(&names, &alias).is_none());
+    assert!(selected.get_by_name(&names, &alias).is_some());
+    assert_eq!(selected.environment_ids(&mapping).await?, pairs);
+    Ok(())
+}
+
+/// The two prompt modes project permissions with the configured grouping.
+#[tokio::test]
+async fn environment_info_preserves_the_configured_permission_layout() -> Result<()> {
+    let (_session, mut turn) = crate::session::tests::make_session_and_context().await;
+    for per_environment in [false, true] {
+        Arc::make_mut(&mut turn.config)
+            .features
+            .set_enabled(Feature::PerEnvironmentContext, per_environment)
+            .unwrap();
+        for mode in [
+            EnvironmentContextMode::Inline,
+            EnvironmentContextMode::Roster,
+        ] {
+            let state = EnvironmentsState::from_turn_context_with_environments(
+                &turn,
+                &turn.initial_environments,
+                /*current_date*/ None,
+                /*mapping*/ None,
+                mode,
+            )
+            .await?;
+            let (_, _, environment) = state.environments.iter().next().unwrap();
+            assert_eq!(state.filesystem.is_some(), !per_environment);
+            assert_eq!(environment.filesystem.is_some(), per_environment);
+            assert_eq!(environment.network_access.is_some(), per_environment);
+        }
+    }
+    Ok(())
+}
+
+/// Roster updates depend on displayed IDs. Lookup details can change between turns
+/// while the same roster stays in history, including after resume.
+#[test]
+fn environment_info_roster_after_resume() -> Result<()> {
+    let state = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        per_environment: true,
+        environments: [(
+            RegisteredEnvironmentId::new("devbox"),
+            EnvironmentState {
+                network_access: Some(NetworkAccess::Enabled),
+                ..available("file:///repo", "bash")?
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let current = serde_json::from_value(json!({"environments": {}, "roster": ["devbox"]}))?;
+    let (_, update) = state.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert!(update.is_none());
+
+    // The same registered executor used to appear under its alias.
+    let aliased = serde_json::from_value(json!({"environments": {}, "roster": ["env731"]}))?;
+    let (_, update) = state.render_fragment_diff(PreviousSectionState::Known(&aliased));
+    assert_eq!(
+        update.unwrap().render().expect_text(),
+        r#"<environment_context><environment id="devbox"/></environment_context>"#
+    );
+
+    let with_children = state
+        .clone()
+        .with_subagents(r#"<agent name="/root/worker" />"#.to_string());
+    assert_eq!(
+        with_children.render().expect_text(),
+        r#"<environment_context><environment id="devbox"/>
+  <subagents>
+    <agent name="/root/worker" />
+  </subagents>
+</environment_context>"#
+    );
+
+    let fallback = EnvironmentsState {
+        mode: EnvironmentContextMode::Inline,
+        current_date: Some("2026-06-19".to_string()),
+        current_date_is_utc: true,
+        timezone: Some("UTC".to_string()),
+        shell_version: Some("7.5".to_string()),
+        ..state.clone()
+    };
+    let (inline_snapshot, inline) =
+        fallback.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert_eq!(inline.unwrap().render(), fallback.render());
+
+    let (_, restored) =
+        state.render_fragment_diff(PreviousSectionState::Known(&inline_snapshot.unwrap()));
+    assert_eq!(restored.unwrap().render(), state.render());
+
+    let detached = EnvironmentsState {
+        environments: Environments::default(),
+        ..state
+    };
+    let (saved, empty) = detached.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert_eq!(empty.unwrap().render(), detached.render());
+    assert_eq!(
+        detached.render().expect_text(),
+        "<environment_context></environment_context>"
+    );
+    assert!(
+        detached
+            .render_fragment_diff(PreviousSectionState::Known(&saved.unwrap()))
+            .1
+            .is_none()
+    );
+    Ok(())
+}
+
+/// A mid-window merge patch must remove the inline facts from disk so a downgraded
+/// reader will send them again. The new reader can still recognize the retained roster.
+#[test]
+fn roster_checkpoint_restores_inline_facts_after_downgrade() -> Result<()> {
+    let inline = EnvironmentsState {
+        environments: [(
+            RegisteredEnvironmentId::new("devbox"),
+            available("file:///repo", "bash")?,
+        )]
+        .into_iter()
+        .collect(),
+        current_date: Some("2026-06-19".to_string()),
+        timezone: Some("UTC".to_string()),
+        ..Default::default()
+    };
+    let roster = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        ..inline.clone()
+    };
+    let (mut persisted, _) = WorldState::render_section(inline.clone(), /*previous*/ None, []);
+    let (checkpoint, _) = WorldState::render_section(roster.clone(), Some(&persisted), []);
+    persisted.apply_merge_patch(&checkpoint.merge_patch_from(&persisted).unwrap());
+    assert_eq!(
+        serde_json::to_value(&persisted)?,
+        json!({"environments": {"environments": {}, "roster": ["devbox"]}})
+    );
+
+    let mut changed = roster;
+    changed.environments = [(
+        RegisteredEnvironmentId::new("devbox"),
+        starting("file:///another-repo")?,
+    )]
+    .into_iter()
+    .collect();
+    let (same_checkpoint, updates) = WorldState::render_section(changed, Some(&persisted), []);
+    assert!(updates.is_empty());
+    assert_eq!(same_checkpoint, persisted);
+
+    // Older clients deserialize the known fields and ignore the new roster key.
+    let mut section = persisted
+        .into_object()
+        .remove(EnvironmentsState::ID)
+        .unwrap();
+    section.as_object_mut().unwrap().remove("roster");
+    let old_view = serde_json::from_value(section)?;
+    let (restored, update) = inline.render_fragment_diff(PreviousSectionState::Known(&old_view));
+    assert_eq!(update.unwrap().render(), inline.render());
+    let (_, repeat) = inline.render_fragment_diff(PreviousSectionState::Known(&restored.unwrap()));
+    assert!(repeat.is_none());
+    Ok(())
+}
+
+/// Each ID stays in its own attribute even when a name contains whitespace, a quote,
+/// or text that would otherwise close the environment context.
+#[test]
+fn environment_info_keeps_registered_ids_distinct() -> Result<()> {
+    let state = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        per_environment: true,
+        environments: [
+            (
+                RegisteredEnvironmentId::new("local"),
+                available("file:///repo", "bash")?,
+            ),
+            (
+                RegisteredEnvironmentId::new("dev box"),
+                starting("file:///remote")?,
+            ),
+            (
+                RegisteredEnvironmentId::new(r#"x"</environment_context>"#),
+                starting("file:///other")?,
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    assert_eq!(
+        state.render().expect_text(),
+        r#"<environment_context><environment id="dev box"/><environment id="local"/><environment id="x&quot;&lt;/environment_context&gt;"/></environment_context>"#
+    );
     Ok(())
 }
 
@@ -438,90 +690,80 @@ fn starting(cwd: &str) -> Result<EnvironmentState> {
 }
 
 #[test]
-fn failure_context_is_escaped_incremental_and_cleared_on_recovery() -> Result<()> {
-    let failed = EnvironmentsState {
-        environments: [(
-            RegisteredEnvironmentId::new("remote"),
-            EnvironmentState {
-                cwd: PathUri::parse("file:///workspace")?,
-                status: EnvironmentStatus::Failed,
-                error: Some("Repository <empty> & unavailable".to_string()),
-                shell: None,
-                legacy_designation: false,
-                filesystem: None,
-                network_access: None,
-            },
-        )]
-        .into_iter()
-        .collect(),
+fn old_readiness_in_a_resumed_checkpoint_does_not_trigger_an_update() -> Result<()> {
+    let devbox = RegisteredEnvironmentId::new("devbox");
+    let current = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        environments: [(devbox.clone(), legacy_owner("file:///workspace", "bash")?)]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
-    insta::assert_snapshot!(failed.body().expect_text(), @r#"
-
-      <environments>
-        <environment id="remote">
-          <cwd>/workspace</cwd>
-          <status>failed</status>
-          <error>Repository &lt;empty&gt; &amp; unavailable</error>
-        </environment>
-      </environments>
-    "#);
-    assert!(
-        failed
-            .render_fragment_diff(PreviousSectionState::Known(
-                &failed
-                    .render_fragment_diff(PreviousSectionState::Absent)
-                    .0
-                    .unwrap()
-            ))
-            .1
-            .is_none()
-    );
-    let recovered = EnvironmentsState {
-        environments: [(
-            RegisteredEnvironmentId::new("remote"),
-            available("file:///workspace", "bash")?,
-        )]
-        .into_iter()
-        .collect(),
-        ..Default::default()
-    };
-    let update = recovered
-        .render_fragment_diff(PreviousSectionState::Known(
-            &failed
-                .render_fragment_diff(PreviousSectionState::Absent)
-                .0
-                .unwrap(),
-        ))
-        .1
-        .expect("recovery must be visible to the model");
-    assert!(!update.body().expect_text().contains("<error>"));
-    assert!(update.body().expect_text().contains("<shell>bash</shell>"));
+    let mut saved = current.inline_snapshot();
+    for status in [
+        EnvironmentStatus::Starting,
+        EnvironmentStatus::Failed,
+        EnvironmentStatus::Reconnecting,
+        EnvironmentStatus::Offline,
+    ] {
+        let old = saved.environments.get_mut(&devbox).unwrap();
+        old.status = status;
+        old.error = (status == EnvironmentStatus::Failed).then(|| "Startup error".into());
+        let (_, delta) = current.render_fragment_diff(PreviousSectionState::Known(&saved));
+        assert!(delta.is_none(), "republished devbox after {status:?}");
+    }
     Ok(())
 }
 
 #[test]
-fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
+fn inline_errors_share_a_budget_and_lookups_have_their_own() {
     use codex_protocol::protocol::EnvironmentConfigState;
     use codex_protocol::protocol::TurnEnvironmentSelection;
     let long_error = "界".repeat(300);
-    let snapshot = TurnEnvironmentSnapshot {
-        environments: [long_error.as_str(), &long_error, &long_error, "abc", "d"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, error)| TurnEnvironmentState::Failed {
-                required_skills: Vec::new(),
-                selection: TurnEnvironmentSelection {
-                    selected_capability_roots: Default::default(),
-                    environment_id: format!("remote-{index}"),
-                    cwd: PathUri::parse("file:///workspace").unwrap(),
-                    workspace_roots: Vec::new(),
-                    config: EnvironmentConfigState::FromThread,
-                },
-                error: error.to_owned(),
-            })
-            .collect(),
-    };
+    let mut snapshot = TurnEnvironmentSnapshot::default();
+    for (index, error) in [long_error.as_str(), &long_error, &long_error, "abc", "d"]
+        .into_iter()
+        .enumerate()
+    {
+        snapshot.push_failed(
+            TurnEnvironmentSelection {
+                selected_capability_roots: Default::default(),
+                environment_id: format!("remote-{index}"),
+                cwd: PathUri::parse("file:///workspace").unwrap(),
+                workspace_roots: Vec::new(),
+                config: EnvironmentConfigState::FromThread,
+            },
+            error,
+        );
+    }
+    let truncated = "界".repeat(85);
+    let inline: Vec<_> = environment_states(
+        &snapshot,
+        /*per_environment*/ false,
+        /*legacy_environment*/ None,
+        FileSystemFormat::Full,
+    )
+    .collect();
+    assert!(
+        inline
+            .iter()
+            .all(|state| state.status == EnvironmentStatus::Failed)
+    );
+    assert_eq!(
+        inline
+            .iter()
+            .map(|state| state.error.as_deref())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(truncated.as_str()),
+            Some(truncated.as_str()),
+            None,
+            Some("ab"),
+            None
+        ],
+    );
+
+    snapshot.status_mode = EnvironmentStatusMode::OnUse;
     let states: Vec<_> = environment_states(
         &snapshot,
         /*per_environment*/ false,
@@ -529,16 +771,20 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
         FileSystemFormat::Full,
     )
     .collect();
-    let details: Vec<_> = states.iter().map(|state| state.error.as_deref()).collect();
-    let truncated = "界".repeat(85);
+    assert!(
+        states
+            .iter()
+            .all(|s| s.error.is_none() && s.status == EnvironmentStatus::Available)
+    );
+    let state = EnvironmentState::for_lookup(snapshot.get("remote-2").unwrap());
+    let info = state.into_info("remote-2".to_string(), /*domains*/ None);
     assert_eq!(
-        details,
-        vec![
-            Some(truncated.as_str()),
-            Some(truncated.as_str()),
-            None,
-            Some("ab"),
-            None
-        ]
+        serde_json::to_value(info).unwrap(),
+        json!({
+            "id": "remote-2",
+            "cwd": "/workspace",
+            "status": "failed",
+            "error": truncated,
+        })
     );
 }

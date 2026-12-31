@@ -87,10 +87,10 @@
       "type": "string"
     },
     "AltScreenMode": {
-      "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use alternate screen mode. - `always`: Always use alternate screen mode. - `never`: Never use alternate screen mode. Runs in inline mode, preserving scrollback.\n\nThe CLI flag `--no-alt-screen` can override this setting at runtime.",
+      "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying. - `always`: Always use alternate screen mode. - `never`: Never use alternate screen mode. Runs in inline mode, preserving scrollback.\n\nThe CLI flag `--no-alt-screen` can override this setting at runtime.",
       "oneOf": [
         {
-          "description": "Use alternate screen mode.",
+          "description": "Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying.",
           "enum": [
             "auto"
           ],
@@ -117,7 +117,7 @@
       "description": "Analytics settings loaded from config.toml. Fields are optional so we can apply defaults.",
       "properties": {
         "enabled": {
-          "description": "When `false`, disables OpenAI analytics across UnieAI product surfaces in this profile. Custom OTLP metrics exporters remain enabled; set `otel.metrics_exporter = \"none\"` to disable them.",
+          "description": "When `false`, disables OpenAI analytics across Codex product surfaces in this profile. Custom OTLP metrics exporters remain enabled; set `otel.metrics_exporter = \"none\"` to disable them.",
           "type": "boolean"
         }
       },
@@ -153,7 +153,7 @@
         },
         "enabled": {
           "default": true,
-          "description": "When `false`, UnieAI does not surface this app.",
+          "description": "When `false`, Codex does not surface this app.",
           "type": "boolean"
         },
         "links": {
@@ -379,7 +379,7 @@
       "type": "object"
     },
     "AuthCredentialsStoreMode": {
-      "description": "Determine where UnieAI should store CLI auth credentials.",
+      "description": "Determine where Codex should store CLI auth credentials.",
       "oneOf": [
         {
           "description": "Persist credentials in CODEX_HOME/auth.json.",
@@ -825,6 +825,9 @@
           "default": null,
           "description": "Optional feature toggles scoped to this profile.",
           "properties": {
+            "additional_context_getter": {
+              "type": "boolean"
+            },
             "agent_message_board": {
               "type": "boolean"
             },
@@ -877,6 +880,9 @@
                 }
               ]
             },
+            "apps_resource_links": {
+              "type": "boolean"
+            },
             "async_compaction": {
               "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
             },
@@ -884,6 +890,9 @@
               "type": "boolean"
             },
             "auth_elicitation": {
+              "type": "boolean"
+            },
+            "backend_first_thread_delete": {
               "type": "boolean"
             },
             "background_paginated_rollout_migration": {
@@ -905,6 +914,9 @@
               "type": "boolean"
             },
             "catalog_apps_instructions": {
+              "type": "boolean"
+            },
+            "chatgpt_account_switching": {
               "type": "boolean"
             },
             "chronicle": {
@@ -982,10 +994,16 @@
             "compaction_image_budget": {
               "type": "boolean"
             },
+            "compress_skill_paths": {
+              "type": "boolean"
+            },
             "computer_use": {
               "type": "boolean"
             },
             "concurrent_reasoning_summaries": {
+              "type": "boolean"
+            },
+            "config_tools": {
               "type": "boolean"
             },
             "connector_tool_result_passthrough": {
@@ -1024,6 +1042,18 @@
             "default_mode_request_user_input": {
               "type": "boolean"
             },
+            "defer_async_user_messaging": {
+              "type": "boolean"
+            },
+            "defer_current_time_tool": {
+              "type": "boolean"
+            },
+            "defer_environment_context": {
+              "type": "boolean"
+            },
+            "defer_goal_tools": {
+              "type": "boolean"
+            },
             "defer_image_generation": {
               "type": "boolean"
             },
@@ -1034,6 +1064,9 @@
               "type": "boolean"
             },
             "deferred_tool_world_state": {
+              "type": "boolean"
+            },
+            "direct_tool_namespace_updates": {
               "type": "boolean"
             },
             "elevated_windows_sandbox": {
@@ -1063,6 +1096,9 @@
             "executor_capability_discovery_v2": {
               "type": "boolean"
             },
+            "executor_plugin_reconciliation": {
+              "type": "boolean"
+            },
             "experimental_use_unified_exec_tool": {
               "type": "boolean"
             },
@@ -1081,6 +1117,9 @@
             "file_backed_tool_audio": {
               "type": "boolean"
             },
+            "file_image_token_accounting": {
+              "type": "boolean"
+            },
             "gateway_setup_wizard": {
               "type": "boolean"
             },
@@ -1091,6 +1130,9 @@
               "type": "boolean"
             },
             "guardian_approval": {
+              "type": "boolean"
+            },
+            "guardian_audio_transcription": {
               "type": "boolean"
             },
             "guardian_conversation_history_tools": {
@@ -1141,7 +1183,13 @@
             "guardianv3": {
               "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
             },
+            "hide_model_catalog_in_context": {
+              "type": "boolean"
+            },
             "hooks": {
+              "type": "boolean"
+            },
+            "host_skills_read": {
               "type": "boolean"
             },
             "image_detail_original": {
@@ -1151,6 +1199,12 @@
               "type": "boolean"
             },
             "image_generation_animation": {
+              "type": "boolean"
+            },
+            "image_generation_minimal_rewrite": {
+              "type": "boolean"
+            },
+            "image_generation_prompt_guidance": {
               "type": "boolean"
             },
             "image_resize_notice": {
@@ -1186,9 +1240,6 @@
             "incremental_tools_legacy": {
               "type": "boolean"
             },
-            "incremental_tools_legacy_gcp": {
-              "type": "boolean"
-            },
             "instant_interrupt": {
               "type": "boolean"
             },
@@ -1219,6 +1270,9 @@
             "mcp_connection_sharing": {
               "type": "boolean"
             },
+            "mcp_direct_call_mixed_output": {
+              "type": "boolean"
+            },
             "mcp_lazy_stdio_startup": {
               "type": "boolean"
             },
@@ -1244,6 +1298,9 @@
               "type": "boolean"
             },
             "model_catalog_in_context": {
+              "type": "boolean"
+            },
+            "model_catalog_lookup": {
               "type": "boolean"
             },
             "multi_agent": {
@@ -1279,7 +1336,13 @@
             "omit_skill_descriptions": {
               "type": "boolean"
             },
+            "omit_tool_namespace_descriptions": {
+              "type": "boolean"
+            },
             "output_token_replay": {
+              "type": "boolean"
+            },
+            "pathless_host_skills": {
               "type": "boolean"
             },
             "per_environment_context": {
@@ -1315,7 +1378,13 @@
             "prefer_mxc": {
               "type": "boolean"
             },
+            "prefer_search_mcp": {
+              "type": "boolean"
+            },
             "prevent_idle_sleep": {
+              "type": "boolean"
+            },
+            "proactive_audio_history_trimming": {
               "type": "boolean"
             },
             "psp": {
@@ -1375,8 +1444,14 @@
             "retain_client_tool_outputs": {
               "type": "boolean"
             },
+            "reuse_executor_config_for_mcp": {
+              "type": "boolean"
+            },
             "rollout_budget": {
               "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
+            },
+            "rollout_image_blobs": {
+              "type": "boolean"
             },
             "runtime_agent_instances": {
               "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
@@ -1398,12 +1473,6 @@
             },
             "send_message_to_user_async": {
               "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
-            },
-            "session_mesh": {
-              "$ref": "#/definitions/FeatureToml_for_SessionMeshConfigToml"
-            },
-            "session_mesh_tasks": {
-              "type": "boolean"
             },
             "shell_snapshot": {
               "type": "boolean"
@@ -1498,7 +1567,16 @@
             "transcript_v2": {
               "type": "boolean"
             },
+            "truncate_mcp_arguments": {
+              "type": "boolean"
+            },
+            "truthful_environment_status": {
+              "type": "boolean"
+            },
             "tui_app_server": {
+              "type": "boolean"
+            },
+            "tui_dots": {
               "type": "boolean"
             },
             "tui_extensions_statusline": {
@@ -1757,9 +1835,46 @@
       ],
       "type": "object"
     },
-    "CredentialPermissionsToml": {
+    "CredentialFileRule": {
       "additionalProperties": false,
+      "properties": {
+        "extract": {
+          "description": "Mask capture group 1 of this regular expression, or the whole file if omitted.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute literal path to the credential file.",
+          "type": "string"
+        },
+        "url_prefixes": {
+          "description": "HTTPS destinations where the broker can restore the credential.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "url_prefixes"
+      ],
+      "type": "object"
+    },
+    "CredentialPermissionsToml": {
       "description": "In `requirements.toml`, `[permissions.credentials]` sets shared credential policy and `[permissions.<profile>.credentials]` sets policy for a named profile. Omit the shared table until it contains a supported policy setting. In `config.toml`, credentials use the named-profile form alongside filesystem and network.",
+      "properties": {
+        "files": {
+          "description": "File rules applied when file masking is enabled.",
+          "items": {
+            "$ref": "#/definitions/CredentialFileRule"
+          },
+          "type": "array"
+        },
+        "mask_files": {
+          "description": "Mask credential files for standalone Linux sandbox commands. Managed settings take precedence. Defaults to false.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "CredentialProviderConfig": {
@@ -1870,7 +1985,7 @@
     },
     "ExternalConfigMigrationPrompts": {
       "additionalProperties": false,
-      "description": "Settings for notices we display to users via the tui and app-server clients (primarily the UnieAI IDE extension). NOTE: these are different from notifications - notices are warnings, NUX screens, acknowledgements, etc.",
+      "description": "Settings for notices we display to users via the tui and app-server clients (primarily the Codex IDE extension). NOTE: these are different from notifications - notices are warnings, NUX screens, acknowledgements, etc.",
       "properties": {
         "home": {
           "description": "Tracks whether home-level external config migration prompts are hidden.",
@@ -2041,16 +2156,6 @@
         }
       ]
     },
-    "FeatureToml_for_SessionMeshConfigToml": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "$ref": "#/definitions/SessionMeshConfigToml"
-        }
-      ]
-    },
     "FeatureToml_for_SleepToolConfigToml": {
       "anyOf": [
         {
@@ -2077,14 +2182,6 @@
         "enabled": {
           "description": "When `false`, disables feedback uploads and background Guardian review retention. Explicit local exports remain available.",
           "type": "boolean"
-        },
-        "webhook_token": {
-          "description": "Optional shared secret sent as `token` in the webhook JSON body so the receiver can reject unauthorized writes.",
-          "type": "string"
-        },
-        "webhook_url": {
-          "description": "When set, feedback is POSTed as JSON to this URL (e.g. a Google Apps Script web app) instead of the built-in Sentry upload.",
-          "type": "string"
         }
       },
       "type": "object"
@@ -2159,6 +2256,13 @@
           "$ref": "#/definitions/GatewayOAuthSettings"
         },
         {
+          "additionalProperties": {
+            "$ref": "#/definitions/GatewayOAuthSettings"
+          },
+          "description": "All named sign-ins are required. Each supplies a different request header.",
+          "type": "object"
+        },
+        {
           "additionalProperties": false,
           "properties": {
             "credential_export": {
@@ -2180,6 +2284,14 @@
                 "name": "Authorization",
                 "scheme": "Bearer"
               }
+            },
+            "openai_delivery": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OpenAiDelivery"
+                }
+              ],
+              "description": "Custom header for the model provider's selected credential when the gateway uses Authorization."
             }
           },
           "required": [
@@ -2269,6 +2381,14 @@
           "description": "Optional device endpoint used when the terminal cannot open a browser for gateway sign-in.",
           "type": "string"
         },
+        "openai_delivery": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OpenAiDelivery"
+            }
+          ],
+          "description": "Custom header for the model provider's selected credential when the gateway uses Authorization."
+        },
         "redirect_port": {
           "format": "uint16",
           "minimum": 0.0,
@@ -2328,28 +2448,27 @@
       "type": "object"
     },
     "GranularApprovalConfig": {
-      "description": "Per-category control over which approval prompts may reach the user.\n\nEach field selects between exactly two outcomes for its category:\n\n* `true` — the request is **shown to the user** as an approval prompt. * `false` — the request is **rejected automatically**, without being shown.\n\nThere is deliberately no third \"approve automatically\" outcome here, so a field being `true` does not mean the underlying action is permitted; it means you will be asked about it. Running without prompts is [`AskForApproval::Never`], which declines to ask and returns the failure to the model instead.\n\nEach field also accepts a `prompt_on_*` alias in configuration, which reads the way the flag actually behaves. The original names remain the serialized form so existing configs and protocol clients keep working.",
       "properties": {
         "mcp_elicitations": {
-          "description": "Prompt on MCP elicitations. When `false`, elicitations are refused rather than raised.",
+          "description": "Whether to allow MCP elicitation prompts.",
           "type": "boolean"
         },
         "request_permissions": {
           "default": false,
-          "description": "Prompt when the `request_permissions` tool asks to widen access. When `false`, the request is refused rather than raised.",
+          "description": "Whether to allow prompts triggered by the `request_permissions` tool.",
           "type": "boolean"
         },
         "rules": {
-          "description": "Prompt when an execpolicy `prompt` rule matches. When `false`, matching commands are refused rather than raised.",
+          "description": "Whether to allow prompts triggered by execpolicy `prompt` rules.",
           "type": "boolean"
         },
         "sandbox_approval": {
-          "description": "Prompt on sandbox escalation requests, including inline `with_additional_permissions` and `require_escalated` requests. When `false`, those requests are refused rather than raised. Dangerous commands can still request approval within existing permissions.",
+          "description": "Whether to allow sandbox escalation approval requests, including inline `with_additional_permissions` and `require_escalated` requests. Dangerous commands can still request approval within existing permissions.",
           "type": "boolean"
         },
         "skill_approval": {
           "default": false,
-          "description": "Prompt before running a skill script. When `false`, skill scripts are refused rather than raised.",
+          "description": "Whether to allow approval prompts triggered by skill script execution.",
           "type": "boolean"
         }
       },
@@ -2412,14 +2531,14 @@
           "description": "Deprecated and ignored; asynchronous classification always uses conversations."
         },
         "async_elastic_budgeting": {
-          "description": "Enable elastic allocation for asynchronous Guardian requests. Defaults to false.",
+          "description": "Asynchronous scoring follows synchronous budgeting by default. Set false to use fixed limits.",
           "type": "boolean"
         },
         "async_elastic_sections": {
           "additionalProperties": {
             "$ref": "#/definitions/GuardianElasticSectionConfigToml"
           },
-          "description": "Section limits validated when asynchronous elastic budgeting is enabled.",
+          "description": "Deprecated and ignored. Use `sync_elastic_sections` with an explicit `sync_elastic_budgeting` setting.",
           "type": "object"
         },
         "classifier_instructions": {
@@ -2475,14 +2594,14 @@
           "type": "number"
         },
         "sync_elastic_budgeting": {
-          "description": "Enable elastic allocation for synchronous Guardian requests. Defaults to false.",
+          "description": "Synchronous Guardian requests use the built-in elastic budget by default. Set false for fixed budgeting or true to use `sync_elastic_sections`.",
           "type": "boolean"
         },
         "sync_elastic_sections": {
           "additionalProperties": {
             "$ref": "#/definitions/GuardianElasticSectionConfigToml"
           },
-          "description": "Named section limits, decoded and validated by Guardian when the switch is enabled.",
+          "description": "Section limits shared by synchronous review and asynchronous scoring.",
           "type": "object"
         },
         "thread_context": {
@@ -2605,6 +2724,14 @@
         "shadow_enabled": {
           "description": "Run shadow reviews alongside Guardian V2 without changing approval decisions. Ignored in project config.",
           "type": "boolean"
+        },
+        "shadow_variant_split": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GuardianV3ShadowVariantSplit"
+            }
+          ],
+          "description": "Percentages of eligible shadow roots. Must total 100. Defaults to all dedicated turns. Ignored in project config. Does not enable shadow reviews."
         }
       },
       "type": "object"
@@ -2691,6 +2818,28 @@
       },
       "type": "object"
     },
+    "GuardianV3ShadowVariantSplit": {
+      "additionalProperties": false,
+      "properties": {
+        "dedicated_turn": {
+          "format": "uint8",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "persistent": {
+          "format": "uint8",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dedicated_turn",
+        "persistent"
+      ],
+      "type": "object"
+    },
     "History": {
       "additionalProperties": false,
       "description": "Settings that govern if and what will be written to `~/.codex/history.jsonl`.",
@@ -2760,6 +2909,10 @@
               "default": null,
               "type": "string"
             },
+            "includeWorkspaceRoots": {
+              "description": "Include `workspace_roots` in PreToolUse, PostToolUse, Stop and SubagentStop input. Defaults to the legacy payload. Opted-in handlers receive an array, including `[]`. Older hosts may ignore this flag; roots-dependent hooks must check input presence.",
+              "type": "boolean"
+            },
             "onFailure": {
               "allOf": [
                 {
@@ -2799,6 +2952,10 @@
               "maximum": 10000.0,
               "minimum": 1.0,
               "type": "integer"
+            },
+            "includeWorkspaceRoots": {
+              "description": "Include `workspace_roots` in PreToolUse, PostToolUse, Stop and SubagentStop input. Defaults to the legacy payload. Opted-in handlers receive an array, including `[]`. Older hosts may ignore this flag; roots-dependent hooks must check input presence.",
+              "type": "boolean"
             },
             "input": {
               "additionalProperties": true,
@@ -2997,6 +3154,40 @@
       },
       "type": "object"
     },
+    "ImageGenerationStorage": {
+      "description": "Where the app server saves generated images when a write succeeds.",
+      "oneOf": [
+        {
+          "description": "Save on the app server under CODEX_HOME.",
+          "enum": [
+            "codex_home"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Save in the default executor's working directory using its filesystem permissions.",
+          "enum": [
+            "workspace"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ImageGenerationToolConfig": {
+      "additionalProperties": false,
+      "description": "Storage settings for the native image generation tool.",
+      "properties": {
+        "storage": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationStorage"
+            }
+          ],
+          "default": "codex_home"
+        }
+      },
+      "type": "object"
+    },
     "KeybindingsSpec": {
       "anyOf": [
         {
@@ -3024,12 +3215,12 @@
         },
         "last_revision": {
           "default": null,
-          "description": "Git revision UnieAI last successfully activated for this marketplace.",
+          "description": "Git revision Codex last successfully activated for this marketplace.",
           "type": "string"
         },
         "last_updated": {
           "default": null,
-          "description": "Last time UnieAI successfully added or refreshed this marketplace.",
+          "description": "Last time Codex successfully added or refreshed this marketplace.",
           "type": "string"
         },
         "ref": {
@@ -3190,7 +3381,7 @@
     },
     "McpServerOAuthConfig": {
       "additionalProperties": false,
-      "description": "OAuth client settings used when UnieAI launches an MCP OAuth flow.",
+      "description": "Client settings for MCP OAuth login or enterprise token exchange.",
       "properties": {
         "authorization_server_issuer": {
           "description": "Expected resource authorization server issuer for EMA token exchange.",
@@ -3322,7 +3513,7 @@
           "type": "integer"
         },
         "min_rate_limit_remaining_percent": {
-          "description": "Minimum remaining percentage required in UnieAI rate-limit windows before memory startup runs.",
+          "description": "Minimum remaining percentage required in Codex rate-limit windows before memory startup runs.",
           "format": "int64",
           "maximum": 100.0,
           "minimum": 0.0,
@@ -3540,7 +3731,7 @@
               "$ref": "#/definitions/GatewayOAuthConfig"
             }
           ],
-          "description": "Gateway access token from OAuth or a credential export command."
+          "description": "OAuth settings, a table of named OAuth sign-ins, or a credential export command. Named sign-ins send distinct headers for model discovery and inference. When usage_url is configured, name the gateway's own sign-in gateway_sso."
         },
         "http_headers": {
           "additionalProperties": {
@@ -3561,10 +3752,6 @@
           "default": "",
           "description": "Friendly display name.",
           "type": "string"
-        },
-        "namespace_tools": {
-          "description": "Whether this provider understands namespaced tools (`{\"type\":\"namespace\"}`).\n\nThat shape is an OpenAI-backend extension, not part of the public Responses API, so a gateway that implements the published spec will advertise the namespace to the model and then reject every call into it — the tools inside look available and are not. Set this to `false` for such gateways and the tools are offered individually instead.\n\nDefaults to `true`, matching the historical behaviour.",
-          "type": "boolean"
         },
         "project_id": {
           "description": "Google Cloud project ID for the built-in GCP provider. Takes precedence over `GOOGLE_CLOUD_PROJECT` when deriving the Vertex AI endpoint.",
@@ -3589,7 +3776,7 @@
           "type": "boolean"
         },
         "stream_idle_timeout_ms": {
-          "description": "Idle timeout (in milliseconds) to wait for activity on a streaming response before treating the connection as lost.",
+          "description": "Maximum time (in milliseconds) to wait for activity on a streaming response. For Responses over HTTP, this also limits the total time per attempt to upload the request, wait for headers, and read any error body.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -3642,7 +3829,7 @@
           "type": "integer"
         },
         "disable_direct_message": {
-          "description": "Disable V2 direct-message tools while retaining automatic child results. V3 workers use `send_message` to report results, so V3 always includes it in the native tool set.",
+          "description": "Disable direct messages. V2 still delivers child results automatically. V3 workers need `post` to report results.",
           "type": "boolean"
         },
         "disable_native_tools": {
@@ -3650,6 +3837,10 @@
           "type": "boolean"
         },
         "enabled": {
+          "type": "boolean"
+        },
+        "expose_spawn_agent_environment_ids": {
+          "description": "Adds an optional `environment_ids` argument to `spawn_agent` so the parent can choose which of its execution environments the child inherits. Defaults to false.",
           "type": "boolean"
         },
         "expose_spawn_agent_model_overrides": {
@@ -4069,6 +4260,24 @@
       },
       "type": "object"
     },
+    "NotesToolConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Expose Notes tools for reading and writing notes on demand.",
+          "type": "boolean"
+        },
+        "recent": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RecentNotes"
+            }
+          ],
+          "description": "What to preload when opening a window, independent of tool access. If omitted, preload only when Notes tools are enabled."
+        }
+      },
+      "type": "object"
+    },
     "Notice": {
       "additionalProperties": false,
       "properties": {
@@ -4087,7 +4296,7 @@
           "description": "Tracks scopes where external config migration prompts should be suppressed."
         },
         "fast_default_opt_out": {
-          "description": "Tracks whether the user opted out of UnieAI-managed fast defaults.",
+          "description": "Tracks whether the user opted out of Codex-managed fast defaults.",
           "type": "boolean"
         },
         "hide_full_access_warning": {
@@ -4184,17 +4393,17 @@
       ]
     },
     "OAuthCredentialsStoreMode": {
-      "description": "Determine where UnieAI should store and read MCP credentials.",
+      "description": "Local MCP OAuth credential storage policy.",
       "oneOf": [
         {
-          "description": "Prefer `Keyring` and use `File` when keyring storage is unavailable. Once an MCP client loads credentials from one store, that client keeps the resolved store for its lifetime so refreshes cannot switch to a possibly stale credential source. Credentials stored in the keyring will only be readable by UnieAI unless the user explicitly grants access via OS-level keyring access.",
+          "description": "Prefer `Keyring` and use `File` when keyring storage is unavailable. Once an MCP client loads credentials from one store, that client keeps the resolved store for its lifetime so refreshes cannot switch to a possibly stale credential source. Credentials stored in the keyring will only be readable by Codex unless the user explicitly grants access via OS-level keyring access.",
           "enum": [
             "auto"
           ],
           "type": "string"
         },
         {
-          "description": "CODEX_HOME/.credentials.json This file will be readable to UnieAI and other applications running as the same user.",
+          "description": "CODEX_HOME/.credentials.json This file will be readable to Codex and other applications running as the same user.",
           "enum": [
             "file"
           ],
@@ -4206,6 +4415,37 @@
             "keyring"
           ],
           "type": "string"
+        },
+        {
+          "description": "Skip local MCP OAuth credential storage and login. Use credentials supplied by the host.",
+          "enum": [
+            "disabled"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "OpenAiDelivery": {
+      "description": "How to forward the model provider's selected credential to the gateway.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "header"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4277,6 +4517,13 @@
           ],
           "description": "Metrics exporter. Defaults to `statsig`, which follows `analytics.enabled`. Custom OTLP exporters are independent of `analytics.enabled`; `none` disables metrics export."
         },
+        "resource_attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Resource attributes for explicitly configured OTLP logs, traces, and metrics. Codex-owned attributes take precedence. Not sent to built-in analytics.",
+          "type": "object"
+        },
         "span_attributes": {
           "additionalProperties": {
             "type": "string"
@@ -4320,6 +4567,13 @@
           "enum": [
             "none",
             "statsig"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Binary OTLP/HTTP to the managed inference gateway using its saved OAuth login.",
+          "enum": [
+            "gateway"
           ],
           "type": "string"
         },
@@ -4526,8 +4780,7 @@
           "type": "array"
         },
         "enabled": {
-          "default": true,
-          "description": "When `false`, UnieAI skips initializing this plugin MCP server.",
+          "description": "For an enabled plugin, `true` turns on the server even if the plugin's `.mcp.json` disables it. `false` turns it off. Omission preserves the bundled value. Auth and tool restrictions still apply.",
           "type": "boolean"
         },
         "enabled_tools": {
@@ -4914,6 +5167,31 @@
         }
       ]
     },
+    "RecentNotes": {
+      "oneOf": [
+        {
+          "description": "Skip the recent notes lookup.",
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "List paths and metadata.",
+          "enum": [
+            "names"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Include bounded note text where supported, otherwise list paths and metadata.",
+          "enum": [
+            "content"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "RemoteCompactionSupport": {
       "description": "Remote context-compaction protocols supported by a model provider.",
       "oneOf": [
@@ -4990,7 +5268,7 @@
       "description": "Working directory to use when resuming or forking a session.",
       "oneOf": [
         {
-          "description": "Use the directory where UnieAI was launched.",
+          "description": "Use the directory where Codex was launched.",
           "enum": [
             "current"
           ],
@@ -5179,60 +5457,6 @@
       },
       "type": "object"
     },
-    "SessionMeshAcceptToml": {
-      "description": "What this session lets other sessions on the machine do to it.",
-      "oneOf": [
-        {
-          "description": "Reachable: peers may message this session, subject to hop and rate limits.",
-          "enum": [
-            "open"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Unreachable. No socket is bound and no registry row is published, so the session is neither listed nor addressable — the same state as having the feature off, chosen per session rather than globally.",
-          "enum": [
-            "closed"
-          ],
-          "type": "string"
-        }
-      ]
-    },
-    "SessionMeshConfigToml": {
-      "additionalProperties": false,
-      "properties": {
-        "accept": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/SessionMeshAcceptToml"
-            }
-          ],
-          "description": "Whether this session can be reached by other sessions at all."
-        },
-        "allow_peer_turn_start": {
-          "description": "Whether a peer's message may start a turn here.\n\nSeparate from `accept` because the two answer different questions: `accept` is \"can they reach me\", this is \"can they make me work\". Turning it off keeps discovery and the inbox while removing the only way a peer can spend your tokens.",
-          "type": "boolean"
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "max_hops": {
-          "description": "How many times a message may be relayed without a user taking part before it can no longer start a turn (it is still delivered, queued). Stops two sessions from answering each other forever.",
-          "format": "uint32",
-          "maximum": 16.0,
-          "minimum": 1.0,
-          "type": "integer"
-        },
-        "trigger_turn_min_interval_ms": {
-          "description": "Minimum gap between turn-starting deliveries from one peer, in milliseconds. A message arriving sooner waits out the gap (up to 10 seconds) and then starts its turn; beyond that it is queued. Never dropped.",
-          "format": "uint64",
-          "maximum": 3600000.0,
-          "minimum": 0.0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "SessionPickerViewMode": {
       "description": "Preferred layout for the resume/fork session picker.",
       "enum": [
@@ -5335,6 +5559,15 @@
       },
       "type": "object"
     },
+    "SkillCatalogLayout": {
+      "description": "How skills are presented in the model-visible catalog.",
+      "enum": [
+        "legacy",
+        "descriptions",
+        "descriptions_and_names"
+      ],
+      "type": "string"
+    },
     "SkillConfig": {
       "additionalProperties": false,
       "properties": {
@@ -5364,6 +5597,14 @@
       "properties": {
         "bundled": {
           "$ref": "#/definitions/BundledSkillsConfig"
+        },
+        "catalog_layout": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkillCatalogLayout"
+            }
+          ],
+          "description": "Override the model's skills catalog layout. Defaults to legacy if neither specifies a layout."
         },
         "config": {
           "items": {
@@ -5474,12 +5715,6 @@
           "description": "Developer message sampled before an automatic context-window rollover.",
           "maxLength": 2000,
           "type": "string"
-        },
-        "auto_compact_retain_tokens": {
-          "description": "Approximate token budget of the most recent user history to keep verbatim in a summarize compaction. When unset, the default retain budget is used.",
-          "format": "int64",
-          "minimum": 1.0,
-          "type": "integer"
         },
         "context_window_as_tool_output": {
           "description": "Render the context window and its hints as an agent.thread_hint tool output.",
@@ -5630,6 +5865,16 @@
         "experimental_request_user_input": {
           "$ref": "#/definitions/ExperimentalRequestUserInput"
         },
+        "history": {
+          "description": "Expose History tools and request history ingestion.",
+          "type": "boolean"
+        },
+        "image_generation": {
+          "$ref": "#/definitions/ImageGenerationToolConfig"
+        },
+        "notes": {
+          "$ref": "#/definitions/NotesToolConfig"
+        },
         "update_plan": {
           "$ref": "#/definitions/UpdatePlanToolConfig"
         },
@@ -5675,16 +5920,6 @@
       "additionalProperties": false,
       "description": "Collection of settings that are specific to the TUI.",
       "properties": {
-        "agent_tree": {
-          "default": false,
-          "description": "Show the resident todo / subagent panel under the composer (UnieAI). Defaults to `false`, which matches upstream Codex: the plan appears as an \"Updated Plan\" card in the transcript, and subagents are reached with `/agent` and the agent navigation keys. `/tasks` works either way.",
-          "type": "boolean"
-        },
-        "agent_tree_show_finished": {
-          "default": false,
-          "description": "Keep finished subagents on the resident agent tree under the composer. Defaults to `false`: the tree shows only running work, work waiting on you, and failures you have not seen, and finished work is listed in `/tasks`. Set to `true` for the earlier panel, where a subagent stayed until its thread closed.",
-          "type": "boolean"
-        },
         "agents_overview_grouping": {
           "allOf": [
             {
@@ -5701,7 +5936,7 @@
             }
           ],
           "default": "auto",
-          "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use alternate screen. - `always`: Always use alternate screen. - `never`: Never use alternate screen (inline mode only, preserves scrollback)."
+          "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying. - `always`: Always use alternate screen. - `never`: Never use alternate screen (inline mode only, preserves scrollback)."
         },
         "animations": {
           "default": true,
@@ -5711,6 +5946,11 @@
         "auto_recap": {
           "default": true,
           "description": "Generate automatic conversation recaps when the terminal is unfocused. Defaults to `true`. Disabling this leaves `/recap` available on demand.",
+          "type": "boolean"
+        },
+        "close_command_center_on_chat_switch": {
+          "default": false,
+          "description": "Close the Command Center sidebar after you switch chats in `/agents`. Defaults to `false`.",
           "type": "boolean"
         },
         "collapse_turn_details": {
@@ -5821,6 +6061,8 @@
               "open_presets": null,
               "previous_permission_mode": null,
               "prompt_stack_back": null,
+              "scroll_down": null,
+              "scroll_up": null,
               "skip_question": null,
               "toggle_voice": null,
               "toggle_voice_mute": null
@@ -5854,6 +6096,7 @@
               "yank": null
             },
             "global": {
+              "back": null,
               "change_host": null,
               "choose_cloud_environment": null,
               "clear_terminal": null,
@@ -5867,6 +6110,8 @@
               "focus_pane_right": null,
               "focus_sidebar_content": null,
               "focus_sidebar_tabs": null,
+              "forward": null,
+              "hide_all_sidebars": null,
               "hide_pane": null,
               "leader": null,
               "maximize_pane_width": null,
@@ -5899,7 +6144,8 @@
               "move_right": null,
               "move_up": null,
               "page_down": null,
-              "page_up": null
+              "page_up": null,
+              "reveal_in_file_manager": null
             },
             "pager": {
               "close": null,
@@ -5921,6 +6167,7 @@
               "cancel_operator": null,
               "change_to_line_end": null,
               "delete_char": null,
+              "delete_char_backward": null,
               "delete_to_line_end": null,
               "enter_insert": null,
               "enter_replace_mode": null,
@@ -5941,6 +6188,7 @@
               "open_line_above": null,
               "open_line_below": null,
               "paste_after": null,
+              "paste_before": null,
               "redo": null,
               "repeat_last_change": null,
               "replace_char": null,
@@ -5948,8 +6196,10 @@
               "start_delete_operator": null,
               "start_yank_operator": null,
               "substitute_char": null,
+              "substitute_line": null,
               "till_backward": null,
               "till_forward": null,
+              "toggle_case": null,
               "undo": null,
               "yank_line": null
             },
@@ -6078,6 +6328,11 @@
           "description": "Start the TUI in raw scrollback mode for copy-friendly transcript output. Defaults to `false`.",
           "type": "boolean"
         },
+        "recap_2026_seen": {
+          "default": false,
+          "description": "The 2026 recap has been watched or explicitly dismissed on this device.",
+          "type": "boolean"
+        },
         "rendering": {
           "allOf": [
             {
@@ -6164,7 +6419,7 @@
         },
         "terminal_resize_reflow_max_rows": {
           "default": null,
-          "description": "Trim terminal resize-reflow replay to the most recent rendered terminal rows when the transcript exceeds this cap. Omit to use UnieAI's terminal-specific default. Set to `0` to keep all rendered rows.",
+          "description": "Trim terminal resize-reflow replay to the most recent rendered terminal rows when the transcript exceeds this cap. Omit to use Codex's terminal-specific default. Set to `0` to keep all rendered rows.",
           "format": "uint",
           "minimum": 0.0,
           "type": "integer"
@@ -6448,6 +6703,22 @@
           ],
           "description": "Move back through pending async questions toward the composer."
         },
+        "scroll_down": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Scroll the fullscreen chat down by one row."
+        },
+        "scroll_up": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Scroll the fullscreen chat up by one row."
+        },
         "skip_question": {
           "allOf": [
             {
@@ -6722,6 +6993,14 @@
       "additionalProperties": false,
       "description": "Global keybindings. These are used when a context does not define an override.",
       "properties": {
+        "back": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Return to the previous main view."
+        },
         "change_host": {
           "allOf": [
             {
@@ -6825,6 +7104,22 @@
             }
           ],
           "description": "Open the sidebar tab chooser."
+        },
+        "forward": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Revisit the next main view after going back."
+        },
+        "hide_all_sidebars": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Hide Command Center and the sidebar with a key chord (default `leader o`)."
         },
         "hide_pane": {
           "allOf": [
@@ -7056,6 +7351,8 @@
             "open_presets": null,
             "previous_permission_mode": null,
             "prompt_stack_back": null,
+            "scroll_down": null,
+            "scroll_up": null,
             "skip_question": null,
             "toggle_voice": null,
             "toggle_voice_mute": null
@@ -7110,6 +7407,7 @@
             }
           ],
           "default": {
+            "back": null,
             "change_host": null,
             "choose_cloud_environment": null,
             "clear_terminal": null,
@@ -7123,6 +7421,8 @@
             "focus_pane_right": null,
             "focus_sidebar_content": null,
             "focus_sidebar_tabs": null,
+            "forward": null,
+            "hide_all_sidebars": null,
             "hide_pane": null,
             "leader": null,
             "maximize_pane_width": null,
@@ -7162,7 +7462,8 @@
             "move_right": null,
             "move_up": null,
             "page_down": null,
-            "page_up": null
+            "page_up": null,
+            "reveal_in_file_manager": null
           }
         },
         "pager": {
@@ -7198,6 +7499,7 @@
             "cancel_operator": null,
             "change_to_line_end": null,
             "delete_char": null,
+            "delete_char_backward": null,
             "delete_to_line_end": null,
             "enter_insert": null,
             "enter_replace_mode": null,
@@ -7218,6 +7520,7 @@
             "open_line_above": null,
             "open_line_below": null,
             "paste_after": null,
+            "paste_before": null,
             "redo": null,
             "repeat_last_change": null,
             "replace_char": null,
@@ -7225,8 +7528,10 @@
             "start_delete_operator": null,
             "start_yank_operator": null,
             "substitute_char": null,
+            "substitute_line": null,
             "till_backward": null,
             "till_forward": null,
+            "toggle_case": null,
             "undo": null,
             "yank_line": null
           }
@@ -7377,6 +7682,14 @@
             }
           ],
           "description": "Move list selection up by one page."
+        },
+        "reveal_in_file_manager": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Show the current sidebar folder in the system file manager (default `f`)."
         }
       },
       "type": "object"
@@ -7573,6 +7886,14 @@
           ],
           "description": "Delete character under cursor (`x`)."
         },
+        "delete_char_backward": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Delete the character before the cursor (`X`)."
+        },
         "delete_to_line_end": {
           "allOf": [
             {
@@ -7733,6 +8054,14 @@
           ],
           "description": "Paste after cursor (`p`)."
         },
+        "paste_before": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Paste before cursor or above the current line (`P`)."
+        },
         "redo": {
           "allOf": [
             {
@@ -7789,6 +8118,14 @@
           ],
           "description": "Delete character under cursor and enter insert mode (`s`)."
         },
+        "substitute_line": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Change the current line and enter insert mode (`S`)."
+        },
         "till_backward": {
           "allOf": [
             {
@@ -7804,6 +8141,14 @@
             }
           ],
           "description": "Stop before the next character on the current line (`t`)."
+        },
+        "toggle_case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Toggle the case of the character under the cursor and move right (`~`)."
         },
         "undo": {
           "allOf": [
@@ -8262,7 +8607,7 @@
           "$ref": "#/definitions/AnalyticsConfigToml"
         }
       ],
-      "description": "When `enabled` is `false`, disables OpenAI analytics across UnieAI product surfaces on this machine. Custom OTLP metrics exporters are controlled by `otel.metrics_exporter`. When unset, the default depends on the client."
+      "description": "When `enabled` is `false`, disables OpenAI analytics across Codex product surfaces on this machine. Custom OTLP metrics exporters are controlled by `otel.metrics_exporter`. When unset, the default depends on the client."
     },
     "approval_policy": {
       "allOf": [
@@ -8290,7 +8635,7 @@
       "description": "Settings for app-specific controls."
     },
     "apps_mcp_product_sku": {
-      "description": "Optional product SKU forwarded on host-owned UnieAI Apps MCP requests.",
+      "description": "Optional product SKU forwarded on host-owned Codex Apps MCP requests.",
       "type": "string"
     },
     "audio": {
@@ -8325,7 +8670,7 @@
       "type": "string"
     },
     "check_for_update_on_startup": {
-      "description": "When `true`, checks for UnieAI updates on startup and surfaces update prompts. Set to `false` only if your UnieAI updates are centrally managed. Defaults to `true`.",
+      "description": "When `true`, checks for Codex updates on startup and surfaces update prompts. Set to `false` only if your Codex updates are centrally managed. Defaults to `true`.",
       "type": "boolean"
     },
     "cli_auth_credentials_store": {
@@ -8335,7 +8680,7 @@
         }
       ],
       "default": null,
-      "description": "Preferred backend for storing CLI auth credentials. file (default): Use a file in the UnieAI home directory. keyring: Use an OS-specific keyring service. auto: Use the keyring if available, otherwise use a file."
+      "description": "Preferred backend for storing CLI auth credentials. file (default): Use a file in the Codex home directory. keyring: Use an OS-specific keyring service. auto: Use the keyring if available, otherwise use a file."
     },
     "cloud": {
       "allOf": [
@@ -8426,6 +8771,9 @@
       "default": null,
       "description": "Centralized feature flags (new). Prefer this over individual toggles.",
       "properties": {
+        "additional_context_getter": {
+          "type": "boolean"
+        },
         "agent_message_board": {
           "type": "boolean"
         },
@@ -8478,6 +8826,9 @@
             }
           ]
         },
+        "apps_resource_links": {
+          "type": "boolean"
+        },
         "async_compaction": {
           "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
         },
@@ -8485,6 +8836,9 @@
           "type": "boolean"
         },
         "auth_elicitation": {
+          "type": "boolean"
+        },
+        "backend_first_thread_delete": {
           "type": "boolean"
         },
         "background_paginated_rollout_migration": {
@@ -8506,6 +8860,9 @@
           "type": "boolean"
         },
         "catalog_apps_instructions": {
+          "type": "boolean"
+        },
+        "chatgpt_account_switching": {
           "type": "boolean"
         },
         "chronicle": {
@@ -8583,10 +8940,16 @@
         "compaction_image_budget": {
           "type": "boolean"
         },
+        "compress_skill_paths": {
+          "type": "boolean"
+        },
         "computer_use": {
           "type": "boolean"
         },
         "concurrent_reasoning_summaries": {
+          "type": "boolean"
+        },
+        "config_tools": {
           "type": "boolean"
         },
         "connector_tool_result_passthrough": {
@@ -8625,6 +8988,18 @@
         "default_mode_request_user_input": {
           "type": "boolean"
         },
+        "defer_async_user_messaging": {
+          "type": "boolean"
+        },
+        "defer_current_time_tool": {
+          "type": "boolean"
+        },
+        "defer_environment_context": {
+          "type": "boolean"
+        },
+        "defer_goal_tools": {
+          "type": "boolean"
+        },
         "defer_image_generation": {
           "type": "boolean"
         },
@@ -8635,6 +9010,9 @@
           "type": "boolean"
         },
         "deferred_tool_world_state": {
+          "type": "boolean"
+        },
+        "direct_tool_namespace_updates": {
           "type": "boolean"
         },
         "elevated_windows_sandbox": {
@@ -8664,6 +9042,9 @@
         "executor_capability_discovery_v2": {
           "type": "boolean"
         },
+        "executor_plugin_reconciliation": {
+          "type": "boolean"
+        },
         "experimental_use_unified_exec_tool": {
           "type": "boolean"
         },
@@ -8682,6 +9063,9 @@
         "file_backed_tool_audio": {
           "type": "boolean"
         },
+        "file_image_token_accounting": {
+          "type": "boolean"
+        },
         "gateway_setup_wizard": {
           "type": "boolean"
         },
@@ -8692,6 +9076,9 @@
           "type": "boolean"
         },
         "guardian_approval": {
+          "type": "boolean"
+        },
+        "guardian_audio_transcription": {
           "type": "boolean"
         },
         "guardian_conversation_history_tools": {
@@ -8742,7 +9129,13 @@
         "guardianv3": {
           "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
         },
+        "hide_model_catalog_in_context": {
+          "type": "boolean"
+        },
         "hooks": {
+          "type": "boolean"
+        },
+        "host_skills_read": {
           "type": "boolean"
         },
         "image_detail_original": {
@@ -8752,6 +9145,12 @@
           "type": "boolean"
         },
         "image_generation_animation": {
+          "type": "boolean"
+        },
+        "image_generation_minimal_rewrite": {
+          "type": "boolean"
+        },
+        "image_generation_prompt_guidance": {
           "type": "boolean"
         },
         "image_resize_notice": {
@@ -8787,9 +9186,6 @@
         "incremental_tools_legacy": {
           "type": "boolean"
         },
-        "incremental_tools_legacy_gcp": {
-          "type": "boolean"
-        },
         "instant_interrupt": {
           "type": "boolean"
         },
@@ -8820,6 +9216,9 @@
         "mcp_connection_sharing": {
           "type": "boolean"
         },
+        "mcp_direct_call_mixed_output": {
+          "type": "boolean"
+        },
         "mcp_lazy_stdio_startup": {
           "type": "boolean"
         },
@@ -8845,6 +9244,9 @@
           "type": "boolean"
         },
         "model_catalog_in_context": {
+          "type": "boolean"
+        },
+        "model_catalog_lookup": {
           "type": "boolean"
         },
         "multi_agent": {
@@ -8880,7 +9282,13 @@
         "omit_skill_descriptions": {
           "type": "boolean"
         },
+        "omit_tool_namespace_descriptions": {
+          "type": "boolean"
+        },
         "output_token_replay": {
+          "type": "boolean"
+        },
+        "pathless_host_skills": {
           "type": "boolean"
         },
         "per_environment_context": {
@@ -8916,7 +9324,13 @@
         "prefer_mxc": {
           "type": "boolean"
         },
+        "prefer_search_mcp": {
+          "type": "boolean"
+        },
         "prevent_idle_sleep": {
+          "type": "boolean"
+        },
+        "proactive_audio_history_trimming": {
           "type": "boolean"
         },
         "psp": {
@@ -8976,8 +9390,14 @@
         "retain_client_tool_outputs": {
           "type": "boolean"
         },
+        "reuse_executor_config_for_mcp": {
+          "type": "boolean"
+        },
         "rollout_budget": {
           "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
+        },
+        "rollout_image_blobs": {
+          "type": "boolean"
         },
         "runtime_agent_instances": {
           "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
@@ -8999,12 +9419,6 @@
         },
         "send_message_to_user_async": {
           "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
-        },
-        "session_mesh": {
-          "$ref": "#/definitions/FeatureToml_for_SessionMeshConfigToml"
-        },
-        "session_mesh_tasks": {
-          "type": "boolean"
         },
         "shell_snapshot": {
           "type": "boolean"
@@ -9099,7 +9513,16 @@
         "transcript_v2": {
           "type": "boolean"
         },
+        "truncate_mcp_arguments": {
+          "type": "boolean"
+        },
+        "truthful_environment_status": {
+          "type": "boolean"
+        },
         "tui_app_server": {
+          "type": "boolean"
+        },
+        "tui_dots": {
           "type": "boolean"
         },
         "tui_extensions_statusline": {
@@ -9195,7 +9618,7 @@
           "$ref": "#/definitions/FeedbackConfigToml"
         }
       ],
-      "description": "When `false`, disables feedback collection across UnieAI product surfaces. Defaults to `true`."
+      "description": "When `false`, disables feedback collection across Codex product surfaces. Defaults to `true`."
     },
     "file_opener": {
       "allOf": [
@@ -9295,7 +9718,7 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Directory where UnieAI writes log files. Setting this value explicitly also routes the SQLite logs database here and enables the TUI text log in this directory. When unset, log files use `$CODEX_HOME/log` and SQLite logs use `sqlite_home`. Existing SQLite logs in `sqlite_home` are not migrated automatically. A managed `sqlite_home` requirement keeps SQLite logs in that required directory."
+      "description": "Directory for log files. Setting this value explicitly also routes the SQLite logs database here and enables the TUI text log in this directory. When unset, log files use `$CODEX_HOME/log` and SQLite logs use `sqlite_home`. Existing SQLite logs in `sqlite_home` are not migrated automatically. A managed `sqlite_home` requirement keeps SQLite logs in that required directory."
     },
     "marketplaces": {
       "additionalProperties": {
@@ -9315,7 +9738,7 @@
       "description": "Trusted enterprise IdP shared by EMA-enabled MCP servers and plugins."
     },
     "mcp_oauth_callback_port": {
-      "description": "Optional fixed port for the local HTTP callback server used during MCP OAuth login. When unset, UnieAI will bind to an ephemeral port chosen by the OS.",
+      "description": "Optional fixed port for the local HTTP callback server used during MCP OAuth login. When unset, Codex will bind to an ephemeral port chosen by the OS.",
       "format": "uint16",
       "minimum": 0.0,
       "type": "integer"
@@ -9331,13 +9754,7 @@
         }
       ],
       "default": null,
-      "description": "Preferred backend for storing MCP OAuth credentials. keyring: Use an OS-specific keyring service. https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the UnieAI home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file."
-    },
-    "mcp_oauth_login_timeout_secs": {
-      "description": "Seconds to wait for the MCP OAuth browser callback during `mcp login`.\n\nDefaults to 300. Raise this when authorizing on another machine, where approving and copying the callback back can take longer than five minutes.",
-      "format": "uint64",
-      "minimum": 0.0,
-      "type": "integer"
+      "description": "Local MCP OAuth credential storage policy. keyring: Use an OS-specific keyring service. https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the Codex home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file. disabled: Skip local credential reads, writes, deletes, and OAuth login."
     },
     "mcp_optional_startup_grace_ms": {
       "description": "Milliseconds to wait for optional MCP servers while building the initial tool catalog.\n\nDefaults to 1000. Set to 0 to disable the shared grace and wait for each server's configured `startup_timeout_sec` instead.",
@@ -9350,7 +9767,7 @@
         "$ref": "#/definitions/RawMcpServerConfig"
       },
       "default": {},
-      "description": "Definition for MCP servers that UnieAI can reach out to for tool calls.",
+      "description": "Definition for MCP servers that Codex can reach out to for tool calls.",
       "type": "object"
     },
     "memories": {
@@ -9397,7 +9814,7 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Optional path to a file containing model instructions that will override the built-in instructions for the selected model. Users are STRONGLY DISCOURAGED from using this field, as deviating from the instructions sanctioned by UnieAI will likely degrade model performance."
+      "description": "Optional path to a file containing model instructions that will override the built-in instructions for the selected model. Users are STRONGLY DISCOURAGED from using this field, as deviating from the instructions sanctioned by Codex will likely degrade model performance."
     },
     "model_post_turn_compact_threshold_percent": {
       "description": "Percentage of the usable context window that triggers compaction after a final response. Existing auto-compaction limits still apply. Omitted or zero disables turn-end compaction; valid values are 0–100.",
@@ -9632,14 +10049,14 @@
           "$ref": "#/definitions/AbsolutePathBuf"
         }
       ],
-      "description": "Directory where UnieAI stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
+      "description": "Directory where Codex stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
     },
     "suppress_unstable_features_warning": {
       "description": "Suppress warnings about unstable (under development) features.",
       "type": "boolean"
     },
     "thread_unload_delay_secs": {
-      "description": "Seconds a thread must have no subscribers and no activity before app-server unloads it. Defaults to 60 (1 minute); zero unloads immediately. Resolved when each thread is loaded; request config overrides apply per thread.",
+      "description": "Seconds app-server waits to unload an idle thread after its last subscriber leaves. Automatic progress subscriptions alone do not keep a reloadable child loaded once its owner leaves. The delay restarts when the last observer leaves. Unloading releases the thread's MCP connections. State held only by an MCP server can be lost when its last connection closes. Defaults to 60 seconds. Zero unloads immediately. Resolved per thread at load time.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"

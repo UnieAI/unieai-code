@@ -50,10 +50,12 @@ pub enum SlashCommand {
     Goal,
     /// Repeat a prompt on an interval, or let the model pace it (uac only).
     Loop,
+    Persistent,
     Agents,
     /// This session's subagents and the commands left running; `/ps` too.
     #[strum(to_string = "tasks", serialize = "ps")]
     Tasks,
+    Dot,
     Side,
     Btw,
     Copy,
@@ -122,6 +124,12 @@ pub(crate) struct ComingSoonContext {
     pub(crate) no_remote_relay: bool,
 }
 
+enum DuringTask {
+    Run,
+    Queue,
+    Disable,
+}
+
 impl SlashCommand {
     /// Whether this command is left out of the popup, the palette and the
     /// tooltips because it does not work in this session. Typed in full it is
@@ -140,14 +148,16 @@ impl SlashCommand {
             SlashCommand::App => true,
             // `/rc` pairs the local background server with OpenAI's remote
             // control service; UnieAI serves remote control via /remote-control.
-            SlashCommand::Voice | SlashCommand::Apps | SlashCommand::Rc => {
+            // Dot is a conversation OpenAI hosts.
+            SlashCommand::Voice | SlashCommand::Apps | SlashCommand::Rc | SlashCommand::Dot => {
                 context.no_openai_services
             }
             SlashCommand::Feedback => context.feedback_to_openai,
             // uac rejects review/start, cannot inject a side conversation
             // into a fork, keeps its own memory, and applies no collaboration
             // mode; it runs neither codex hooks nor plugins, and its approvals
-            // produce no auto-review denials to approve.
+            // produce no auto-review denials to approve. Persistent mode is the
+            // codex engine's own goal loop.
             SlashCommand::Review
             | SlashCommand::Side
             | SlashCommand::Btw
@@ -155,7 +165,8 @@ impl SlashCommand {
             | SlashCommand::Plan
             | SlashCommand::Hooks
             | SlashCommand::Plugins
-            | SlashCommand::AutoReview => context.uac_engine,
+            | SlashCommand::AutoReview
+            | SlashCommand::Persistent => context.uac_engine,
             // Served by uac itself; on the codex engine dispatch says to
             // switch with /engine, which is not "coming soon".
             SlashCommand::RemoteControl => false,
@@ -175,7 +186,7 @@ impl SlashCommand {
     /// User-visible description shown in the popup.
     pub fn description(self) -> &'static str {
         match self {
-            SlashCommand::Config => "configure Codex preferences",
+            SlashCommand::Config => "configure UnieAI Code preferences",
             SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
             SlashCommand::New => "start a new chat during a conversation",
             SlashCommand::Init => "create an AGENTS.md file with instructions for UnieAI Code",
@@ -211,7 +222,10 @@ impl SlashCommand {
             SlashCommand::Status => "show current session configuration and token usage",
             SlashCommand::Cd => "change the current working directory",
             SlashCommand::Pwd => "show the current working directory",
-            SlashCommand::Usage => "view account usage or use a usage limit reset",
+            SlashCommand::Usage if crate::analytics::member_usage_hidden() => {
+                "use a usage limit reset"
+            }
+            SlashCommand::Usage => "view ChatGPT account analytics",
             SlashCommand::DebugConfig => "show config layers and requirement sources for debugging",
             SlashCommand::Title => "configure which items appear in the terminal title",
             SlashCommand::Statusline => "configure which items appear in the status line",
@@ -229,7 +243,9 @@ impl SlashCommand {
             }
             SlashCommand::Plan => "switch to Plan mode",
             SlashCommand::Voice => "start or stop voice; use /voice settings to choose a voice",
+            SlashCommand::Persistent => "enable persistent mode",
             SlashCommand::Goal => "set or view the goal for a long-running task",
+            SlashCommand::Dot => "open your Dot conversation",
             SlashCommand::Loop => "repeat a prompt: /loop 5m <prompt>, /loop <prompt>, /loop stop",
             SlashCommand::Agents | SlashCommand::MultiAgents => {
                 "switch between this session's subagents"
@@ -302,6 +318,7 @@ impl SlashCommand {
             self,
             SlashCommand::Copy
                 | SlashCommand::Archive
+                | SlashCommand::Dot
                 | SlashCommand::Agents
                 | SlashCommand::Export
                 | SlashCommand::Raw
@@ -318,10 +335,20 @@ impl SlashCommand {
         )
     }
 
+    /// Switching away from a running turn requires a resumable source thread.
+    pub(crate) fn switches_session(self) -> bool {
+        matches!(self, Self::New | Self::Resume | Self::Clear | Self::Fork)
+    }
+
+    /// These commands start a turn or change how the next turn runs.
+    pub(crate) fn queues_during_task(self) -> bool {
+        matches!(self.during_task(), DuringTask::Queue)
+    }
+
     /// Whether dispatch needs thread state to validate this command before consuming its draft.
     /// The composer must defer busy-state rejection and draft clearing for these commands.
     pub(crate) fn requires_dispatch_validation(self) -> bool {
-        matches!(self, SlashCommand::Fork | SlashCommand::Review)
+        self.switches_session() || self.queues_during_task()
     }
 
     /// Commands the TUI can handle locally while disconnected from its app server.
@@ -339,6 +366,7 @@ impl SlashCommand {
             SlashCommand::New
                 | SlashCommand::Clear
                 | SlashCommand::Resume
+                | SlashCommand::Dot
                 | SlashCommand::Agents
                 | SlashCommand::MultiAgents
                 | SlashCommand::Quit
@@ -354,43 +382,47 @@ impl SlashCommand {
         )
     }
 
-    /// Whether this command can be run while a task is in progress.
+    /// Whether the command can be submitted while a task is in progress.
     pub fn available_during_task(self) -> bool {
+        !matches!(self.during_task(), DuringTask::Disable)
+    }
+
+    fn during_task(self) -> DuringTask {
         match self {
-            SlashCommand::New
-            | SlashCommand::Delete
-            | SlashCommand::Fork
-            | SlashCommand::Worktree
-            | SlashCommand::Init
-            | SlashCommand::Compact
-            | SlashCommand::Recap
-            | SlashCommand::Export
-            | SlashCommand::Keymap
-            | SlashCommand::Tui
-            | SlashCommand::Vim
-            | SlashCommand::ElevateSandbox
-            | SlashCommand::Experimental
-            | SlashCommand::Memories
-            | SlashCommand::Import
+            SlashCommand::Compact
             | SlashCommand::Review
             | SlashCommand::Plan
+            | SlashCommand::Init => DuringTask::Queue,
+            SlashCommand::Worktree
+            | SlashCommand::ElevateSandbox
+            | SlashCommand::Import
             | SlashCommand::Cd
-            | SlashCommand::Clear
-            | SlashCommand::Logout
             | SlashCommand::Engine
             // A user turn of its own: mid-turn it would be a steer the model reads.
             | SlashCommand::Loop
             | SlashCommand::MemoryDrop
-            | SlashCommand::MemoryUpdate => false,
+            | SlashCommand::MemoryUpdate => DuringTask::Disable,
             SlashCommand::Diff
             | SlashCommand::Archive
+            | SlashCommand::Delete
+            | SlashCommand::Logout
+            | SlashCommand::Recap
+            | SlashCommand::Export
+            | SlashCommand::Clear
+            | SlashCommand::Fork
+            | SlashCommand::New
             | SlashCommand::Resume
             | SlashCommand::Model
             | SlashCommand::Presets
             | SlashCommand::Daybreak
             | SlashCommand::Permissions
+            | SlashCommand::Keymap
+            | SlashCommand::Vim
+            | SlashCommand::Experimental
+            | SlashCommand::Memories
             | SlashCommand::Copy
             | SlashCommand::Raw
+            | SlashCommand::Tui
             | SlashCommand::Rename
             | SlashCommand::Mention
             | SlashCommand::Skills
@@ -408,6 +440,7 @@ impl SlashCommand {
             | SlashCommand::Stop
             | SlashCommand::App
             | SlashCommand::Goal
+            | SlashCommand::Persistent
             | SlashCommand::Voice
             | SlashCommand::Mcp
             | SlashCommand::Apps
@@ -420,14 +453,19 @@ impl SlashCommand {
             | SlashCommand::Quit
             | SlashCommand::Exit
             | SlashCommand::Side
-            | SlashCommand::Btw => true,
-            SlashCommand::Rollout => true,
-            SlashCommand::TestApproval => true,
-            SlashCommand::Agents | SlashCommand::MultiAgents => true,
+            | SlashCommand::Btw
+            | SlashCommand::Rollout
+            | SlashCommand::TestApproval
+            | SlashCommand::Dot
+            | SlashCommand::Agents
+            | SlashCommand::MultiAgents
             // Both stay available mid-turn: the point of the mesh is to reach a
             // session that is already working.
-            SlashCommand::Peers | SlashCommand::Peer => true,
-            SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => false,
+            | SlashCommand::Peers
+            | SlashCommand::Peer
+            | SlashCommand::Config
+            | SlashCommand::Theme
+            | SlashCommand::Pets => DuringTask::Run,
         }
     }
 
@@ -595,10 +633,7 @@ mod tests {
                 no_remote_relay,
                 ..Default::default()
             };
-            assert_eq!(
-                SlashCommand::RemoteControl.hidden(context),
-                no_remote_relay
-            );
+            assert_eq!(SlashCommand::RemoteControl.hidden(context), no_remote_relay);
             assert!(!SlashCommand::RemoteControl.coming_soon(context));
         }
     }

@@ -52,6 +52,8 @@ impl AgentsOverviewView {
             (ListAction::Accept, "Open"),
             (ListAction::PageUp, "Page up"),
             (ListAction::PageDown, "Page down"),
+            (ListAction::JumpTop, "First item"),
+            (ListAction::JumpBottom, "Last item"),
         ] {
             navigate.push(self.center_list_hint(action), label);
         }
@@ -111,13 +113,18 @@ impl AgentsOverviewView {
             ("archive", &self.agents_keymap.archive, "Archive"),
             ("hide", &self.agents_keymap.hide, "Hide"),
             ("delete", &self.agents_keymap.delete, "Delete"),
-            ("toggle_pin", &self.agents_keymap.toggle_pin, "Pin/unpin"),
         ] {
-            if (action != "new_worktree" || self.worktrees_enabled)
-                && (action != "toggle_pin" || self.can_toggle_selected_pin())
-            {
+            if action != "new_worktree" || self.worktrees_enabled {
                 tasks.push(self.agents_keymap.primary_hint(action, bindings), label);
             }
+        }
+        if let Some(target) = self.selected_pin_target() {
+            let label = match target {
+                PinTarget::Shared | PinTarget::SharedAndDevice => "Pin/unpin",
+                PinTarget::Device => "Pin/unpin on this device",
+            };
+            let keys = &self.agents_keymap;
+            tasks.push(keys.primary_hint("toggle_pin", &keys.toggle_pin), label);
         }
         let mut view = Group {
             title: "View",
@@ -177,7 +184,7 @@ impl AgentsOverviewView {
         {
             hints.push((
                 "Tab".into(),
-                format!("sort ({})", state.search_sort.label()),
+                format!("sort ({})", state.effective_search_sort().label()),
             ));
         }
         let cancel = if help {
@@ -215,6 +222,7 @@ impl AgentsOverviewView {
             .filter(|hint| self.editing_allows_hint(&state, *hint))
         {
             let action = match self.selected {
+                index if self.dot_row(index).is_some() => "open Dot",
                 _ if state.rename_target.is_some() => "rename",
                 _ => "open",
             };

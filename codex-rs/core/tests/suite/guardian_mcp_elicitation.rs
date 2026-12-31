@@ -1,5 +1,6 @@
 use anyhow::Context;
 use anyhow::Result;
+use codex_core::DenyUserReviewedAppActions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_core::config::Constrained;
@@ -83,6 +84,8 @@ for line in sys.stdin:
         result = {"protocolVersion": request["params"]["protocolVersion"],
                   "capabilities": {"tools": {}, **({"resources": {}} if resource else {})},
                   "serverInfo": {"name": "guardian-elicitation-test", "version": "1"}}
+    elif method == "tools/list" and len(sys.argv) > 5:
+        result = {"tools": json.loads(sys.argv[5])}
     elif method == "tools/list":
         result = {"tools": [{"name": "browser_js" if browser else "js" if multiple or rewrite else "request_approval",
                   "inputSchema": ({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
@@ -391,6 +394,7 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
                 .as_mut()
                 .expect("acting model messages")
                 .auto_review = Some(AutoReviewMessages {
+                deny_threshold_basis_points: None,
                 policy: None,
                 policy_template: None,
                 node_repl_policy: None,
@@ -1109,22 +1113,25 @@ async fn assert_nested_elicitation_reviews(
     })
 }
 
-#[test_case("connector_openai_browser", None; "missing_correlation")]
-#[test_case("connector_openai_browser", Some("unknown-invocation"); "unknown_correlation")]
-#[test_case("connector_other", Some("eliciting-tool"); "non_browser_registration")]
+#[test_case("connector_openai_browser", None, None; "missing_correlation")]
+#[test_case("connector_openai_browser", Some("unknown-invocation"), None; "unknown_correlation")]
+#[test_case("connector_other", Some("eliciting-tool"), None; "non_browser_registration")]
+#[test_case("connector_openai_browser", Some("eliciting-tool"), Some(DenyUserReviewedAppActions); "restricted_user_fallback")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn strict_browser_nested_review_requires_live_browser_identity(
+async fn browser_nested_review_declines_without_prompting(
     registered_connector_id: &str,
     call_id: Option<&str>,
+    restriction: Option<DenyUserReviewedAppActions>,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
 
     let server = responses::start_mock_server().await;
+    let strict = restriction.is_none();
     let mut meta = json!({
         "codex_request_type": "approval_request",
         "codex_approval_kind": "mcp_tool_call",
-        "codex_strict_auto_review": true,
+        "codex_strict_auto_review": strict,
         "codex_sensitive_action": true,
         "connector_id": "connector_openai_browser",
         "tool_name": "webmcp:example.com:write_record",
@@ -1150,6 +1157,9 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
             config.approvals_reviewer = ApprovalsReviewer::User;
         });
     let test = builder.build_with_remote_and_local_env(&server).await?;
+    if let Some(restriction) = restriction {
+        test.codex.thread_extension_data().insert(restriction);
+    }
     wait_for_mcp_server(&test.codex, "codex_apps").await?;
     responses::mount_sse_once(
         &server,
@@ -1179,8 +1189,8 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
         let event =
             tokio::time::timeout(Duration::from_secs(30), test.codex.next_event()).await??;
         match event.msg {
-            EventMsg::GuardianAssessment(_) => panic!("invalid identity must not reach Guardian"),
-            EventMsg::ElicitationRequest(_) => panic!("strict review must not prompt the user"),
+            EventMsg::GuardianAssessment(_) => panic!("unexpected Guardian review"),
+            EventMsg::ElicitationRequest(_) => panic!("unexpected user prompt"),
             EventMsg::TurnComplete(_) => break,
             _ => {}
         }
@@ -1194,12 +1204,14 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
             .context("MCP fixture response")?,
     )?;
     assert_eq!(reply["action"], "decline");
-    assert!(
-        reply["_meta"]["message"]
-            .as_str()
-            .context("strict rejection reason")?
-            .contains("Automated review of this operation failed")
-    );
+    if strict {
+        assert!(
+            reply["_meta"]["message"]
+                .as_str()
+                .context("strict rejection reason")?
+                .contains("Automated review of this operation failed")
+        );
+    }
     test.codex.shutdown_and_wait().await?;
     Ok(())
 }

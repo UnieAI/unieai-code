@@ -59,7 +59,12 @@ pub struct Turn<'a> {
 /// text; it is injected because that is the only thing the contract cannot do
 /// from `git` and the filesystem alone. Returning `None` means the review could
 /// not run, which is treated as "no objection".
-pub fn evaluate<F>(turn: &Turn<'_>, state: &mut ContractState, mode: SkepticMode, review: F) -> Verdict
+pub fn evaluate<F>(
+    turn: &Turn<'_>,
+    state: &mut ContractState,
+    mode: SkepticMode,
+    review: F,
+) -> Verdict
 where
     F: FnOnce(&str, &str) -> Option<String>,
 {

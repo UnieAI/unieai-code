@@ -22,7 +22,6 @@ use crate::context::ModelSwitchInstructions;
 use crate::context::is_guardian_context_message;
 use crate::context::world_state::PersistentModeState;
 use crate::context::world_state::WorldState;
-use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context_manager::normalize;
@@ -40,8 +39,10 @@ use codex_attachment_store::AttachmentStore;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
 use codex_extension_api::ConversationHistorySnapshot;
+use codex_guardian_context::AudioTranscript;
 use codex_guardian_context::ContextBudgeting;
 use codex_guardian_context::SectionHistory;
+use codex_guardian_context::SectionHistoryItem;
 use codex_guardian_context::TranscriptHistory;
 use codex_history::CodexHarnessMetadata;
 use codex_history::GuardianHistoryCheckpoint;
@@ -53,6 +54,7 @@ use codex_history::RetainedContextEvent;
 use codex_history::RetainedInputSource;
 use codex_prompts::render_model_instructions;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
+use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::AudioReference;
@@ -70,9 +72,11 @@ use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::protocol::TurnContextItem;
 use codex_protocol::protocol::WorldStateItem;
 use codex_thread_context_ids::ThreadContextIds;
+use codex_utils_audio::estimate_inline_audio_context_tokens;
 use codex_utils_audio::estimate_tool_audio_tokens;
 use codex_utils_cache::BlockingLruCache;
 use codex_utils_cache::sha1_digest;
+use codex_utils_image::parse_base64_image_data_url;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_bytes_for_tokens;
 use codex_utils_output_truncation::approx_token_count;
@@ -81,6 +85,7 @@ use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_string::serialized_json_bytes;
 use image::ImageReader;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::num::NonZeroUsize;
@@ -217,6 +222,7 @@ struct SharedConversationHistory {
     items: Arc<Vec<ResponseItemEnvelope>>,
     review_history: Option<TranscriptHistory>,
     retained_context: Arc<RetainedContext>,
+    rejected_audio_file_ids: Arc<BTreeSet<String>>,
     guardian_review_mode: GuardianContextMode,
     guardian_include_additional_context: bool,
     history_version: u64,
@@ -249,26 +255,25 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
     }
 
     fn review_items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.review_items_with_sources().map(|(item, _)| item))
+        Box::new(self.review_items_with_sources().map(|(item, _, _)| item))
     }
 
     fn review_items_with_sources(
         &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
+    ) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
         if self.guardian_review_mode != GuardianContextMode::ThreadOwned {
-            let items = self.review_history.as_ref().map_or_else(
-                || self.items(),
-                |history| {
-                    Box::new(
-                        history
-                            .reviewable_items()
-                            .filter(|item| self.allows_additional_context(item))
-                            .map(|item| &item.item),
-                    )
-                },
+            if let Some(history) = &self.review_history {
+                return Box::new(
+                    history
+                        .reviewable_items()
+                        .filter(|item| self.allows_additional_context(item))
+                        .map(|item| (&item.item, None, item.metadata.as_ref())),
+                );
+            }
+            return Box::new(
+                self.items_with_sources()
+                    .map(|(item, _, metadata)| (item, None, metadata)),
             );
-            return Box::new(items.map(|item| (item, None)));
         }
         Box::new(self.items_with_sources())
     }
@@ -295,8 +300,100 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
         self.guardian_review_context_revision
     }
 
+    fn audio_transcripts_for<'a>(
+        &'a self,
+        item: &'a ResponseItem,
+        metadata: Option<&'a CodexHarnessMetadata>,
+    ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
+        let Some(metadata) = metadata.filter(|meta| {
+            !meta.file_audio_transcripts.is_empty()
+                || !meta.inline_audio_transcripts.is_empty()
+                || !meta.omitted_tool_audio_transcripts.is_empty()
+        }) else {
+            return Box::new(std::iter::empty());
+        };
+        let is_tool_output = matches!(
+            item,
+            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+        );
+        let mut seen_tool_files = BTreeSet::new();
+        let mut reported_omission = false;
+        let mut inline = metadata.inline_audio_transcripts.iter();
+        Box::new(item.audio_references().filter_map(move |audio| {
+            let text = match audio {
+                AudioReference::Inline { .. } => {
+                    let text = inline.next()?.as_deref();
+                    // Standalone outputs can retain a recording without a cache hit.
+                    // Consume its positional slot without reporting a budget omission.
+                    if text.is_none()
+                        && matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. })
+                    {
+                        return None;
+                    }
+                    text
+                }
+                AudioReference::File { file_id } => {
+                    if self.rejected_audio_file_ids.contains(file_id)
+                        || (is_tool_output && !seen_tool_files.insert(file_id))
+                    {
+                        return None;
+                    }
+                    if !is_tool_output {
+                        metadata
+                            .file_audio_transcripts
+                            .get(file_id)
+                            .map(AsRef::as_ref)
+                    } else if metadata.omitted_tool_audio_transcripts.contains(file_id) {
+                        None
+                    } else {
+                        Some(metadata.file_audio_transcripts.get(file_id)?.as_ref())
+                    }
+                }
+            };
+            if text.is_none() && std::mem::replace(&mut reported_omission, true) {
+                return None;
+            }
+            match item {
+                ResponseItem::Message { role, .. } if role == "user" => {
+                    let turn_id = item.turn_id()?;
+                    Some(match text {
+                        Some(text) => AudioTranscript::UserInput { turn_id, text },
+                        None => AudioTranscript::UnavailableUserInput { turn_id },
+                    })
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(call_id),
+                    ..
+                }
+                | ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    Some(AudioTranscript::ToolOutput { call_id, text })
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: None,
+                    name: Some(tool_name),
+                    namespace,
+                    ..
+                } => Some(AudioTranscript::StandaloneToolOutput {
+                    namespace: namespace.as_deref(),
+                    tool_name,
+                    text,
+                }),
+                _ => None,
+            }
+        }))
+    }
+
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.items_with_sources().map(|(item, _)| item))
+        Box::new(self.items_with_sources().map(|(item, _, _)| item))
+    }
+
+    fn items_with_metadata(
+        &self,
+    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&CodexHarnessMetadata>)> + Send + '_> {
+        Box::new(
+            self.items_with_sources()
+                .map(|(item, _, metadata)| (item, metadata)),
+        )
     }
 }
 
@@ -309,10 +406,7 @@ impl SharedConversationHistory {
                 .is_some_and(|metadata| metadata.additional_context_tool_output)
     }
 
-    fn items_with_sources(
-        &self,
-    ) -> impl Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_
-    {
+    fn items_with_sources(&self) -> impl Iterator<Item = SectionHistoryItem<'_>> + Send + '_ {
         self.items
             .iter()
             .filter(|envelope| self.allows_additional_context(envelope))
@@ -325,6 +419,7 @@ impl SharedConversationHistory {
                         .metadata
                         .as_ref()
                         .and_then(|metadata| metadata.retained_source.as_ref()),
+                    envelope.metadata.as_ref(),
                 )
             })
     }
@@ -392,6 +487,7 @@ impl ContextManager {
             items: Arc::clone(&self.items),
             review_history: self.review_history.clone(),
             retained_context: Arc::clone(&self.retained_context),
+            rejected_audio_file_ids: Arc::clone(&self.rejected_audio_file_ids),
             guardian_review_mode: self.guardian_review_mode,
             guardian_include_additional_context: self.guardian_include_additional_context,
             history_version: self.history_version,
@@ -483,6 +579,7 @@ impl ContextManager {
         // a partial model window into a legacy fallback. Migrating checkpoints keep a backup
         // and can expose retained facts independently of which transcript review uses.
         let requires_parent_context = checkpoint.is_none()
+            && self.guardian_review_mode != GuardianContextMode::Independent
             && retained_context.is_some_and(|context| {
                 !context.verified_answers_complete()
                     || context.ordered_entries().any(|(_, entry)| match entry {
@@ -629,17 +726,17 @@ impl ContextManager {
 
     pub(crate) fn render_input_world_state(
         &self,
-        section: impl WorldStateSection,
+        state: &WorldState,
+        thread_id: ThreadId,
+        turn: &TurnContext,
     ) -> (
         WorldStateSnapshot,
         Vec<WorldStateUpdate>,
         Option<WorldStateItem>,
     ) {
-        let (snapshot, updates) = WorldState::render_section(
-            section,
-            self.world_state_baseline.as_ref(),
-            self.raw_items(),
-        );
+        let (mut snapshot, updates) =
+            state.render_input(self.world_state_baseline.as_ref(), self.raw_items());
+        snapshot.record_deferred_values(thread_id, turn);
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, updates, rollout_item)
     }
@@ -682,8 +779,8 @@ impl ContextManager {
 
     pub(crate) fn world_state_checkpoint(&self) -> Option<WorldStateItem> {
         self.world_state_baseline
-            .clone()
-            .map(|snapshot| WorldStateItem::full(snapshot.into_object()))
+            .as_ref()
+            .map(|snapshot| WorldStateItem::full(snapshot.comparison_state()))
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {
@@ -925,6 +1022,9 @@ impl ContextManager {
         let previous_len = rejected.len();
         rejected.extend(ids);
         if rejected.len() != previous_len {
+            if let Some(review_history) = &mut self.review_history {
+                review_history.invalidate_projection();
+            }
             self.history_version = self.history_version.saturating_add(1);
             self.guardian_review_context_revision = next_guardian_review_context_revision();
             self.guardian_evidence_changes.notify();
@@ -948,6 +1048,14 @@ impl ContextManager {
     /// Keeps shared response items while releasing the snapshot's unrelated metadata.
     pub(crate) fn into_shared_annotated_items(self) -> Arc<Vec<ResponseItemEnvelope>> {
         self.items
+    }
+
+    /// Appends and late duration lookups can change an audio plan without
+    /// advancing the rewrite generation. Both buffers are copy-on-write.
+    pub(crate) fn same_audio_input(&self, snapshot: &Self) -> bool {
+        self.history_version == snapshot.history_version
+            && Arc::ptr_eq(&self.items, &snapshot.items)
+            && Arc::ptr_eq(&self.file_audio_durations, &snapshot.file_audio_durations)
     }
 
     pub(crate) fn history_version(&self) -> u64 {
@@ -1279,7 +1387,7 @@ impl ContextManager {
     }
 
     // Keep failed or usage-less output in the estimate until a usable count covers it.
-    fn items_since_last_usage(
+    pub(crate) fn items_since_last_usage(
         &self,
     ) -> impl Clone + ExactSizeIterator<Item = &ResponseItem> + DoubleEndedIterator {
         self.items[self.last_server_reported_usage_item_count..]
@@ -1288,12 +1396,16 @@ impl ContextManager {
     }
 
     pub(crate) fn get_total_token_usage(&self) -> i64 {
+        self.total_token_usage_for_compaction(/*use_file_image_dimensions*/ false)
+    }
+
+    pub(crate) fn total_token_usage_for_compaction(&self, use_file_image_dimensions: bool) -> i64 {
         let last_tokens = self
             .token_info
             .as_ref()
             .map(|info| info.last_token_usage.total_tokens)
             .unwrap_or(0);
-        let unreported_tokens = self.estimated_tokens_since_last_usage();
+        let unreported_tokens = self.estimated_tokens_since_last_usage(use_file_image_dimensions);
         if self
             .token_info
             .as_ref()
@@ -1307,9 +1419,21 @@ impl ContextManager {
         }
     }
 
-    pub(crate) fn estimated_tokens_since_last_usage(&self) -> i64 {
-        self.items_since_last_usage()
-            .map(|item| estimate_item_token_count_with_audio(item, &self.file_audio_durations))
+    pub(crate) fn estimated_tokens_since_last_usage(&self, use_file_image_dimensions: bool) -> i64 {
+        self.items[self.last_server_reported_usage_item_count..]
+            .iter()
+            .map(|envelope| {
+                let image_dimensions = envelope
+                    .metadata
+                    .as_ref()
+                    .filter(|_| use_file_image_dimensions)
+                    .map(|metadata| &metadata.prepared_file_image_dimensions);
+                approx_tokens_from_byte_count_i64(estimate_response_item_model_visible_bytes(
+                    &envelope.item,
+                    &self.file_audio_durations,
+                    image_dimensions,
+                ))
+            })
             .fold(0i64, i64::saturating_add)
     }
 
@@ -1326,11 +1450,7 @@ impl ContextManager {
         // Paired outputs must have a corresponding call; named external outputs stand alone.
         normalize::remove_orphan_outputs(items);
 
-        // strip images when model does not support them
-        normalize::strip_images_when_unsupported(input_modalities, items);
-
-        // strip audio when model does not support it
-        normalize::strip_audio_when_unsupported(input_modalities, items);
+        normalize::strip_unsupported_media(input_modalities, items);
 
         self.last_model_output_item_count = items
             .iter()
@@ -1460,6 +1580,7 @@ pub(crate) fn estimate_item_token_count_with_audio(
     approx_tokens_from_byte_count_i64(estimate_response_item_model_visible_bytes(
         item,
         audio_durations,
+        /*image_dimensions*/ None,
     ))
 }
 
@@ -1478,6 +1599,7 @@ const ORIGINAL_IMAGE_PATCH_SIZE: u32 = 32;
 const ORIGINAL_IMAGE_MAX_PATCHES: usize = 10_000;
 const ORIGINAL_IMAGE_ESTIMATE_CACHE_SIZE: usize = 32;
 
+type FileImageDimensions = BTreeMap<String, (u32, u32)>;
 type OriginalImageEstimateCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<i64>>>>;
 
 static ORIGINAL_IMAGE_ESTIMATE_CACHE: LazyLock<OriginalImageEstimateCache> = LazyLock::new(|| {
@@ -1489,6 +1611,7 @@ static ORIGINAL_IMAGE_ESTIMATE_CACHE: LazyLock<OriginalImageEstimateCache> = Laz
 fn estimate_response_item_model_visible_bytes(
     item: &ResponseItem,
     audio_durations: &FileAudioDurations,
+    image_dimensions: Option<&FileImageDimensions>,
 ) -> i64 {
     match item {
         ResponseItem::Message { content, .. } => content
@@ -1498,7 +1621,7 @@ fn estimate_response_item_model_visible_bytes(
                     text_bytes(text)
                 }
                 ContentItem::InputImage { image, detail } => {
-                    estimate_image_reference_bytes(image, *detail)
+                    estimate_image_reference_bytes(image, *detail, image_dimensions)
                 }
                 ContentItem::InputAudio { audio } => {
                     estimate_audio_reference_bytes(audio, audio_durations)
@@ -1560,7 +1683,7 @@ fn estimate_response_item_model_visible_bytes(
             namespace,
             output,
             ..
-        } => estimate_function_output_bytes(&output.body, audio_durations)
+        } => estimate_function_output_bytes(&output.body, audio_durations, image_dimensions)
             .saturating_add(text_bytes(call_id.as_deref().unwrap_or_default()))
             .saturating_add(text_bytes(name.as_deref().unwrap_or_default()))
             .saturating_add(text_bytes(namespace.as_deref().unwrap_or_default())),
@@ -1569,7 +1692,7 @@ fn estimate_response_item_model_visible_bytes(
             name,
             output,
             ..
-        } => estimate_function_output_bytes(&output.body, audio_durations)
+        } => estimate_function_output_bytes(&output.body, audio_durations, image_dimensions)
             .saturating_add(text_bytes(call_id))
             .saturating_add(text_bytes(name.as_deref().unwrap_or_default())),
         // These payloads are themselves JSON arguments, rather than transport envelopes
@@ -1617,34 +1740,10 @@ fn json_content_bytes(value: &(impl serde::Serialize + ?Sized)) -> i64 {
         .unwrap_or_default()
 }
 
-/// Extracts inline image bytes for the original-detail dimension estimate.
-fn parse_base64_image_data_url(url: &str) -> Option<&str> {
-    if !url
-        .get(.."data:".len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-    {
-        return None;
-    }
-    let comma_index = url.find(',')?;
-    let metadata = &url[..comma_index];
-    let payload = &url[comma_index + 1..];
-    // Parse the media type and parameters without decoding. This keeps the
-    // estimator cheap while ensuring we only apply modality heuristics to
-    // appropriately typed base64 data URLs.
-    let metadata_without_scheme = &metadata["data:".len()..];
-    let mut metadata_parts = metadata_without_scheme.split(';');
-    let mime_type = metadata_parts.next().unwrap_or_default();
-    let has_base64_marker = metadata_parts.any(|part| part.eq_ignore_ascii_case("base64"));
-    if !mime_type
-        .get(.."image/".len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
-    {
-        return None;
-    }
-    if !has_base64_marker {
-        return None;
-    }
-    Some(payload)
+fn original_image_patches(width: u32, height: u32) -> usize {
+    let wide = width.div_ceil(ORIGINAL_IMAGE_PATCH_SIZE);
+    let high = height.div_ceil(ORIGINAL_IMAGE_PATCH_SIZE);
+    (wide.saturating_mul(high) as usize).min(ORIGINAL_IMAGE_MAX_PATCHES)
 }
 
 fn estimate_original_image_bytes(image_url: &str) -> Option<i64> {
@@ -1674,14 +1773,7 @@ fn estimate_original_image_bytes(image_url: &str) -> Option<i64> {
                 return None;
             }
         };
-        let width = i64::from(width);
-        let height = i64::from(height);
-        let patch_size = i64::from(ORIGINAL_IMAGE_PATCH_SIZE);
-        let patches_wide = width.saturating_add(patch_size.saturating_sub(1)) / patch_size;
-        let patches_high = height.saturating_add(patch_size.saturating_sub(1)) / patch_size;
-        let patch_count = patches_wide.saturating_mul(patches_high);
-        let patch_count = usize::try_from(patch_count).unwrap_or(usize::MAX);
-        let patch_count = patch_count.min(ORIGINAL_IMAGE_MAX_PATCHES);
+        let patch_count = original_image_patches(width, height);
         Some(i64::try_from(approx_bytes_for_tokens(patch_count)).unwrap_or(i64::MAX))
     })
 }
@@ -1696,16 +1788,22 @@ fn estimate_image_bytes(image_url: &str, detail: Option<ImageDetail>) -> i64 {
     }
 }
 
-/// Image estimate for callers that only have the reference. Original-detail file images use the
-/// maximum patch count because their dimensions are not available from the reference.
+/// Original-detail files without known dimensions use the maximum patch count.
 pub(crate) fn estimate_image_reference_bytes(
     image: &ImageReference,
     detail: Option<ImageDetail>,
+    image_dimensions: Option<&FileImageDimensions>,
 ) -> i64 {
     match image {
         ImageReference::Inline { image_url } => estimate_image_bytes(image_url, detail),
-        ImageReference::File { .. } if detail == Some(ImageDetail::Original) => {
-            i64::try_from(approx_bytes_for_tokens(ORIGINAL_IMAGE_MAX_PATCHES)).unwrap_or(i64::MAX)
+        ImageReference::File { file_id } if detail == Some(ImageDetail::Original) => {
+            let patches = match image_dimensions.and_then(|sizes| sizes.get(file_id)) {
+                Some(&(width, height)) if width > 0 && height > 0 => {
+                    original_image_patches(width, height)
+                }
+                _ => ORIGINAL_IMAGE_MAX_PATCHES,
+            };
+            i64::try_from(approx_bytes_for_tokens(patches)).unwrap_or(i64::MAX)
         }
         ImageReference::File { .. } => RESIZED_IMAGE_BYTES_ESTIMATE,
     }
@@ -1716,7 +1814,7 @@ fn estimate_audio_reference_bytes(
     audio_durations: &FileAudioDurations,
 ) -> i64 {
     let tokens = match audio {
-        AudioReference::Inline { .. } => estimate_tool_audio_tokens(audio),
+        AudioReference::Inline { audio_url } => estimate_inline_audio_context_tokens(audio_url),
         AudioReference::File { file_id } => audio_durations.tokens(file_id),
     };
     i64::try_from(approx_bytes_for_tokens(tokens)).unwrap_or(i64::MAX)
@@ -1725,6 +1823,7 @@ fn estimate_audio_reference_bytes(
 fn estimate_function_output_bytes(
     output: &FunctionCallOutputBody,
     audio_durations: &FileAudioDurations,
+    image_dimensions: Option<&FileImageDimensions>,
 ) -> i64 {
     match output {
         FunctionCallOutputBody::Text(text) => text_bytes(text),
@@ -1733,7 +1832,7 @@ fn estimate_function_output_bytes(
             .map(|part| match part {
                 FunctionCallOutputContentItem::InputText { text } => text_bytes(text),
                 FunctionCallOutputContentItem::InputImage { image, detail } => {
-                    estimate_image_reference_bytes(image, *detail)
+                    estimate_image_reference_bytes(image, *detail, image_dimensions)
                 }
                 FunctionCallOutputContentItem::InputAudio { audio } => {
                     estimate_audio_reference_bytes(audio, audio_durations)

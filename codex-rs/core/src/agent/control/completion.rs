@@ -8,6 +8,7 @@ use crate::TurnStartOptions;
 use crate::agent::api::AgentTurnOutcome;
 use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
+use crate::agent_communication::SamplingPredecessor;
 use crate::session_prefix::format_guardian_interruption_message;
 use crate::session_prefix::format_inter_agent_completion_message;
 use codex_protocol::AgentPath;
@@ -30,6 +31,7 @@ impl LocalAgentControl {
         &self,
         outcome: AgentTurnOutcome,
         version: MultiAgentVersion,
+        completed_response_id: Option<String>,
         trace: &ThreadTraceContext,
     ) {
         let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
@@ -93,7 +95,7 @@ impl LocalAgentControl {
         }
 
         let message = match (&status, outcome.error_info) {
-            // V3 workers report successful results with send_message.
+            // V3 workers report successful results themselves.
             (AgentStatus::Completed(_), _) if version == MultiAgentVersion::V3 => return,
             (AgentStatus::Errored(error), Some(CodexErrorInfo::TooManyDenials)) => {
                 Some(format_guardian_interruption_message(
@@ -120,11 +122,14 @@ impl LocalAgentControl {
             /*trigger_turn*/ false,
         );
         communication.id = Some(ResponseItemId::with_suffix("amsg", uuid::Uuid::now_v7()));
+        let mut context =
+            AgentCommunicationContext::new(AgentCommunicationKind::Result, outcome.thread_id);
+        context.predecessor = Some(SamplingPredecessor(completed_response_id));
         let delivery = self
             .send_inter_agent_communication(
                 parent_thread_id,
                 communication,
-                AgentCommunicationContext::new(AgentCommunicationKind::Result, outcome.thread_id),
+                context,
                 TurnStartOptions::default(),
             )
             .await;

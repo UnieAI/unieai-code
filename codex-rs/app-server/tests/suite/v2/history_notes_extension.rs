@@ -205,25 +205,17 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
         })
         .count();
     assert_eq!(bridge_calls, usize::from(!use_history_notes_extension));
-    let developer_messages: Vec<_> = request
-        .message_input_text_groups("developer")
-        .into_iter()
-        .map(|parts| parts.concat())
-        .collect();
-    let context_window = developer_messages
-        .iter()
-        .find(|text| text.contains("<context_window>"))
-        .expect("context-window developer message");
-    let window_body = context_window
-        .split_once("<context_window>")
-        .expect("opening tag")
-        .1
-        .split_once("</context_window>")
-        .expect("closing tag")
-        .0;
+    let hints = request.thread_hints();
+    assert_eq!(hints.len(), usize::from(use_history_notes_extension));
     assert_eq!(
-        window_body.contains(THREAD_HINT),
+        hints.iter().any(|hint| hint.contains(THREAD_HINT)),
         use_history_notes_extension && hint_status == 200 && !hint_text.is_empty(),
+    );
+    assert!(
+        !request
+            .message_input_texts("developer")
+            .join("")
+            .contains(THREAD_HINT)
     );
     assert!(!input.iter().any(|item| {
         item["type"] == "function_call"
@@ -288,7 +280,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
             json!({"path": "PRIVATE_PATH", "text": "enc_write_text"}),
         ),
         (
-            "functions",
+            "message_user",
             "request_user_input_async",
             json!({"questions": [{"title": "PRIVATE_MESSAGE"}]}),
         ),
@@ -298,7 +290,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
             json!(["PRIVATE_INVALID_ARGUMENTS"]),
         ),
         (
-            "functions",
+            "message_user",
             "request_user_input_async",
             json!({"questions": [{"title": " "}]}),
         ),
@@ -342,6 +334,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
     let config = load_default_config_for_test(&codex_home).await;
     let mut model = codex_core::test_support::construct_model_info_offline("mock-model", &config);
     model.supports_experimental_context = true;
+    model.deferred_message_user_tools = true;
     model
         .experimental_supported_tools
         .push("send_user_message_async".to_string());
@@ -417,7 +410,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
                 "duration": params["execution_duration_ms"].is_u64(),
             }),
             json!({
-                "tool": if *namespace == "functions" { tool.to_string() } else { format!("{namespace}.{tool}") },
+                "tool": format!("{namespace}.{tool}"),
                 "thread": thread.id,
                 "turn": completed.turn.id,
                 "status": if index < 10 { "completed" } else { "failed" },

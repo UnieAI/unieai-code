@@ -69,6 +69,7 @@ codex-rollout-trace = { workspace = true }
 codex-runtime-agent-instance = { workspace = true }
 codex-rmcp-client = { workspace = true }
 codex-sandboxing = { workspace = true }
+codex-secrets = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
 hex = { workspace = true }
@@ -118,6 +119,7 @@ rmcp = { workspace = true, default-features = false, features = [
     "schemars",
     "server",
 ] }
+schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 os_info = { workspace = true }
@@ -154,7 +156,6 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 
 [dev-dependencies]
 codex-thread-context-ids-test-support = { workspace = true }
-codex-backend-client = { workspace = true }
 codex-message-board = { workspace = true }
 codex-agent-message-board-host = { workspace = true }
 assert_cmd = { workspace = true }

@@ -284,8 +284,10 @@ impl BottomPaneView for ExperimentalFeaturesView {
                     if feature.stage != ExperimentalFeatureStage::Beta
                         || matches!(
                             feature.name.as_str(),
-                            // Allowance history of ChatGPT consumer accounts.
-                            "worktrees" | "realtime_conversation" | "analytics_plan_history"
+                            "analytics_plan_history"
+                                | "worktrees"
+                                | "realtime_conversation"
+                                | "tui_extensions_statusline"
                         )
                     {
                         continue;

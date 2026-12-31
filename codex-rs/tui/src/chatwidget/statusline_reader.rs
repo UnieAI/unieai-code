@@ -10,7 +10,6 @@ use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::app_server_session::AppServerSession;
 use crate::backend_id::BackendId;
-use crate::legacy_core::config::Config;
 use crate::statusline_metrics::StatuslineMetrics;
 use crate::statusline_provider::LOOKUP_TIMEOUT;
 use crate::statusline_provider::ProviderId;
@@ -87,7 +86,8 @@ impl StatuslineReadEvent {
 
 impl ChatWidget {
     pub(crate) fn selected_statusline_provider(&self) -> Option<&StatusLineProviderId> {
-        if self.statusline_disconnected
+        if !self.app_event_tx.view_focused()
+            || self.statusline_disconnected
             || self.read_only_history
             || self
                 .app_event_tx
@@ -121,7 +121,10 @@ impl ChatWidget {
     pub(super) fn refresh_provider_footer(&mut self) -> bool {
         let Some(selection) = self.selected_statusline_provider() else {
             self.statusline_read = None;
-            return false;
+            // Captured panes keep the last custom footer without running its reader.
+            return !self.app_event_tx.view_focused()
+                && self.custom_statusline_enabled()
+                && self.configured_statusline_provider().is_some();
         };
         if self
             .statusline_read
@@ -206,7 +209,6 @@ impl ChatWidget {
         event: StatuslineReadEvent,
         owner: &AppServerSession,
         metrics: &StatuslineMetrics,
-        config: &Config,
     ) {
         let Some(footer) = self
             .statusline_read
@@ -222,7 +224,7 @@ impl ChatWidget {
         match event.step {
             ReadStep::Start(ready) => {
                 self.recheck_statusline_input(owner).await;
-                metrics.record(config, "codex.statusline.provider_started", &[]);
+                metrics.record("codex.statusline.provider_started", &[]);
                 footer.start(owner, &self.app_event_tx, ready);
             }
             ReadStep::Finished(backend, result) => {
@@ -233,7 +235,6 @@ impl ChatWidget {
                     Ok(tree) => tree,
                     Err(failure) => {
                         metrics.record(
-                            config,
                             "codex.statusline.provider_failed",
                             &[("kind", failure.metric_kind())],
                         );

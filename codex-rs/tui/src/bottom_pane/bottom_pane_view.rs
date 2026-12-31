@@ -1,3 +1,4 @@
+use super::UserInputRequest;
 use crate::app::app_server_requests::ResolvedAppServerRequest;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::McpServerElicitationFormRequest;
@@ -5,7 +6,6 @@ use crate::key_hint::KeyBinding;
 use crate::keymap::KeymapContextSet;
 use crate::render::renderable::Renderable;
 use crate::terminal_program_status::ProgramStatusKind;
-use codex_app_server_protocol::ToolRequestUserInputParams;
 use crossterm::event::KeyEvent;
 use std::time::Instant;
 
@@ -28,6 +28,27 @@ pub(crate) enum ViewPresentation {
 
 /// Trait implemented by every view that can be shown in the bottom pane.
 pub(crate) trait BottomPaneView: Renderable {
+    /// Main screens declare their normal opener here. Both hosts then record
+    /// visits and route Back/Forward. Transient prompts and pickers stay local.
+    fn main_screen(&self) -> Option<crate::app::MainScreen> {
+        None
+    }
+
+    /// A nested interaction (such as a rename editor) keeps its screen in
+    /// history but owns its keys until the interaction ends.
+    fn owns_nested_input(&self) -> bool {
+        false
+    }
+
+    fn active_keymap_contexts(&self) -> KeymapContextSet {
+        let contexts = self.keymap_contexts();
+        if self.main_screen().is_some() && !self.owns_nested_input() {
+            contexts.with_view_navigation()
+        } else {
+            contexts
+        }
+    }
+
     /// Centered views preserve the preceding view as their backdrop.
     fn presentation(&self) -> ViewPresentation {
         ViewPresentation::Inline
@@ -69,6 +90,9 @@ pub(crate) trait BottomPaneView: Renderable {
     /// Observe key releases that the bottom pane otherwise filters before view dispatch.
     fn handle_key_release(&mut self, _key_event: KeyEvent) {}
 
+    /// Discard a count when the focused input's key chord is canceled.
+    fn cancel_vim_count(&mut self) {}
+
     /// Return the keymap contexts whose handlers are active in this view.
     fn keymap_contexts(&self) -> KeymapContextSet {
         KeymapContextSet::default()
@@ -99,7 +123,7 @@ pub(crate) trait BottomPaneView: Renderable {
 
     /// Stable identifier for views that need external refreshes while open.
     fn view_id(&self) -> Option<&'static str> {
-        None
+        self.main_screen().map(|screen| screen.id)
     }
 
     /// Actual item index for list-based views that want to preserve selection
@@ -182,6 +206,11 @@ pub(crate) trait BottomPaneView: Renderable {
         false
     }
 
+    /// A queued prompt replaced the previous one. Ignore old input until the next draw.
+    fn queued_prompt_needs_draw(&self) -> bool {
+        false
+    }
+
     /// The patch whose inline review should end when this prompt is answered.
     fn current_patch_approval(&self) -> Option<&super::ApplyPatchApprovalRequest> {
         None
@@ -200,8 +229,8 @@ pub(crate) trait BottomPaneView: Renderable {
     /// consumed.
     fn try_consume_user_input_request(
         &mut self,
-        request: ToolRequestUserInputParams,
-    ) -> Option<ToolRequestUserInputParams> {
+        request: UserInputRequest,
+    ) -> Option<UserInputRequest> {
         Some(request)
     }
 
@@ -212,6 +241,11 @@ pub(crate) trait BottomPaneView: Renderable {
         request: McpServerElicitationFormRequest,
     ) -> Option<McpServerElicitationFormRequest> {
         Some(request)
+    }
+
+    /// A sign-in prompt can belong to an inactive subagent.
+    fn sign_in_target(&self) -> Option<&super::AppLinkElicitationTarget> {
+        None
     }
 
     /// Return true when this view already presents the matching app-server request.

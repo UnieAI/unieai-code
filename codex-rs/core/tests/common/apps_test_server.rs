@@ -305,6 +305,31 @@ impl AppsTestServer {
         Self::mount_with_tools_list_behavior(server, AppsTestToolsListBehavior::Custom(tools)).await
     }
 
+    pub async fn mount_search_mcp(server: &MockServer, routed_action: &str) -> Result<Self> {
+        let tool = Self::search_mcp_tool(routed_action);
+        Self::mount_with_tools(server, Arc::new(Mutex::new(vec![tool]))).await
+    }
+
+    pub fn search_mcp_tool(routed_action: &str) -> Value {
+        let connector = "connector_openai_search_service";
+        json!({
+            "name": "search_service.web_run",
+            "title": "web_run",
+            "description": "Search",
+            "inputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": true},
+            "_meta": {
+                "connector_id": connector,
+                "connector_name": "Search",
+                "_codex_apps": {
+                    "resource_uri": format!("/{connector}/link_search_service/{routed_action}"),
+                    "contains_mcp_source": true,
+                    "connector_id": connector,
+                },
+            },
+        })
+    }
+
     pub async fn mount_without_tools(server: &MockServer) -> Result<Self> {
         Self::mount_with_tools_list_behavior(server, AppsTestToolsListBehavior::AlwaysUnavailable)
             .await

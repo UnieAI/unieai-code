@@ -160,9 +160,7 @@ impl PeerChain {
         let relayed = state
             .inbound_hops
             .iter()
-            .filter(|(peer, seen)| {
-                **peer != to && own.is_none_or(|own| seen.at > own.at)
-            })
+            .filter(|(peer, seen)| **peer != to && own.is_none_or(|own| seen.at > own.at))
             .filter_map(|(_, seen)| seen.live(RELAY_WINDOW))
             .max();
         own.map(|own| own.value)

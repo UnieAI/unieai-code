@@ -1,6 +1,7 @@
 #[cfg(test)]
 use codex_app_server_protocol::GeneratedImageRef;
 use codex_app_server_protocol::McpToolCallResult;
+use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
 use serde_json::Value as JsonValue;
@@ -9,34 +10,36 @@ use serde_json::Value as JsonValue;
 // image-generation payloads. Keep this response-only so persisted rollout
 // history, model resume history, and other APIs stay unchanged.
 const REDACTED_PAYLOAD: &str = "[redacted]";
-const CHATGPT_REMOTE_CLIENT_NAMES: &[&str] =
-    &["codex_chatgpt_android_remote", "codex_chatgpt_ios_remote"];
 
 pub(super) fn should_redact_thread_resume_payloads(client_name: Option<&str>) -> bool {
-    client_name.is_some_and(|client_name| CHATGPT_REMOTE_CLIENT_NAMES.contains(&client_name))
+    client_name.is_some_and(super::is_chatgpt_mobile_client)
 }
 
 pub(super) fn redact_thread_resume_payloads(turns: &mut [Turn]) {
     for turn in turns {
-        turn.items.retain_mut(|entry| match &mut entry.payload {
-            ThreadItemPayload::McpToolCall {
-                arguments,
-                result,
-                error,
-                ..
-            } => {
-                *arguments = JsonValue::String(REDACTED_PAYLOAD.to_string());
-                if result.is_some() {
-                    *result = Some(Box::new(redacted_mcp_tool_call_result()));
-                }
-                if let Some(error) = error {
-                    error.message = REDACTED_PAYLOAD.to_string();
-                }
-                true
+        turn.items.retain_mut(retain_redacted_resume_item);
+    }
+}
+
+pub(super) fn retain_redacted_resume_item(item: &mut ThreadItem) -> bool {
+    match &mut item.payload {
+        ThreadItemPayload::McpToolCall {
+            arguments,
+            result,
+            error,
+            ..
+        } => {
+            *arguments = JsonValue::String(REDACTED_PAYLOAD.to_string());
+            if result.is_some() {
+                *result = Some(Box::new(redacted_mcp_tool_call_result()));
             }
-            ThreadItemPayload::ImageGeneration(_) => false,
-            _ => true,
-        });
+            if let Some(error) = error {
+                error.message = REDACTED_PAYLOAD.to_string();
+            }
+            true
+        }
+        ThreadItemPayload::ImageGeneration(_) => false,
+        _ => true,
     }
 }
 
@@ -67,11 +70,13 @@ mod tests {
     use codex_utils_absolute_path::test_support::PathBufExt;
     use codex_utils_absolute_path::test_support::test_path_buf;
     use pretty_assertions::assert_eq;
+    use std::sync::Arc;
 
     #[test]
     fn redacts_mcp_success_result_and_removes_image_generation() {
         let mut thread = test_thread(vec![
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "agent-1".to_string(),
                 text: "kept".to_string(),
@@ -79,6 +84,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
             ThreadItemPayload::McpToolCall {
                 id: "mcp-1".to_string(),
@@ -110,15 +116,17 @@ mod tests {
                 duration_ms: Some(8),
             },
             ThreadItemPayload::ImageGeneration(ImageGenerationItem {
+                saved_path_display: None,
+                saved_path_uri: None,
                 id: "ig-1".to_string(),
                 status: "completed".to_string(),
                 revised_prompt: Some("revised".to_string()),
                 image: GeneratedImageRef::Inline {
-                    result: "base64-result".to_string(),
+                    result: Arc::from("base64-result"),
                 },
                 transparent_background: None,
                 failure: None,
-                saved_path: Some(test_path_buf("/tmp/ig-1.png").abs()),
+                saved_path: Some(test_path_buf("/tmp/ig-1.png").abs().into()),
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,
@@ -135,6 +143,7 @@ mod tests {
         assert_eq!(
             thread.turns[0].items[0].payload,
             ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "agent-1".to_string(),
                 text: "kept".to_string(),
@@ -142,6 +151,7 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             }
         );
         assert_eq!(
@@ -254,6 +264,7 @@ mod tests {
             name: None,
             turns: vec![Turn {
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items: items.into_iter().map(ThreadItem::untimed).collect(),
                 items_view: TurnItemsView::Full,

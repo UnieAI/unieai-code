@@ -2,6 +2,7 @@ use super::*;
 use crate::ReviewResponseSelection;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
+use codex_analytics::GuardianReviewAnalyticsResult;
 use codex_guardian_context::ElasticSection;
 use codex_guardian_context::TruncatedBytes;
 use pretty_assertions::assert_eq;
@@ -17,7 +18,9 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     let thread_id = ThreadId::new();
     let reviewer_thread_id = ThreadId::new();
     let action = r#"{"command":"git push"}"#;
-    let selection = ReviewResponseSelection::new(/*reconsider_denials*/ true);
+    let selection = ReviewResponseSelection::new(
+        /*reconsider_denials*/ true, /*deny_threshold_basis_points*/ None,
+    );
     selection.record_truncation(TruncatedBytes {
         per_item: [(ElasticSection::TranscriptTools, 8192)].into(),
         holistic: [(ElasticSection::TranscriptTools, 4096)].into(),
@@ -36,15 +39,24 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     } else {
         decision
     };
+    let mut analytics = GuardianReviewAnalyticsResult::without_session();
     let result = selection.finish(
         ReviewTurnResult {
             outcome: GuardianReviewSessionOutcome::Completed(Ok(Some(
-                GuardianReviewResponse::new(last_message.into()),
+                GuardianReviewResponse::new(
+                    last_message.into(),
+                    /*deny_threshold_basis_points*/ None,
+                ),
             ))),
             disposition: SessionDisposition::Reusable,
             turn_completed: true,
         },
         /*telemetry*/ None,
+        &mut analytics,
+    );
+    assert_eq!(
+        analytics.guardian_response_id.as_deref(),
+        Some("resp-review")
     );
     let outcome = result.outcome;
     for settings in [

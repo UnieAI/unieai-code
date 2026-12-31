@@ -572,7 +572,8 @@ async fn automatic_event_stream_reconnect_refreshes_request_auth() -> anyhow::Re
             InitializeRequestParams::new(
                 ClientCapabilities::default(),
                 Implementation::new("codex-test", "1"),
-            ),
+            )
+            .with_protocol_version(client.protocol_mode().preferred_protocol_version()),
             Some(Duration::from_secs(5)),
             Box::new(|_, _| Box::pin(async { anyhow::bail!("unexpected elicitation") })),
         )
@@ -622,6 +623,136 @@ async fn automatic_event_stream_reconnect_refreshes_request_auth() -> anyhow::Re
         Some(json!({"echo": "after reconnect"}))
     );
     client.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_task_poll_error_keeps_the_http_retry_decision() -> anyhow::Result<()> {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::TcpListener;
+
+    let adapter = super::StreamableHttpClientAdapter::new(
+        codex_exec_server::Environment::default_for_tests().get_http_client(),
+        HeaderMap::new(),
+        /*auth_provider*/ None,
+        /*has_configured_headers*/ false,
+        StreamableHttpRedirectMode::Legacy,
+        Default::default(),
+    );
+    for status in [400, 405, 503] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let poll = adapter.post_message(
+            format!("http://{}/mcp", listener.local_addr()?).into(),
+            serde_json::from_value(json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tasks/get", "params": {"taskId": "t"}
+            }))?,
+            /*session_id*/ None,
+            /*auth_token*/ None,
+            Default::default(),
+        );
+        let peer = async {
+            let (mut socket, _) = listener.accept().await?;
+            socket.read_exact(&mut [0]).await?;
+            socket.write_all(format!(
+                "HTTP/1.1 {status} Error\r\nContent-Length: 100\r\nRetry-After: 7\r\nConnection: close\r\n\r\npartial"
+            ).as_bytes()).await?;
+            socket.shutdown().await?;
+            tokio::io::copy(&mut socket, &mut tokio::io::sink()).await
+        };
+        let (result, served) = tokio::join!(poll, timeout(Duration::from_secs(/*secs*/ 5), peer));
+        served??;
+        let Err(StreamableHttpError::Client(super::StreamableHttpClientAdapterError::HttpStatus {
+            status: actual,
+            retryable,
+            retry_after,
+            ..
+        })) = result
+        else {
+            panic!("expected HTTP {status} despite the truncated response");
+        };
+        assert_eq!(
+            (actual, retryable, retry_after.is_some()),
+            (status, status == 503, status == 503)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn final_discovery_attempt_classifies_http_rejections_without_retrying() -> anyhow::Result<()>
+{
+    use rmcp::model::JsonRpcMessage;
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    use rmcp::transport::streamable_http_client::StreamableHttpPostResponse;
+    use wiremock::Mock;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+
+    let server = MockServer::start().await;
+    let adapter = super::StreamableHttpClientAdapter::new(
+        codex_exec_server::Environment::default_for_tests().get_http_client(),
+        HeaderMap::new(),
+        /*auth_provider*/ None,
+        /*has_configured_headers*/ false,
+        StreamableHttpRedirectMode::Legacy,
+        Default::default(),
+    );
+    adapter.handshake.lock().expect("handshake").final_attempt = true;
+    let post = |uri: Arc<str>| {
+        adapter.post_message(
+            uri,
+            serde_json::from_value(
+                json!({"jsonrpc": "2.0", "id": 7, "method": "server/discover", "params": {}}),
+            )
+            .expect("discovery request"),
+            /*session_id*/ None,
+            /*auth_token*/ None,
+            Default::default(),
+        )
+    };
+    for (response, expected_code) in [
+        // The Java servlet wraps the exception outside JSON-RPC.
+        (ResponseTemplate::new(500).set_body_json(json!({
+            "message": "Missing handler for request type: server/discover",
+            "jsonRpcError": {"code": -32603, "message": "Internal error"},
+        })), -32600),
+        (ResponseTemplate::new(502).set_body_string("upstream error"), -32600),
+        (ResponseTemplate::new(503).set_body_json(json!({
+            "jsonrpc": "2.0", "id": 7, "error": {"code": -32000, "message": "discovery rejected"},
+        })), -32000),
+        (ResponseTemplate::new(504).set_body_string("upstream error"), -32600),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .respond_with(response)
+            .mount_as_scoped(&server)
+            .await;
+        let StreamableHttpPostResponse::Json(JsonRpcMessage::Error(error), None) =
+            post(server.uri().into()).await?
+        else {
+            panic!("expected a discovery error for rmcp Auto");
+        };
+        assert_eq!(error.id, Some(rmcp::model::RequestId::Number(7)));
+        assert_eq!(error.error.code.0, expected_code);
+    }
+    for response in [
+        ResponseTemplate::new(408),
+        ResponseTemplate::new(429).insert_header("retry-after", "1"),
+        ResponseTemplate::new(503).insert_header("www-authenticate", "Bearer"),
+        ResponseTemplate::new(500).set_body_json(json!({
+            "jsonrpc": "2.0", "id": "unrelated",
+            "error": {"code": -32000, "message": "wrong request"},
+        })),
+        ResponseTemplate::new(500).set_body_json(json!({"error": {"code": -32021}})),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .respond_with(response)
+            .mount_as_scoped(&server)
+            .await;
+        assert!(post(server.uri().into()).await.is_err());
+    }
     Ok(())
 }
 
@@ -1547,13 +1678,17 @@ async fn reply_404_closes_two_calls_with_a_full_inbound_queue() -> anyhow::Resul
     .await
     .context("reply 404 did not mark session closed")?;
     // The service no longer receives; 64 events fill the SDK's 16-message inbound queue while the stalled reply drains.
+    // rmcp now releases callers at the start of response draining. Give the
+    // stalled reply and session cleanup the same overall deadline as the calls.
+    let budget = Duration::from_secs(9);
+    let deadline = tokio::time::Instant::now() + budget;
     fixture.http.release.cancel();
-    fixture.assert_parent_closed(Duration::from_secs(9)).await?;
+    fixture.assert_parent_closed(budget).await?;
     let error = timeout(Duration::from_secs(1), flood)
         .await??
         .expect_err("concurrent old-session call must fail");
     assert_eq!(crate::request_error_code(&error), Some("transport_closed"));
-    timeout(Duration::from_secs(2), fixture.old_deleted.notified())
+    tokio::time::timeout_at(deadline, fixture.old_deleted.notified())
         .await
         .expect("cancelled worker must release the old session");
     fixture.client.shutdown().await;

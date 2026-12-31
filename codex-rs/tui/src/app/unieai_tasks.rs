@@ -149,11 +149,7 @@ impl TaskMonitor {
                     _ => (None, false),
                 };
                 self.finish_exec_session(
-                    thread_id,
-                    process_id,
-                    exit_code,
-                    failed,
-                    /*acknowledged*/ false,
+                    thread_id, process_id, exit_code, failed, /*acknowledged*/ false,
                 )
             }
             ServerNotification::ThreadStarted(started) => match started.thread.model.as_ref() {
@@ -474,7 +470,7 @@ impl App {
                 })
             })
             .unwrap_or_else(|| {
-                if Some(thread_id) == self.primary_thread_id {
+                if Some(thread_id) == self.root_thread_id() {
                     "main".to_string()
                 } else {
                     crate::multi_agents::short_thread_label(thread_id)
@@ -485,11 +481,10 @@ impl App {
     /// The model a thread runs on, as far as the notifications said.
     pub(super) fn agent_model(&self, thread_id: ThreadId) -> Option<String> {
         self.tasks.model(thread_id).map(str::to_string).or_else(|| {
-            (Some(thread_id) == self.primary_thread_id)
+            (Some(thread_id) == self.root_thread_id())
                 .then(|| {
-                    self.primary_session_configured
-                        .as_ref()
-                        .map(|session| session.model.clone())
+                    let store = self.root_channel()?.store.try_lock().ok()?;
+                    store.session.as_ref().map(|session| session.model.clone())
                 })
                 .flatten()
                 .filter(|model| !model.is_empty())
@@ -529,7 +524,7 @@ impl App {
             .get(&thread_id)
             .map(|navigation| self.agent_label(thread_id, navigation))
             .unwrap_or_else(|| {
-                if Some(thread_id) == self.primary_thread_id {
+                if Some(thread_id) == self.root_thread_id() {
                     "main".to_string()
                 } else {
                     crate::multi_agents::short_thread_label(thread_id)
@@ -545,7 +540,7 @@ impl App {
             .agent_navigation
             .ordered_threads()
             .into_iter()
-            .filter(|(thread_id, _)| Some(*thread_id) != self.primary_thread_id)
+            .filter(|(thread_id, _)| Some(*thread_id) != self.root_thread_id())
             .map(|(thread_id, entry)| (thread_id, entry.clone()))
             .collect();
         let mut rows = Vec::new();
@@ -593,7 +588,10 @@ impl App {
                 )),
                 tokens: None,
                 model: None,
-                detail: Some(format!("started by {}", self.command_owner(entry.thread_id))),
+                detail: Some(format!(
+                    "started by {}",
+                    self.command_owner(entry.thread_id)
+                )),
             });
         }
         // Exited commands after the running ones, newest first.

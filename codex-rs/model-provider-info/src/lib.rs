@@ -43,6 +43,7 @@ pub use capabilities::RemoteCompactionSupport;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 pub use gateway_oauth::GatewayOAuthSettings;
+pub use gateway_oauth::OpenAiDelivery;
 pub use oauth_session::OAuthCredentialsStore;
 pub use oauth_session::OAuthSessionConfig;
 
@@ -102,6 +103,7 @@ pub const AMAZON_BEDROCK_GPT_6_1_SOL_MODEL_ID: &str = "openai.gpt-6.1-sol";
 pub const AMAZON_BEDROCK_GPT_6_1_TERRA_MODEL_ID: &str = "openai.gpt-6.1-terra";
 pub const AMAZON_BEDROCK_GPT_6_2_ASTRA_MODEL_ID: &str = "openai.gpt-6.2-astra";
 pub const AMAZON_BEDROCK_GPT_6_2_SOL_MODEL_ID: &str = "openai.gpt-6.2-sol";
+pub const AMAZON_BEDROCK_GPT_6_3_ASTRA_MODEL_ID: &str = "openai.gpt-6.3-astra";
 pub const AMAZON_BEDROCK_GPT_6_SOL_MODEL_ID: &str = "openai.gpt-6-sol";
 pub const AMAZON_BEDROCK_GPT_6_LUNA_MODEL_ID: &str = "openai.gpt-6-luna";
 pub const AMAZON_BEDROCK_GPT_6_ASTRA_MODEL_ID: &str = "openai.gpt-6-astra";
@@ -188,7 +190,9 @@ pub struct ModelProviderInfo {
     pub experimental_bearer_token: Option<RedactedString>,
     /// Command-backed bearer-token configuration for this provider.
     pub auth: Option<ModelProviderAuthInfo>,
-    /// Gateway access token from OAuth or a credential export command.
+    /// OAuth settings, a table of named OAuth sign-ins, or a credential export command.
+    /// Named sign-ins send distinct headers for model discovery and inference. When
+    /// usage_url is configured, name the gateway's own sign-in gateway_sso.
     pub gateway_oauth: Option<GatewayOAuthConfig>,
     /// AWS SigV4 auth configuration for this provider.
     pub aws: Option<ModelProviderAwsAuthInfo>,
@@ -221,8 +225,9 @@ pub struct ModelProviderInfo {
     pub request_max_retries: Option<u64>,
     /// Number of times to retry reconnecting a dropped streaming response before failing.
     pub stream_max_retries: Option<u64>,
-    /// Idle timeout (in milliseconds) to wait for activity on a streaming response before treating
-    /// the connection as lost.
+    /// Maximum time (in milliseconds) to wait for activity on a streaming response.
+    /// For Responses over HTTP, this also limits the total time per attempt to upload
+    /// the request, wait for headers, and read any error body.
     pub stream_idle_timeout_ms: Option<u64>,
     /// Whether this provider understands namespaced tools (`{"type":"namespace"}`).
     ///
@@ -380,14 +385,8 @@ other non-default provider fields are not supported"
         }
         if let Some(url) = &self.usage_url {
             codex_http_client::validate_endpoint_url(url, "usage_url")?;
-            if self.requires_openai_auth
-                || self.aws.is_some()
-                || self.is_amazon_bedrock()
-                || self.is_gcp()
-            {
-                return Err(
-                    "usage_url requires a custom provider with its own authentication".into(),
-                );
+            if uses_builtin_auth(&self.name) {
+                return Err("usage_url requires a custom provider".into());
             }
         }
         if let Some(gateway) = &self.gateway_oauth {

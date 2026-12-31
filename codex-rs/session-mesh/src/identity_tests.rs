@@ -206,8 +206,8 @@ fn a_handle_from_before_the_session_was_renamed_still_resolves() {
     ];
     let stale = format!("wc [{}]", &peers[0].short_ref[..4]);
 
-    let resolved = resolve_peer(&PeerSelector::new(stale), &peers)
-        .expect("the ref still names the session");
+    let resolved =
+        resolve_peer(&PeerSelector::new(stale), &peers).expect("the ref still names the session");
 
     assert_eq!(resolved.thread_id, peers[0].thread_id);
 }

@@ -1,17 +1,20 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
+use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::LOCAL_FS;
 use codex_utils_path_uri::PathUri;
-use codex_utils_plugins::SkillDiscoveryMode;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-use super::DirectorySymlinkPolicy;
-use super::HiddenDirectoryPolicy;
+use crate::loader::io_test_support::ManifestMetadataBehavior;
+use crate::loader::io_test_support::RecordingFileSystem;
+
 use super::SkillDiscovery;
-use super::SkillDiscoveryOptions;
+use super::SkillDiscoveryLayout;
 use super::discover_skills;
 
 fn write_skill(root: &Path, directory: &str) {
@@ -30,13 +33,36 @@ async fn discover(root: &Path) -> SkillDiscovery {
     discover_skills(
         &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
         &canonical_uri(root),
-        SkillDiscoveryOptions {
-            directory_symlinks: DirectorySymlinkPolicy::Follow,
-            hidden_directories: HiddenDirectoryPolicy::Skip,
-            mode: SkillDiscoveryMode::Recursive,
-        },
+        SkillDiscoveryLayout::Host,
     )
     .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_walk_reports_a_warning_for_the_root() {
+    let temp = TempDir::new().expect("root temp dir");
+    let root = canonical_uri(temp.path());
+    let mut recording =
+        RecordingFileSystem::new(LOCAL_FS.as_ref(), ManifestMetadataBehavior::Immediate);
+    recording.blocked_walk_root = Some(root.clone());
+    let fs: Arc<dyn ExecutorFileSystem> = Arc::new(recording);
+    let access = FileSystemEnvironmentAccessor::unrestricted(&fs);
+
+    let start = tokio::time::Instant::now();
+    let discovery = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 61),
+        discover_skills(&access, &root, SkillDiscoveryLayout::Host),
+    )
+    .await
+    .expect("stalled walk should time out");
+
+    assert_eq!(start.elapsed(), Duration::from_secs(/*secs*/ 60));
+    assert!(discovery.skills.is_empty());
+    let timeout = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    assert_eq!(
+        discovery.warnings,
+        vec![format!("failed to walk skills root {root}: {timeout}")]
+    );
 }
 
 #[cfg(unix)]

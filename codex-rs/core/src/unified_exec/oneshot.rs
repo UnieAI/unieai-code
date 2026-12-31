@@ -15,6 +15,7 @@ use super::UnifiedExecContext;
 use super::UnifiedExecError;
 use super::UnifiedExecProcess;
 use super::UnifiedExecProcessManager;
+use super::process_manager::ExecMode;
 use super::trace_id;
 use crate::tools::context::ExecCommandToolOutput;
 
@@ -40,7 +41,7 @@ impl UnifiedExecProcessManager {
             conversation.id = %context.session.thread_id,
             turn_id = trace_id(&context.step_context.turn.sub_id),
             call_id = trace_id(&context.call_id),
-            unified_exec_process_id = request.process_id,
+            unified_exec_process_id = request.reservation.id,
             mode = "oneshot",
             outcome = tracing::field::Empty,
         )
@@ -59,9 +60,7 @@ impl UnifiedExecProcessManager {
         let _cancel_on_drop = context.cancellation_token.clone().drop_guard();
         let task = async move {
             let manager = &context.session.services.unified_exec_manager;
-            let process_id = request.process_id;
             if Instant::now().checked_add(timeout).is_none() {
-                manager.release_process_id(process_id).await;
                 return (
                     Err(UnifiedExecError::process_failed(
                         "timeout_ms is too large".into(),
@@ -77,8 +76,8 @@ impl UnifiedExecProcessManager {
                 process: &process,
             };
             let result = {
-                let mut execution =
-                    Box::pin(manager.exec_command_inner(request, &context, Some(&mut completion)));
+                let mode = ExecMode::OneShot(&mut completion);
+                let mut execution = Box::pin(manager.exec_command_inner(request, &context, mode));
                 tokio::select! {
                     biased;
                     _ = context.cancellation_token.cancelled() => {
@@ -91,9 +90,6 @@ impl UnifiedExecProcessManager {
                             // An exited remote shell can still have open output pipes.
                             process.cancellation_token().cancel();
                             let _ = execution.await;
-                        } else {
-                            drop(execution);
-                            manager.release_process_id(process_id).await;
                         }
                         return (
                             Err(UnifiedExecError::process_failed("command cancelled".into())),

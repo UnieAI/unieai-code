@@ -222,6 +222,10 @@ impl App {
             chat_widget.clear_thread_rename_block();
             chat_widget.set_interrupted_turn_notice_mode(InterruptedTurnNoticeMode::Default);
         };
+        if self.chat_widget.dot_room.is_some() {
+            self.sync_dot_footer();
+            return;
+        }
         let Some(active_thread_id) = self.current_displayed_thread_id() else {
             clear_side_ui(&mut self.chat_widget);
             return;
@@ -237,6 +241,16 @@ impl App {
                 .side_conversation_target(active_thread_id)
                 .filter(|_| self.docked_agent().is_none())
                 .map(|_| "side");
+            let destination = destination.or_else(|| {
+                (self.config.features.enabled(Feature::TuiDots)
+                    && self
+                        .threads
+                        .dots
+                        .memberships
+                        .contains_key(&active_thread_id)
+                    && self.side_conversation_target(active_thread_id).is_none())
+                .then_some("Dot")
+            });
             if let Some(destination) = destination
                 && let Some(binding) = self.keymap.primary_hint(
                     crate::keymap::KeymapContext::Global,
@@ -271,12 +285,14 @@ impl App {
         {
             side = format!("Side {index}/{}", tabs.choices.len());
         }
-        let parent_is_main = self.primary_thread_id == Some(parent_thread_id);
+        let parent_is_main = self.root_thread_id() == Some(parent_thread_id);
+        let saved_inline = scrollback && storage == SideChatStorage::Attached;
+        let suffix = if saved_inline { "" } else { " thread" };
         if parent_is_main {
-            label_parts.push("from main thread".to_string());
+            label_parts.push(format!("from main{suffix}"));
         } else {
             let parent_label = self.thread_label(parent_thread_id);
-            label_parts.push(format!("from parent thread ({parent_label})"));
+            label_parts.push(format!("from parent{suffix} ({parent_label})"));
         }
         if let Some(parent_status) = parent_status {
             label_parts.push(parent_status.label(parent_is_main).to_string());
@@ -285,6 +301,8 @@ impl App {
             && self.local_settings.workspace_enabled(&self.config)
         {
             "archive"
+        } else if saved_inline {
+            "stop & leave"
         } else {
             "close"
         };
@@ -331,6 +349,8 @@ impl App {
         self.side_retention_enabled(tui)
             && self.overlay.is_none()
             && (self.chat_widget.no_modal_or_popup_active()
+                // Clicking Command Center can leave a query or completion in the parked composer.
+                || self.workspace_center_owns_input()
                 // Replaying the parent may reopen a completion for its parked draft.
                 // The focused chooser hides it and owns the keystrokes.
                 || (self.panel_focus() == Some(sidebar::PaneFocus::Sidebar)
@@ -464,6 +484,13 @@ impl App {
             && self.chat_widget.no_modal_or_popup_active()
             && self.chat_widget.composer_is_empty()
         {
+            if self.chat_widget.dot_room.is_some() {
+                if let Err(err) = self.leave_dot(tui, app_server, /*close*/ true).await {
+                    self.chat_widget
+                        .add_error_message(format!("Could not leave your Dot: {err}"));
+                }
+                return true;
+            }
             let Some(target) = self.current_displayed_thread_id() else {
                 return false;
             };
@@ -476,17 +503,12 @@ impl App {
                 && !self.transcript_view.owns_interaction_key(key)
                 && side.storage == SideChatStorage::Attached
             {
-                if let Err(err) = sidebar_close::request(
-                    self,
-                    tui,
-                    app_server,
-                    target,
-                    sidebar_close::Action::Archive,
-                )
-                .await
-                {
-                    self.chat_widget.add_error_message(err.to_string());
-                }
+                let guard = crate::activation_key_guard::ActivationKeyGuard::for_task_action(
+                    KeyBinding::from_event(key),
+                    Instant::now(),
+                );
+                sidebar_close::confirm_archive(self, target).await;
+                self.chat_widget.set_view_transition_key_guard(guard);
                 return true;
             }
             if self
@@ -539,6 +561,15 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) {
+        match self.cycle_dot(tui, app_server).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                self.chat_widget
+                    .add_error_message(format!("Failed to switch Dot conversation: {err}"));
+                return;
+            }
+        }
         if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
             self.chat_widget
                 .add_error_message(format!("Failed to switch side conversation: {err}"));
@@ -573,7 +604,7 @@ impl App {
 
         self.select_agent_thread(tui, app_server, target_thread_id)
             .await?;
-        if self.active_thread_id == Some(target_thread_id)
+        if self.active_thread_id() == Some(target_thread_id)
             && self.active_side_parent_thread_id().is_none()
         {
             self.surface_pending_inactive_thread_interactive_requests()
@@ -702,6 +733,9 @@ impl App {
             self.queue_tool_reply(task, response);
         }
         self.abort_thread_event_listener(thread_id);
+        let key = self.thread_view_key(thread_id);
+        self.thread_views.remove(key);
+        self.threads.retire_parked_subscription(key);
         self.threads.thread_event_channels.remove(&thread_id);
         self.threads
             .overview
@@ -715,14 +749,13 @@ impl App {
         {
             pane.remove_chat(thread_id, side.storage);
         }
-        self.threads.side_companions.remove(&thread_id);
-        self.threads.agent_navigation.remove(thread_id);
-        if self.active_thread_id == Some(thread_id) {
+        self.agents_mut().remove(thread_id);
+        if self.active_thread_id() == Some(thread_id) {
             self.clear_active_thread().await;
         } else {
             self.refresh_pending_thread_approvals().await;
         }
-        self.forget_realtime_replay_thread(thread_id);
+        self.threads.forget_realtime_replay_thread(thread_id);
         self.sync_active_agent_label();
     }
 
@@ -750,7 +783,7 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) {
-        if self.active_thread_id != Some(thread_id)
+        if self.active_thread_id() != Some(thread_id)
             && let Err(err) = self.select_agent_thread(tui, app_server, thread_id).await
         {
             tracing::warn!(
@@ -787,7 +820,7 @@ impl App {
     }
 
     pub(super) fn side_start_block_message(&self) -> Option<&'static str> {
-        if self.primary_thread_id.is_none() {
+        if self.task_root.is_none() {
             Some(SIDE_MAIN_THREAD_UNAVAILABLE_MESSAGE)
         } else if self.active_side_parent_thread_id().is_some() {
             Some(SIDE_ALREADY_OPEN_MESSAGE)
@@ -836,8 +869,20 @@ impl App {
         thread_id: ThreadId,
     ) -> Result<()> {
         let side_thread_to_discard = self.side_thread_to_discard_after_switch(thread_id);
+        // Finish the linked root's replay before checking whether its child is resident.
+        if self.pending_thread_switch_resets != 0
+            && self.root_thread_id() == self.active_thread_id()
+            && side_thread_to_discard.is_none()
+            && self.view_for_thread(thread_id).is_some()
+        {
+            self.chat_widget
+                .event_sender()
+                .send(AppEvent::SelectAgentThread(thread_id));
+            thread_links::defer_parent_input(&mut self.thread_views);
+            return Ok(());
+        }
         self.select_agent_thread(tui, app_server, thread_id).await?;
-        if self.active_thread_id == Some(thread_id)
+        if self.active_thread_id() == Some(thread_id)
             && let Some(side_thread_id) = side_thread_to_discard
         {
             self.discard_side_thread_in_background(app_server, side_thread_id)
@@ -904,7 +949,7 @@ impl App {
         if let Some(side_thread_id) = existing {
             self.select_agent_thread(tui, app_server, side_thread_id)
                 .await?;
-            if self.active_thread_id == Some(side_thread_id) {
+            if self.active_thread_id() == Some(side_thread_id) {
                 if let Some(user_message) = user_message.take() {
                     let _ = self
                         .chat_widget
@@ -922,6 +967,7 @@ impl App {
             &[("source", "slash_command")],
         );
         let request = uuid::Uuid::new_v4();
+        let (confirmed, saved) = tokio::sync::oneshot::channel();
         if workspace {
             let pane = self
                 .threads
@@ -929,6 +975,7 @@ impl App {
                 .entry(Some(parent_thread_id))
                 .or_default();
             pane.creation = Some(sidebar::SideCreation {
+                saved: Some(saved),
                 owner: app_server.backend_id(),
                 state: sidebar::CreationState::Waiting {
                     request,
@@ -949,7 +996,7 @@ impl App {
         let fork = app_server.sidebar_fork(
             self.local_settings.clone(),
             self.side_fork_config(),
-            Some(self.chat_widget.session_workspace_roots().to_vec()),
+            self.chat_widget.fork_parent_permissions(),
             parent_thread_id,
             self.selected_server_profile(parent_thread_id),
             if save_chat {
@@ -967,11 +1014,18 @@ impl App {
             let tx = self.app_event_tx.clone();
             let backend_id = app_server.backend_id();
             tokio::spawn(async move {
+                let result = create.await;
+                if let Ok(fork) = &result
+                    && fork.storage == SideChatStorage::Attached
+                    && fork.boundary.is_ok()
+                {
+                    let _ = confirmed.send(fork.thread.session.clone());
+                }
                 tx.send(AppEvent::SideCreated {
                     backend_id,
                     parent: parent_thread_id,
                     request,
-                    result: create.await,
+                    result,
                 });
             });
         } else {
@@ -1007,7 +1061,9 @@ impl App {
             .and_then(|pane| pane.creation.as_mut())
             .filter(|creation| creation.request() == Some(request));
         let Some(pending) = pending else {
+            self.recover_parked_fork(parent).await;
             if let Ok(fork) = result
+                && !self.owns_thread_for_routing(fork.thread.session.thread_id)
                 && let Err(error) = app_server
                     .thread_unsubscribe(fork.thread.session.thread_id)
                     .await
@@ -1017,6 +1073,7 @@ impl App {
             return;
         };
         tui.frame_requester().schedule_frame();
+        pending.saved = None;
         if let Err(message) = result {
             pending.message = None;
             pending.state = sidebar::CreationState::Failed {
@@ -1042,13 +1099,23 @@ impl App {
     ) {
         match result {
             Ok(mut fork) => {
-                app_server.observe_sidebar_fork(&mut fork);
+                let child_thread_id = fork.thread.session.thread_id;
+                let conflict = self
+                    .claim_started_thread(app_server, child_thread_id)
+                    .await
+                    .err();
+                if let Some(error) = &conflict {
+                    fork.boundary = Err(error.to_string());
+                } else {
+                    app_server.observe_sidebar_fork(&mut fork);
+                }
                 let forked = fork.thread;
-                let child_thread_id = forked.session.thread_id;
                 if let Err(err) = fork.boundary {
                     let message =
                         format!("Failed to prepare side conversation {child_thread_id}: {err}");
-                    let discarded = self.discard_side_thread(app_server, child_thread_id).await;
+                    // Cleanup by native ID would discard the original owner's state.
+                    let discarded = conflict.is_some()
+                        || self.discard_side_thread(app_server, child_thread_id).await;
                     if let Some(pending) = self
                         .threads
                         .sidebars
@@ -1077,7 +1144,7 @@ impl App {
                     }
                     return;
                 }
-                let already_selected = self.active_thread_id == Some(child_thread_id);
+                let already_selected = self.active_thread_id() == Some(child_thread_id);
                 let enter = enter || already_selected;
                 if fork.inherited_profile
                     && let Some(profile) = &forked.session.active_permission_profile
@@ -1087,11 +1154,22 @@ impl App {
                         .selected_permission_profiles
                         .insert(child_thread_id, profile.id.clone());
                 }
-                if !enter {
-                    self.threads
-                        .side_companions
-                        .entry(child_thread_id)
-                        .or_insert_with(|| SideCompanion::empty(forked.session.cwd.to_path_buf()));
+                let key = app_server.backend_id().thread(child_thread_id);
+                // Paint an unfocused child immediately. Its first selection
+                // installs the fork snapshot and submits its opening message.
+                if !enter && self.thread_views.get(key).is_none() {
+                    let init = self.chatwidget_init_for_forked_or_resumed_thread(
+                        tui,
+                        self.config.clone(),
+                        /*initial_user_message*/ None,
+                    );
+                    let mut widget = ChatWidget::new_with_app_event(init);
+                    widget.park_view(key);
+                    let mut session = forked.session.clone();
+                    session.forked_from_id = None;
+                    widget.handle_side_thread_session(session);
+                    self.thread_views
+                        .insert(key, super::thread_views::ThreadView::new(widget));
                 }
                 let channel = self.ensure_thread_channel(child_thread_id);
                 channel.backend_id = Some(app_server.backend_id());
@@ -1131,7 +1209,7 @@ impl App {
                     // Selection normally skips the live thread. Replay the initialized snapshot
                     // even if the picker exposed this child before the boundary RPC completed.
                     self.save_active_thread_state().await;
-                    self.active_thread_id = None;
+                    self.thread_views.detach();
                 }
                 if let Err(err) = self
                     .select_agent_thread(tui, app_server, child_thread_id)
@@ -1141,7 +1219,7 @@ impl App {
                         .discard_side_thread_or_keep_visible(tui, app_server, child_thread_id)
                         .await;
                     if discarded
-                        && self.active_thread_id != Some(parent_thread_id)
+                        && self.active_thread_id() != Some(parent_thread_id)
                         && let Err(restore_err) = self
                             .select_agent_thread(tui, app_server, parent_thread_id)
                             .await
@@ -1156,7 +1234,7 @@ impl App {
                     ));
                     return;
                 }
-                if self.active_thread_id == Some(child_thread_id) {
+                if self.active_thread_id() == Some(child_thread_id) {
                     if let Some(user_message) = user_message.take() {
                         let _ = self
                             .chat_widget

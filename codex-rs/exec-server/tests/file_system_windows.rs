@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::Context as _;
 use anyhow::Result;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::FileSystemSandboxContext;
@@ -465,36 +464,77 @@ async fn file_system_remote_fs_helper_respects_windows_sandbox_write_policy(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mxc_metadata_batch_preserves_junction_denials() -> Result<()> {
+    if !codex_sandboxing::windows_mxc_available() {
+        eprintln!("skipping junction test because MXC is unavailable");
+        return Ok(());
+    }
+
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let fs = &context.file_system;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    let readable = root.join("readable");
+    // Both targets inherit the root read grant. Only the explicit deny distinguishes them.
+    let denied = root.join("denied");
+    std::fs::create_dir_all(&readable)?;
+    std::fs::create_dir(&denied)?;
+    create_directory_junction(&readable, &root.join("allowed"))?;
+    create_directory_junction(&denied, &root.join("blocked"))?;
+
+    let root = PathUri::from_host_native_path(&root)?;
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(root.clone().into(), FileSystemAccessMode::Read),
+        FileSystemSandboxEntry::new(
+            PathUri::from_host_native_path(&denied)?.into(),
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
+        root.clone(),
+    );
+    sandbox.windows_sandbox_selection = WindowsSandboxSelection::Mxc;
+
+    let paths = [root.join("blocked")?, root.join("allowed")?];
+    let denied_error = fs
+        .get_metadata(&paths[0], GetMetadataOptions::default(), Some(&sandbox))
+        .await
+        .expect_err("ordinary metadata must reject the denied junction");
+    let results = fs
+        .get_metadata_batch(&paths, GetMetadataOptions::default(), Some(&sandbox))
+        .await?;
+    assert_eq!(results.len(), paths.len());
+    assert_eq!(
+        results[0].as_ref().expect_err("denied junction").kind(),
+        denied_error.kind()
+    );
+    assert!(results[1].as_ref().expect("readable junction").is_directory);
+    Ok(())
+}
+
 /// An elevated filesystem helper must enforce relative deny globs from the policy cwd.
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(remote_exec_server)]
-async fn file_system_elevated_relative_read_denial_uses_policy_cwd(
+fn file_system_elevated_relative_read_denial_uses_policy_cwd(
     implementation: FileSystemImplementation,
 ) -> Result<()> {
-    let _account_guard = WindowsSandboxAccountTestGuard::acquire()?;
-    // Both implementations re-enter this test binary; the elevated backend finds its helpers
-    // next to that binary, while Cargo and Bazel provide them separately.
-    let test_exe = std::env::current_exe()?;
-    let resources = test_exe
-        .parent()
-        .context("Windows test executable should have a parent directory")?
-        .join("codex-resources");
-    if let Err(error) = std::fs::create_dir_all(&resources)
-        && !(error.kind() == std::io::ErrorKind::PermissionDenied && resources.is_dir())
-    {
-        return Err(error).context("create Windows sandbox test resources");
-    }
-    for name in ["codex-windows-sandbox-setup", "codex-command-runner"] {
-        let source = codex_utils_cargo_bin::cargo_bin(name)?;
-        let destination = resources.join(Path::new(name).with_extension("exe"));
-        if let Err(error) = codex_utils_cargo_bin::copy_executable(&source, &destination)
-            && !(error.kind() == std::io::ErrorKind::PermissionDenied && destination.is_file())
-        {
-            return Err(error).with_context(|| format!("stage Windows sandbox helper {name}"));
-        }
-    }
+    let account_guard = WindowsSandboxAccountTestGuard::acquire()?;
+    account_guard.stage_helpers(
+        &std::env::current_exe()?.with_file_name("codex-resources"),
+        &codex_utils_cargo_bin::cargo_bin("codex-windows-sandbox-setup")?,
+        &codex_utils_cargo_bin::cargo_bin("codex-command-runner")?,
+    )?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(check_relative_read_denial(implementation))
+}
+
+async fn check_relative_read_denial(implementation: FileSystemImplementation) -> Result<()> {
     let context = create_file_system_context(implementation).await?;
     let tmp = tempfile::TempDir::new()?;
     let policy_cwd = tmp.path().join("checkout");

@@ -1,3 +1,4 @@
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -57,14 +58,14 @@ fn exchange_tls_failure_gives_certificate_guidance_and_remains_transient() {
     assert!(timeout.is_transient());
 }
 
-fn assertion_file(assertion: &str) -> (TempDir, PathBuf) {
+pub(super) fn assertion_file(assertion: &str) -> (TempDir, PathBuf) {
     let temp_dir = TempDir::new().expect("tempdir");
     let path = temp_dir.path().join("identity-token");
     std::fs::write(&path, assertion).expect("write assertion");
     (temp_dir, path)
 }
 
-fn make_exchange(
+pub(super) fn make_exchange(
     source: impl Into<AssertionSource>,
     server: &MockServer,
 ) -> WorkloadIdentityExchange {
@@ -426,6 +427,20 @@ async fn transient_proactive_refresh_failure_uses_still_valid_token() {
     assert_eq!(fallback.version(), initial.version());
     assert_eq!(exchange.resolve().await.expect("delayed retry"), fallback);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn assertion_file_permission_error_explains_read_access() {
+    let error = WorkloadIdentityError::AssertionFile {
+        path: PathBuf::from("identity.jwt"),
+        source: io::Error::from(io::ErrorKind::PermissionDenied).into(),
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "Permission denied reading the workload identity token file. Check that the Codex process can read the file configured by OPENAI_IDENTITY_TOKEN_FILE. Path: identity.jwt"
+    );
+    assert!(!error.is_transient());
 }
 
 #[test]

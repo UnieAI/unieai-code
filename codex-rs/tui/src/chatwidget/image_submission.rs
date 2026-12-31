@@ -28,7 +28,7 @@ impl ChatWidget {
     ) {
         let id = uuid::Uuid::new_v4();
         let images = message.local_images.clone();
-        let remote_bytes = message.remote_image_urls.iter().map(String::len).sum();
+        let remote_bytes = message.remote_image_urls.iter().map(|url| url.len()).sum();
         let (mut tx, result) = oneshot::channel();
         let events = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -84,25 +84,31 @@ impl ChatWidget {
                 }
             }
             Err(error) => {
-                self.input_queue.recovered_queue |=
-                    self.input_queue.has_queued_follow_up_messages();
                 self.add_error_message(error);
-                self.restore_user_message_to_composer(user_message_for_restore(
-                    pending.message,
-                    &pending.history_record,
-                ));
+                self.restore_image_submission(pending);
             }
         }
         self.refresh_pending_input_preview();
         self.request_redraw();
     }
 
+    pub(crate) fn hold_cloud_input(&mut self) {
+        self.pending_cloud_status = None;
+        self.thread_stream_disconnected = true;
+        self.requeue_image_submission();
+    }
+
     pub(super) fn requeue_image_submission(&mut self) {
-        if let Some(pending) = self.pending_image_submission.take() {
+        if let Some(mut pending) = self.pending_image_submission.take() {
             self.input_queue
                 .queued_user_messages
                 .push_front(QueuedUserMessage {
                     source: pending.source,
+                    prepared_images: if self.thread_stream_disconnected {
+                        pending.result.try_recv().ok().and_then(Result::ok)
+                    } else {
+                        None
+                    },
                     ..QueuedUserMessage::new(pending.message, QueuedInputAction::Literal)
                 });
             self.input_queue
@@ -117,14 +123,20 @@ impl ChatWidget {
         let Some(pending) = self.pending_image_submission.take() else {
             return false;
         };
-        self.input_queue.recovered_queue |= self.input_queue.has_queued_follow_up_messages();
-        self.restore_user_message_to_composer(user_message_for_restore(
-            pending.message,
-            &pending.history_record,
-        ));
+        self.restore_image_submission(pending);
         self.refresh_pending_input_preview();
         self.request_redraw();
         true
+    }
+
+    fn restore_image_submission(&mut self, pending: PendingImageSubmission) {
+        self.input_queue.recovered_queue |= self.input_queue.has_queued_follow_up_messages();
+        self.restore_user_message_with_shell_policy(
+            pending
+                .message
+                .for_retry(&pending.history_record, pending.source),
+            ShellEscapePolicy::Disallow,
+        );
     }
 }
 

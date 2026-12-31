@@ -219,6 +219,10 @@ impl CustomPromptView {
 }
 
 impl BottomPaneView for CustomPromptView {
+    fn cancel_vim_count(&mut self) {
+        self.textarea.cancel_vim_count();
+    }
+
     fn keymap_contexts(&self) -> KeymapContextSet {
         KeymapContextSet::new(self.textarea.keymap_context())
     }
@@ -273,7 +277,9 @@ impl BottomPaneView for CustomPromptView {
 
         self.context_label = None;
 
+        // A late suggestion must not move the user's insertion point within a name.
         if !self.user_edited
+            && self.textarea.cursor() == self.textarea.text().len()
             && let Some(suggestion) = suggestion
         {
             self.textarea.set_text_clearing_elements(suggestion);

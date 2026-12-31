@@ -42,6 +42,61 @@ async fn press_key(
 }
 
 #[tokio::test]
+async fn proposed_plan_preserves_interleaved_warnings_in_transcript_and_reflow() -> Result<()> {
+    let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let fragment = |text: &'static str, continuation| -> Arc<dyn HistoryCell> {
+        Arc::new(history_cell::new_proposed_plan_stream(
+            vec![Line::from(text)],
+            continuation,
+        ))
+    };
+    let plan = |emitted_cells| {
+        AppEvent::ConsolidateProposedPlan(crate::streaming::controller::FinalizedPlan {
+            source: "First\n\nSecond".into(),
+            emitted_cells,
+        })
+    };
+    let warning: Arc<dyn HistoryCell> =
+        Arc::new(history_cell::new_warning_event("Diagnostic".into()));
+    app.transcript_cells = vec![
+        fragment("First", /*continuation*/ false),
+        warning.clone(),
+        fragment("Second", /*continuation*/ true),
+    ];
+    app.open_transcript_overlay(&mut tui);
+    app.apply_stream_event(&mut tui, plan(/*emitted_cells*/ 2))?;
+
+    assert_eq!(app.transcript_cells.len(), 2);
+    assert!(Arc::ptr_eq(&app.transcript_cells[1], &warning));
+    let Some(Overlay::Transcript(overlay)) = &app.overlay else {
+        panic!("viewer closed")
+    };
+    assert!(overlay.has_same_cells(&app.transcript_cells));
+    assert!(app.transcript_reflow.has_pending_reflow());
+    let lines = app
+        .render_transcript_lines_for_reflow(/*width*/ 60)
+        .lines
+        .iter()
+        .map(rendered_line_text)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(lines.join("\n"), @r"
+    • Proposed Plan
+      First
+      Second
+    ");
+    // No fragments were emitted for this completion. Leave the interrupted plan intact.
+    let previous = fragment("Interrupted", /*continuation*/ false);
+    let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
+    app.transcript_cells = vec![previous.clone()];
+    app.apply_stream_event(&mut tui, plan(/*emitted_cells*/ 0))?;
+    assert_eq!(app.transcript_cells.len(), 2);
+    assert!(Arc::ptr_eq(&app.transcript_cells[0], &previous));
+    Ok(())
+}
+
+#[tokio::test]
 async fn interleaved_notices_preserve_the_answer_in_transcript_and_reflow() -> Result<()> {
     let mut screens = Vec::new();
     for trailing_error in [false, true] {
@@ -118,7 +173,7 @@ async fn interleaved_notices_preserve_the_answer_in_transcript_and_reflow() -> R
 
 #[tokio::test]
 async fn analytics_preserves_the_draft_and_retains_the_view_on_reopen() -> Result<()> {
-    let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
+    let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
     let mut app_server = start_config_write_test_app_server(&app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.chat_widget
@@ -151,6 +206,16 @@ async fn analytics_preserves_the_draft_and_retains_the_view_on_reopen() -> Resul
     assert!(matches!(app.overlay, Some(Overlay::Analytics(_))));
     assert!(app.retained_analytics.is_none());
     press_key(&mut app, &mut tui, &mut app_server, KeyCode::Char('q')).await?;
+    while events.try_recv().is_ok() {}
+    app.chat_widget.has_local_app_server = false;
+    app.handle_event(
+        &mut tui,
+        &mut app_server,
+        AppEvent::OpenAnalytics { view: None },
+    )
+    .await?;
+    assert!(app.overlay.is_none());
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Analytics is only available with a local app server.");
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
         "preserved draft"
@@ -164,37 +229,33 @@ async fn analytics_menu_reopen_preserves_navigation_and_explicit_view_selects_su
     let (mut app, _app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let http = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("GET"))
-        .and(wiremock::matchers::path("/backend-api/wham/accounts/check"))
-        .and(wiremock::matchers::header(
-            "chatgpt-account-id",
-            "test-account",
-        ))
-        .respond_with(wiremock::ResponseTemplate::new(/*s*/ 200).set_body_json(
-            serde_json::json!({"accounts": [{"id": "test-account", "plan_type": "plus"}]}),
-        ))
-        .expect(/*r*/ 3)
-        .mount(&http)
-        .await;
-    wiremock::Mock::given(wiremock::matchers::method("GET"))
         .respond_with(
             wiremock::ResponseTemplate::new(/*s*/ 200)
                 .set_body_json(serde_json::json!({"stats":{"lifetime_tokens":12345},"data":[]})),
         )
         .mount(&http)
         .await;
-    app.config.chatgpt_base_url = format!("{}/backend-api", http.uri());
-    app.config.cli_auth_credentials_store_mode = codex_login::AuthCredentialsStoreMode::File;
-    app_test_support::write_chatgpt_auth(
-        &app.config.codex_home,
-        app_test_support::ChatGptAuthFixture::new("test-access-token")
-            .account_id("test-account")
-            .chatgpt_account_id("test-account")
-            .chatgpt_user_id("test-user")
-            .plan_type("plus"),
-        codex_login::AuthCredentialsStoreMode::File,
-    )
-    .unwrap();
-    let mut app_server = start_config_write_test_app_server(&app).await?;
+    app.app_server_target = AppServerTarget::LocalDaemon {
+        endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
+        allow_embedded_fallback: false,
+    };
+    let (_login, client) = crate::analytics::test_server(http.uri(), "plus").await;
+    let local = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Remote(client),
+        app.app_server_target.thread_params_mode(),
+    );
+    let (cloud, _requests, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut backends = crate::app::backend_sessions::BackendSessions::new(AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(cloud),
+        crate::ThreadParamsMode::Cloud,
+    ));
+    assert!(backends.local_slot().is_none());
+    backends.insert(local);
+    app.app_server_target = AppServerTarget::Cloud;
+    let app_server = backends.session_at_mut(backends.local_slot().expect("local daemon"));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut screens = Vec::new();
     for explicit in [
@@ -204,19 +265,19 @@ async fn analytics_menu_reopen_preserves_navigation_and_explicit_view_selects_su
     ] {
         app.handle_event(
             &mut tui,
-            &mut app_server,
+            app_server,
             AppEvent::OpenAnalytics { view: explicit },
         )
         .await?;
         tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 10), async {
             loop {
-                app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
+                app.handle_tui_event(&mut tui, app_server, TuiEvent::Draw)
                     .await?;
                 let text = buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
                     &tui.terminal,
                 ));
                 if screens.is_empty() && text.contains("Lifetime tokens") {
-                    press_key(&mut app, &mut tui, &mut app_server, KeyCode::Char('4')).await?;
+                    press_key(&mut app, &mut tui, app_server, KeyCode::Char('5')).await?;
                     continue;
                 }
                 if text.contains("Lifetime tokens")
@@ -250,7 +311,7 @@ async fn analytics_menu_reopen_preserves_navigation_and_explicit_view_selects_su
             );
         }
         screens.push(buffer_text(buffer));
-        press_key(&mut app, &mut tui, &mut app_server, KeyCode::Char('q')).await?;
+        press_key(&mut app, &mut tui, app_server, KeyCode::Char('q')).await?;
     }
     assert_eq!(screens[0], screens[1]);
     assert!(screens[2].contains("Lifetime tokens"));
@@ -299,12 +360,11 @@ async fn transcript_flag_off_preserves_viewer_and_backtracking() -> Result<()> {
     let keymap_config = toml::from_str("[composer]\nsubmit = [\"ctrl-x enter\"]")?;
     app.keymap =
         crate::keymap::RuntimeKeymap::from_config(&keymap_config).expect("valid composer chord");
-    app.chat_widget
-        .apply_keymap_update(keymap_config, &app.keymap);
+    app.update_chat_keymap(keymap_config);
     let mut app_server = start_config_write_test_app_server(&app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
     app.transcript_cells = ["first", "second"]
         .map(|message| {
             Arc::new(UserHistoryCell {

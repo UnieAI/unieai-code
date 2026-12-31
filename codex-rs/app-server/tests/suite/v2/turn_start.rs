@@ -34,6 +34,7 @@ use codex_app_server_protocol::CyberAccessProgram;
 use codex_app_server_protocol::FileChangeApprovalDecision;
 use codex_app_server_protocol::FileChangePatchUpdatedNotification;
 use codex_app_server_protocol::FileChangeRequestApprovalResponse;
+use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -58,6 +59,8 @@ use codex_app_server_protocol::ThreadLoadedListParams;
 use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadMetadataUpdateParams;
 use codex_app_server_protocol::ThreadMetadataUpdateResponse;
+use codex_app_server_protocol::ThreadReadParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadShellCommandParams;
@@ -108,6 +111,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::sync::oneshot;
@@ -130,12 +134,12 @@ const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const TEST_ORIGINATOR: &str = "codex_vscode";
 const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
-const TINY_PNG_BYTES: &[u8] = &[
+pub(super) const TINY_PNG_BYTES: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
     0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2, 0, 0, 5, 0, 1,
     122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
-const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+pub(super) const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
 fn body_contains(req: &wiremock::Request, text: &str) -> bool {
     String::from_utf8(req.body.clone())
@@ -271,7 +275,7 @@ async fn turn_start_omits_notification_media_without_changing_model_input() -> R
                     },
                     V2UserInput::Image {
                         image: V2ImageReference::Inline {
-                            url: TINY_PNG_DATA_URL.to_string(),
+                            url: Arc::from(TINY_PNG_DATA_URL),
                         },
                         detail: None,
                     },
@@ -789,6 +793,192 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
         assert_eq!(turn_metadata["turn_trigger"].as_str(), Some("goal"));
         assert_eq!(turn_metadata["parent_turn_id"], "initiating-turn");
         assert_eq!(turn_metadata["root_turn_id"], "causal-root");
+    }
+    Ok(())
+}
+
+#[test_case::test_case(false, None, true; "disabled")]
+#[test_case::test_case(true, None, false; "omitted")]
+#[test_case::test_case(true, Some(Value::Null), false; "null")]
+#[test_case::test_case(true, Some(json!([])), false; "empty")]
+#[test_case::test_case(true, Some(json!(["automation_run"])), true; "eager")]
+#[tokio::test]
+async fn additional_context_selection_applies_to_scheduled_prompts(
+    enabled: bool,
+    keys: Option<Value>,
+    eager: bool,
+) -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("Done")?,
+    ])
+    .await;
+    let home = TempDir::new()?;
+    let catalog = home.path().join("models.json");
+    let mut model = codex_models_manager::model_info::model_info_from_slug("mock-model");
+    model.supports_search_tool = true;
+    let mut model = serde_json::to_value(model)?;
+    if let Some(keys) = keys {
+        model["injected_additional_context_keys"] = keys;
+    }
+    std::fs::write(&catalog, serde_json::to_vec(&json!({"models":[model]}))?)?;
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config(&format!(
+            "model_catalog_json = {}",
+            serde_json::to_string(&catalog)?
+        ))
+        .with_features(&std::collections::BTreeMap::from([(
+            Feature::AdditionalContextGetter,
+            enabled,
+        )]))
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let ThreadStartResponse { thread, .. } = app.start_thread(ThreadStartParams::default()).await?;
+    let prompt = "Read the weekly timesheet.";
+    app.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.id,
+        turn_trigger: Some("automation_cron_scheduled".into()),
+        additional_context: Some(HashMap::from([(
+            "automation_run".into(),
+            AdditionalContextEntry {
+                kind: AdditionalContextKind::Untrusted,
+                name: None,
+                value: prompt.into(),
+            },
+        )])),
+        ..Default::default()
+    })
+    .await?;
+
+    let requests = server.received_requests().await.context("requests")?;
+    let request = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/responses"))
+        .context("sampling request")?
+        .body_json::<Value>()?;
+    let input = &request["input"];
+    assert_eq!(input.to_string().contains(prompt), eager);
+    let index = input
+        .as_array()
+        .context("input")?
+        .iter()
+        .find(|item| item["name"] == "deferred_world_state_keys");
+    assert_eq!(index.is_some(), !eager);
+    if let Some(index) = index {
+        assert_eq!(index["namespace"], "agent");
+        let index: Value = serde_json::from_str(index["output"].as_str().context("index")?)?;
+        assert_eq!(index, json!({"keys": ["automation_run"]}));
+    }
+    Ok(())
+}
+
+#[test_case::test_case(TurnItemsView::Full; "full")]
+#[test_case::test_case(TurnItemsView::Summary; "summary")]
+#[tokio::test]
+async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView) -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("First report")?,
+        create_final_assistant_message_sse_response("Second report")?,
+    ])
+    .await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let builder = || TestAppServer::builder().with_codex_home(codex_home.path());
+    let mut mcp = builder().build_initialized().await?;
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            model: Some("mock-model".to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let mut turn_ids = Vec::new();
+    let text = concat!(
+        "Automation: Project report\n",
+        "Automation ID: project-report\n",
+        "Automation memory: /automations/project-report/memory.md\n",
+        "Last run: never\n\n",
+        "Check the project.",
+    );
+    let context = HashMap::from([
+        (
+            "automation_run".to_owned(),
+            AdditionalContextEntry {
+                name: Some("automation_run".to_owned()),
+                value: text.to_owned(),
+                kind: AdditionalContextKind::Untrusted,
+            },
+        ),
+        (
+            "browser_tabs".to_owned(),
+            AdditionalContextEntry {
+                name: Some("browser_tabs".to_owned()),
+                value: "Project page".to_owned(),
+                kind: AdditionalContextKind::Untrusted,
+            },
+        ),
+    ]);
+    for _ in 0..2 {
+        let completed = mcp
+            .start_turn_and_wait_for_completion(TurnStartParams {
+                thread_id: thread.id.clone(),
+                turn_trigger: Some("automation_cron_scheduled".to_owned()),
+                additional_context: Some(context.clone()),
+                ..Default::default()
+            })
+            .await?;
+        turn_ids.push(completed.turn.id);
+    }
+    assert!(mcp.shutdown_gracefully().await?.success());
+    let mut mcp = builder().build_initialized().await?;
+    let read: ThreadReadResponse = mcp
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?;
+    assert_eq!(read.thread.preview, "Check the project.");
+    let page_id = mcp
+        .send_thread_turns_list_request(ThreadTurnsListParams {
+            thread_id: thread.id,
+            defer_images: false,
+            cursor: None,
+            limit: None,
+            sort_direction: None,
+            items_view: Some(view),
+        })
+        .await?;
+    let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;
+    assert_eq!(page.data.len(), turn_ids.len());
+    for (entry, expected_id) in page.data.iter().zip(turn_ids.iter().rev()) {
+        let turn = &entry.turn;
+        assert_eq!(&turn.id, expected_id);
+        let [record, reply] = &turn.items[..] else {
+            panic!(
+                "expected the scheduled prompt followed by the reply: {:?}",
+                turn.items
+            );
+        };
+        assert_eq!(
+            record.payload,
+            ThreadItemPayload::FunctionCallOutput {
+                id: record.id().to_owned(),
+                name: "automation_run".to_owned(),
+                namespace: Some("agent".to_owned()),
+                output: codex_protocol::models::FunctionCallOutputBody::Text(text.to_owned()),
+                kind: Some(FunctionCallOutputKind::Automation),
+                is_steer: false,
+            }
+        );
+        assert!(matches!(
+            reply.payload,
+            ThreadItemPayload::AgentMessage { .. }
+        ));
     }
     Ok(())
 }
@@ -1545,6 +1735,10 @@ async fn turn_start_tracks_thread_originator_in_analytics() -> Result<()> {
             model: Some("mock-model".to_string()),
             thread_source: Some(ThreadSource::User),
             service_name: Some("codex_work_desktop".to_string()),
+            config: Some(HashMap::from([(
+                "windows.allow_mxc".to_string(),
+                json!(false),
+            )])),
             ..Default::default()
         })
         .await?;
@@ -1557,7 +1751,7 @@ async fn turn_start_tracks_thread_originator_in_analytics() -> Result<()> {
                 client_user_message_id: None,
                 input: vec![V2UserInput::Image {
                     image: V2ImageReference::Inline {
-                        url: TINY_PNG_DATA_URL.to_string(),
+                        url: Arc::from(TINY_PNG_DATA_URL),
                     },
                     detail: None,
                 }],
@@ -1609,6 +1803,7 @@ async fn turn_start_tracks_thread_originator_in_analytics() -> Result<()> {
     assert_eq!(event["event_params"]["model"], "mock-model");
     assert_eq!(event["event_params"]["model_provider"], "mock_provider");
     assert_eq!(event["event_params"]["sandbox_policy"], "read_only");
+    assert_eq!(event["event_params"]["windows_mxc_opt_out"], true);
     assert_eq!(event["event_params"]["workspace_kind"], "projectless");
     assert_eq!(event["event_params"]["ephemeral"], false);
     assert_eq!(event["event_params"]["thread_source"], "user");
@@ -1741,10 +1936,75 @@ async fn code_mode_exec_emits_correlated_production_analytics() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let search = responses::sse(vec![
+        responses::ev_tool_search_call("search", &json!({"query": "goal"})),
+        responses::ev_completed("resp-1"),
+    ]);
+    let read = responses::sse(vec![
+        responses::ev_function_call_with_namespace("read-goal", "goals", "get_goal", "{}"),
+        responses::ev_completed("resp-2"),
+    ]);
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![search, read, responses::sse_completed("resp-3")],
+    )
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_model("gpt-5.5")
+        // Excluding goals from Code Mode must not affect native discovery.
+        .with_extra_config(
+            "[features.code_mode]\nenabled = false\nexcluded_tool_namespaces = ['goals']",
+        )
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
+    app.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.id,
+        input: vec![V2UserInput::Text {
+            text: "Find the goal tools.".into(),
+            text_elements: vec![],
+        }],
+        ..Default::default()
+    })
+    .await?;
+    let requests = mock.requests();
+    let initial = requests[0].body_json();
+    let eager = initial["tools"].as_array().expect("initial tools");
+    assert!(eager.iter().any(|tool| tool["type"] == "tool_search"));
+    assert!(!eager.iter().any(|tool| tool["name"] == "goals"));
+    assert!(
+        requests[0]
+            .message_input_texts("developer")
+            .iter()
+            .any(|text| text.contains("<tools>") && text.contains("- goals"))
+    );
+    let search = requests[1].tool_search_output("search");
+    for name in ["create_goal", "get_goal", "update_goal"] {
+        assert!(!eager.iter().any(|tool| tool["name"] == name));
+        assert!(responses::namespace_child_tool(&search, "goals", name).is_some());
+    }
+    let output = requests[2]
+        .function_call_output_text("read-goal")
+        .expect("goal lookup");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!({"goal": null, "remainingTokens": null, "completionBudgetReport": null})
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turn_profile_tracks_blocking_tool_and_follow_up_sampling() -> Result<()> {
     let control_tools = [
-        ("call1", "request_user_input", json!({})),
+        ("call1", "message_user.request_user_input", json!({})),
         (
             "plan-call",
             "update_plan",
@@ -1755,15 +2015,15 @@ async fn turn_profile_tracks_blocking_tool_and_follow_up_sampling() -> Result<()
             "view_image",
             json!({"path": "PRIVATE_IMAGE_PATH.png"}),
         ),
-        ("get-goal-call", "get_goal", json!({})),
+        ("get-goal-call", "goals.get_goal", json!({})),
         (
             "create-goal-call",
-            "create_goal",
+            "goals.create_goal",
             json!({"objective": "PRIVATE_GOAL"}),
         ),
         (
             "update-goal-call",
-            "update_goal",
+            "goals.update_goal",
             json!({"status": "complete"}),
         ),
     ];
@@ -1775,7 +2035,15 @@ async fn turn_profile_tracks_blocking_tool_and_follow_up_sampling() -> Result<()
         let response_id = format!("resp-{call_id}");
         responses::sse(vec![
             responses::ev_response_created(&response_id),
-            responses::ev_function_call(call_id, tool, &args.to_string()),
+            match tool.split_once('.') {
+                Some((namespace, name)) => responses::ev_function_call_with_namespace(
+                    call_id,
+                    namespace,
+                    name,
+                    &args.to_string(),
+                ),
+                None => responses::ev_function_call(call_id, tool, &args.to_string()),
+            },
             responses::ev_completed(&response_id),
         ])
     }));
@@ -2014,6 +2282,61 @@ async fn turn_start_accepts_text_at_limit_with_mention_item() -> Result<()> {
     Ok(())
 }
 
+#[test_case(json!([{"type": "input_text", "text": "Check the build."}]); "text only")]
+#[test_case(json!([
+    {"type": "input_text", "text": "Check the image."},
+    {"type": "input_image", "image_url": TINY_PNG_DATA_URL}
+]); "text and image")]
+#[tokio::test]
+async fn turn_start_rejects_content_arrays_only_for_prompt_kinds(output: Value) -> Result<()> {
+    let model = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("Done.")?,
+    ])
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&model.uri()).write(home.path())?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let thread = server
+        .start_thread(ThreadStartParams::default())
+        .await?
+        .thread;
+    let params = json!({
+        "threadId": thread.id,
+        "input": [],
+        "toolOutput": {
+            "name": "assign",
+            "kind": "toolResult",
+            "output": output
+        }
+    });
+    for kind in ["delegation", "automation"] {
+        let mut invalid = params.clone();
+        invalid["toolOutput"]["kind"] = json!(kind);
+        let request = server.send_raw_request("turn/start", Some(invalid)).await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            server.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+        assert!(error.error.message.contains("toolOutput.kind"));
+    }
+
+    let request = server.send_raw_request("turn/start", Some(params)).await?;
+    let started: TurnStartResponse =
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+    assert_eq!(started.turn.status, TurnStatus::InProgress);
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        server.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn turn_start_rejects_combined_oversized_text_input() -> Result<()> {
     let codex_home = TempDir::new()?;
@@ -2092,15 +2415,8 @@ async fn turn_start_rejects_combined_oversized_text_input() -> Result<()> {
     assert_eq!(err.error.code, INVALID_PARAMS_ERROR_CODE);
     assert_eq!(err.error.data, Some(data));
 
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification for rejected input"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }
@@ -2158,15 +2474,8 @@ async fn turn_start_rejects_invalid_permission_selection_before_starting_turn() 
         "unexpected error message: {}",
         err.error.message
     );
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification after rejected permissions selection"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }
@@ -2520,15 +2829,8 @@ async fn turn_start_rejects_unknown_environment_before_starting_turn() -> Result
     assert_eq!(err.id, RequestId::Integer(turn_req));
     assert_eq!(err.error.code, INVALID_REQUEST_ERROR_CODE);
     assert_eq!(err.error.message, "unknown turn environment id `missing`");
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification after rejected environments"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }
@@ -3494,6 +3796,7 @@ async fn run_turn_start_exec_approval_rejection_v2(
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
+            defer_images: false,
             cursor: None,
             limit: None,
             sort_direction: None,
@@ -3502,8 +3805,9 @@ async fn run_turn_start_exec_approval_rejection_v2(
         .await?;
     let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;
     assert_eq!(page.data.len(), 1);
-    assert_eq!(page.data[0].id, turn.id);
-    let commands = page.data[0]
+    let saved = &page.data[0].turn;
+    assert_eq!(saved.id, turn.id);
+    let commands = saved
         .items
         .iter()
         .filter(|item| matches!(item.payload, ThreadItemPayload::CommandExecution { .. }))
@@ -4088,11 +4392,11 @@ async fn turn_start_file_change_approval_v2() -> Result<()> {
     assert_eq!(params.turn_id, turn.id);
     let resolved_request_id = request_id.clone();
     let expected_readme_path = workspace.join("README.md");
-    let expected_readme_path = expected_readme_path.to_string_lossy().into_owned();
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
-            path: expected_readme_path.clone(),
+            path_uri: Some(super::local_file(&expected_readme_path)),
+            path: expected_readme_path.to_string_lossy().into_owned(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),
         }]
@@ -5701,11 +6005,11 @@ async fn run_turn_start_file_change_approval_rejection_v2(
     assert_eq!(params.thread_id, thread.id);
     assert_eq!(params.turn_id, turn.id);
     let expected_readme_path = workspace.join("README.md");
-    let expected_readme_path_str = expected_readme_path.to_string_lossy().into_owned();
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
-            path: expected_readme_path_str.clone(),
+            path_uri: Some(super::local_file(&expected_readme_path)),
+            path: expected_readme_path.to_string_lossy().into_owned(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),
         }]

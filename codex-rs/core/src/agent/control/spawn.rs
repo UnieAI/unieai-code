@@ -17,6 +17,7 @@ use crate::agents_md_manager::SessionInstructions;
 use crate::codex_thread::CodexThread;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::PermissionProfileSnapshot;
+use crate::environment_selection::TurnEnvironmentState;
 use crate::thread_manager::StartThreadOptions;
 use codex_features::Feature;
 use codex_history::RolloutItem;
@@ -246,38 +247,17 @@ impl LocalAgentControl {
         )))
     }
 
-    /// A provided parent enables owner-validated reloads; `None` preserves sender-driven reloads.
+    /// Reload under the provided parent or recover it for a cold, environment-restricted child.
     /// Keep the returned residency pin until the caller has submitted its input.
     pub(crate) async fn ensure_v2_agent_loaded(
         &self,
         mut config: Config,
         thread_id: ThreadId,
-        parent: Option<Arc<CodexThread>>,
+        mut parent: Option<Arc<CodexThread>>,
     ) -> CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
         let membership = self.runtime.admit_start()?;
         let state = self.runtime.upgrade()?;
-        let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
-        if let Some(parent) = &parent {
-            let parent_thread_id = parent.session.thread_id;
-            let registered_parent = state.get_thread(parent_thread_id).await.ok();
-            if !registered_parent
-                .as_ref()
-                .is_some_and(|registered| Arc::ptr_eq(registered, parent))
-                || !parent.is_running()
-                || !parent
-                    .multi_agent_version()
-                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
-                || !Arc::ptr_eq(
-                    &self.runtime.registry,
-                    &parent.session.services.local_agent_runtime.registry,
-                )
-            {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "cannot resume multi-agent v2 child {thread_id}: parent ownership is unavailable; resume the parent first"
-                )));
-            }
-        }
-        if owner_thread_id.is_none()
+        if parent.is_none()
             && let Ok(thread) = state.get_thread(thread_id).await
         {
             return self.runtime.pin_v2_residency(&thread).await;
@@ -291,13 +271,16 @@ impl LocalAgentControl {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
         let evicted_environments = self.runtime.registry.evicted_environments(thread_id);
-        if owner_thread_id.is_none()
-            && let Some(evicted) = &evicted_environments
-        {
-            // Preserve the worker's permissions while keeping the current wake configuration.
-            config.permissions = evicted.config.permissions.clone();
-            config.approvals_reviewer = evicted.config.approvals_reviewer;
-            config.requested_approvals_reviewer = evicted.config.requested_approvals_reviewer;
+        if parent.is_none() {
+            // The caller may be a sibling with a different environment grant.
+            config.spawn_environment_ids = None;
+            if let Some(evicted) = &evicted_environments {
+                // Preserve the worker's permissions while keeping the current wake configuration.
+                config.spawn_environment_ids = evicted.config.spawn_environment_ids.clone();
+                config.permissions = evicted.config.permissions.clone();
+                config.approvals_reviewer = evicted.config.approvals_reviewer;
+                config.requested_approvals_reviewer = evicted.config.requested_approvals_reviewer;
+            }
         }
         let mut environment_selections = evicted_environments
             .as_ref()
@@ -307,6 +290,12 @@ impl LocalAgentControl {
             .filter(|evicted| evicted.has_independent_service_tier)
             .map(|evicted| evicted.config.service_tier.clone());
         let evicted_environments = evicted_environments.map(|environments| environments.bindings);
+        let retained_target = |id: &str| {
+            evicted_environments
+                .as_ref()?
+                .get(id)
+                .filter(|s| s.inherited_offline())
+        };
 
         let stored_thread = state
             .read_stored_thread(ReadThreadParams {
@@ -337,7 +326,49 @@ impl LocalAgentControl {
         let (session_source, _) = initial_history
             .get_resumed_session_sources()
             .unwrap_or((stored_source, None));
-        if let Some(parent_thread_id) = owner_thread_id {
+        // A follow-up can come from a sibling or skip an unloaded parent.
+        // Restore the actual owner before applying the child's saved environment limit.
+        if parent.is_none()
+            && evicted_environments.is_none()
+            && initial_history.resumed_spawn_environment_ids().is_some()
+        {
+            let parent_id = session_source.parent_thread_id().ok_or_else(|| {
+                CodexErr::InvalidRequest(format!("missing parent for restricted child {thread_id}"))
+            })?;
+            parent = Some(if let Ok(owner) = state.get_thread(parent_id).await {
+                owner
+            } else {
+                let root_id = self
+                    .runtime
+                    .registry
+                    .agent_id_for_path(&AgentPath::root())
+                    .ok_or(CodexErr::ThreadNotFound(parent_id))?;
+                let root = state.get_thread(root_id).await?;
+                Box::pin(self.load_suspended_child(&root, parent_id))
+                    .await?
+                    .thread
+            });
+        }
+        let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
+        let validate_owner = async |parent: &Arc<CodexThread>| {
+            let parent_thread_id = parent.session.thread_id;
+            let registered_parent = state.get_thread(parent_thread_id).await.ok();
+            if !registered_parent
+                .as_ref()
+                .is_some_and(|registered| Arc::ptr_eq(registered, parent))
+                || !parent.is_running()
+                || !parent
+                    .multi_agent_version()
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                || !Arc::ptr_eq(
+                    &self.runtime.registry,
+                    &parent.session.services.local_agent_runtime.registry,
+                )
+            {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "cannot resume multi-agent v2 child {thread_id}: parent ownership is unavailable; resume the parent first"
+                )));
+            }
             if session_source.parent_thread_id() != Some(parent_thread_id)
                 || initial_history
                     .get_resumed_parent_thread_id()
@@ -349,8 +380,12 @@ impl LocalAgentControl {
                     "cannot resume multi-agent v2 child {thread_id}: recorded parent ownership is inconsistent"
                 )));
             }
+            Ok(())
+        };
+        if let Some(parent) = &parent {
+            validate_owner(parent).await?;
             if let Ok(thread) = state.get_thread(thread_id).await {
-                self.validate_loaded_v2_child(&thread, parent_thread_id)?;
+                self.validate_loaded_v2_child(&thread, parent.session.thread_id)?;
                 return self.runtime.pin_v2_residency(&thread).await;
             }
         }
@@ -444,6 +479,10 @@ impl LocalAgentControl {
                     .map(TurnEnvironmentSnapshot::refresh_readiness);
                 for selection in selections {
                     let environment_id = &selection.environment_id;
+                    if retained_target(environment_id).is_some() {
+                        // Checked below for both parent- and sibling-initiated wakes.
+                        continue;
+                    }
                     let invalid_environment = |reason: &str| {
                         CodexErr::InvalidRequest(format!(
                             "cannot resume multi-agent v2 child {thread_id}: cached environment {environment_id} {reason}"
@@ -555,6 +594,28 @@ impl LocalAgentControl {
         } else {
             None
         };
+        if let (Some(selections), Some(evicted)) =
+            (&mut environment_selections, &evicted_environments)
+            && evicted
+                .registrations()
+                .any(TurnEnvironmentState::inherited_offline)
+        {
+            let owner = if let Some(parent) = &inherited_parent
+                && let Some(policy) = &inherited_exec_policy
+                && Arc::ptr_eq(policy, &parent.session.services.exec_policy)
+                && validate_owner(parent).await.is_ok()
+            {
+                parent.session.current_owner_bindings().await
+            } else {
+                TurnEnvironmentSnapshot::default()
+            };
+            for selection in selections {
+                let id = &selection.environment_id;
+                if let Some(saved) = retained_target(id) {
+                    selection.config = saved.resume_config(selection, owner.get(id));
+                }
+            }
+        }
         let request_country = if let Some(parent) = &inherited_parent {
             parent.config_snapshot().await.request_country
         } else {
@@ -589,30 +650,9 @@ impl LocalAgentControl {
             };
         // Reserving a slot can evict an idle nested parent. Capture its instructions and
         // analytics metadata alongside its authority before the live parent can disappear.
-        let reserve =
-            || self.reserve_v2_residency_slot(&state, &config, &membership, Some(thread_id));
-        let residency_slot = match reserve().await {
-            Err(limit)
-                if matches!(limit.details(), CodexErrorDetails::AgentLimitReached { .. }) =>
-            {
-                // A cold parent can report PendingInit despite having spawned this stored child.
-                // Try that exact parent only after the ordinary eviction policy found no slot.
-                if let Some((parent, _)) = &parent
-                    && matches!(parent.agent_status().await, AgentStatus::PendingInit)
-                    && matches!(
-                        state
-                            .try_evict_v2_thread(Arc::clone(parent), &membership)
-                            .await,
-                        Ok(ThreadEvictionOutcome::Evicted | ThreadEvictionOutcome::NotCurrent)
-                    )
-                {
-                    reserve().await?
-                } else {
-                    return Err(limit);
-                }
-            }
-            result => result?,
-        };
+        let residency_slot = self
+            .reserve_v2_residency_slot(&state, &config, &membership, thread_id)
+            .await?;
 
         match state
             .resume_thread_with_history_with_source(ResumeThreadWithHistoryOptions {
@@ -642,7 +682,7 @@ impl LocalAgentControl {
                     let _membership = membership;
                     let residency_pin = runtime.pin_v2_residency(&reloaded_thread.thread).await?;
                     runtime.registry.clear_evicted_environments(thread_id);
-                    residency_slot.commit(reloaded_thread.thread_id);
+                    residency_slot.commit();
                     // Register before listeners can forward events from the resumed thread.
                     if let Some(client_metadata) = subagent_analytics {
                         reloaded_thread
@@ -701,7 +741,13 @@ impl LocalAgentControl {
         if let Some(session_source) = session_source.as_ref() {
             self.ensure_execution_capacity(multi_agent_version, session_source)?;
         }
-        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+        let child_thread_id = if let (Some(parent), Some(generate)) =
+            (parent_thread_id, &state.child_thread_id_generator)
+        {
+            generate(parent)
+        } else {
+            self.runtime.generate_thread_id()
+        };
         let spawn_uses_v2_residency = multi_agent_version.uses_v2_runtime()
             && session_source
                 .as_ref()
@@ -709,12 +755,7 @@ impl LocalAgentControl {
         let (residency_slot, residency_reservation) = if spawn_uses_v2_residency {
             let residency_reservation_started_at = Instant::now();
             let residency_slot = self
-                .reserve_v2_residency_slot(
-                    &state,
-                    &config,
-                    &membership,
-                    /*protected_thread_id*/ None,
-                )
+                .reserve_v2_residency_slot(&state, &config, &membership, child_thread_id)
                 .await?;
             (
                 Some(residency_slot),
@@ -726,7 +767,7 @@ impl LocalAgentControl {
         let reservation_max_threads = if spawn_uses_v2_residency {
             None
         } else {
-            agent_max_threads
+            self.runtime.subagent_limit(&config, multi_agent_version)
         };
         let mut reservation = self
             .runtime
@@ -784,10 +825,6 @@ impl LocalAgentControl {
             request_country: options.request_country.clone(),
             session_source: session_source.clone(),
             thread_source: session_source.as_ref().map(|_| ThreadSource::Subagent),
-            environments: options
-                .environments
-                .as_ref()
-                .map(TurnEnvironmentSnapshot::inheritable_requests),
             inherited_environments,
             disabled_plugin_ids,
             ..StartThreadOptions::new(config.clone())
@@ -804,11 +841,12 @@ impl LocalAgentControl {
                 None => None,
             };
             let spawn_owner = helper_daybreak::eligible_owner(&parent.session);
+            let saved_program = turn.as_ref().and_then(|turn| {
+                turn.extension_data
+                    .get::<helper_daybreak::turn::SavedProgramResolution>()
+            });
             if options.cyber_access_program_source == SpawnProgramSource::ParentTurn
-                && let Some(resolution) = turn.as_ref().and_then(|turn| {
-                    turn.extension_data
-                        .get::<helper_daybreak::turn::SavedProgramResolution>()
-                })
+                && let Some(resolution) = &saved_program
             {
                 resolution
                     .validate()
@@ -816,10 +854,8 @@ impl LocalAgentControl {
                 // Carry the saved choice. The child resolves it for its own model and account.
                 cyber_access_program = None;
             }
-            if config.features.enabled(Feature::DaybreakProgramPropagation)
-                && let Some(enrollment) = parent
-                    .thread_extension_data()
-                    .get::<helper_daybreak::Enrollment>()
+            if let Some(turn) = turn
+                && config.features.enabled(Feature::DaybreakProgramPropagation)
                 && parent
                     .session
                     .get_config()
@@ -827,50 +863,42 @@ impl LocalAgentControl {
                     .features
                     .enabled(Feature::DaybreakProgramPropagation)
             {
-                start_options
-                    .thread_extension_init
-                    .insert(helper_daybreak::Enrollment::NativeHelper);
-                if let Some(turn) = turn {
-                    let propagate_program = spawn_owner.is_some()
-                        && turn.config.model_provider_id
-                            == codex_model_provider_info::OPENAI_PROVIDER_ID
-                        && codex_model_provider::provider_uses_first_party_auth_path(
-                            turn.provider.info(),
-                        )
-                        && config.model_provider_id
-                            == codex_model_provider_info::OPENAI_PROVIDER_ID
-                        && config
-                            .model_provider
-                            .supports_cyber_access_programs(&config.model_provider_id)
-                        && codex_model_provider::provider_uses_first_party_auth_path(
-                            &config.model_provider,
-                        );
-                    if propagate_program
-                        && options.cyber_access_program_source == SpawnProgramSource::ParentTurn
-                    {
-                        inherited_program_to_resolve = cyber_access_program;
-                    }
-                    if let Some(intent) = helper_daybreak::spawning_intent(
-                        &parent.session,
-                        &turn,
-                        &enrollment,
-                        spawn_owner.as_ref(),
+                let propagate_program = spawn_owner.is_some()
+                    && turn.config.model_provider_id
+                        == codex_model_provider_info::OPENAI_PROVIDER_ID
+                    && codex_model_provider::provider_uses_first_party_auth_path(
+                        turn.provider.info(),
                     )
-                    .await
+                    && config.model_provider_id == codex_model_provider_info::OPENAI_PROVIDER_ID
+                    && config
+                        .model_provider
+                        .supports_cyber_access_programs(&config.model_provider_id)
+                    && codex_model_provider::provider_uses_first_party_auth_path(
+                        &config.model_provider,
+                    );
+                if propagate_program
+                    && options.cyber_access_program_source == SpawnProgramSource::ParentTurn
+                {
+                    inherited_program_to_resolve = cyber_access_program;
+                    if let Some(program) = helper_daybreak::turn::InheritedProgram::from_turn(&turn)
                     {
-                        // A read failure must not become an immutable default on a live child.
-                        if propagate_program
-                            && (options.cyber_access_program.is_none()
-                                || options.cyber_access_program_source
-                                    == SpawnProgramSource::ParentTurn)
-                            && let Err(error) = &intent.choice
-                        {
-                            return Err(CodexErr::InvalidRequest(error.clone())
-                                .with_agent_context(AgentErrorContext::ChildStartup));
-                        }
-                        if intent.choice.is_ok() {
-                            start_options.thread_extension_init.insert(intent);
-                        }
+                        start_options.thread_extension_init.insert(program);
+                    }
+                }
+                if let Some(intent) =
+                    helper_daybreak::spawning_intent(&parent.session, &turn, spawn_owner.as_ref())
+                        .await
+                {
+                    // A read failure must not become an immutable default on a live child.
+                    if propagate_program
+                        && cyber_access_program.is_none()
+                        && let Err(error) = &intent.choice
+                    {
+                        return Err(CodexErr::InvalidRequest(error.clone())
+                            .with_agent_context(AgentErrorContext::ChildStartup));
+                    }
+                    if intent.choice.is_ok() {
+                        start_options.thread_extension_init.insert(intent);
                     }
                 }
             }
@@ -905,13 +933,6 @@ impl LocalAgentControl {
         };
         // Fork startup can persist copied history before returning a live child.
         // Publish its deletion relationship before any child storage is created.
-        let child_thread_id = if let (Some(parent), Some(generate)) =
-            (parent_thread_id, &state.child_thread_id_generator)
-        {
-            generate(parent)
-        } else {
-            self.runtime.generate_thread_id()
-        };
         if state.threads.read().await.contains_key(&child_thread_id) {
             return Err(CodexErr::InvalidRequest(format!(
                 "thread {child_thread_id} is already running",
@@ -923,7 +944,7 @@ impl LocalAgentControl {
             Arc::clone(&state),
             child_thread_id,
             membership,
-            SpawnOwner::Local,
+            SpawnOwner::Local(residency_slot),
         );
         let edge_write_started_at = Instant::now();
         let control = self.clone();
@@ -1000,20 +1021,17 @@ impl LocalAgentControl {
                 .thread
                 .thread_extension_data()
                 .get::<codex_protocol::openai_models::ModelInfo>()
-            && model
-                .available_access_programs
-                .as_ref()
-                .is_some_and(|programs| !programs.cyber.contains(&inherited))
+            && let Some(programs) = &model.available_access_programs
+            && !programs.cyber.is_empty()
+            && !programs.cyber.contains(&inherited)
         {
-            // Preserve the parent's turn override, adapting Blue/Red to the child model.
-            // The separately captured saved choice remains the default for later turns.
-            cyber_access_program = helper_daybreak::turn::select_program(
-                &model,
-                codex_protocol::openai_models::SavedDaybreakChoice::On,
-                helper_daybreak::turn::SavedProgramContext::Helper,
-            )
-            .map_err(CodexErr::InvalidRequest)?
-            .or(Some(inherited));
+            // An explicit Daybreak override can adapt between Blue and Red, never to Standard.
+            cyber_access_program = Some(programs.daybreak().ok_or_else(|| {
+                CodexErr::InvalidRequest(format!(
+                    "Model {} does not advertise Daybreak support. Turn Daybreak off or choose a compatible model.",
+                    model.slug
+                ))
+            })?);
         }
         let start_options = TurnStartOptions {
             parent_turn_id: options.parent_turn_id,
@@ -1051,9 +1069,6 @@ impl LocalAgentControl {
             None => new_thread.thread.config_snapshot().await,
         };
         reservation.commit(agent_metadata.clone());
-        if let Some(residency_slot) = residency_slot {
-            residency_slot.commit(new_thread.thread_id);
-        }
         let _membership = pending_spawn.disarm();
 
         // Notify a new thread has been created. This notification will be processed by clients
@@ -1251,7 +1266,7 @@ impl LocalAgentControl {
                 &config,
             )
             .await;
-        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+        let agent_max_threads = self.runtime.subagent_limit(&config, multi_agent_version);
         let mut reservation = self
             .runtime
             .registry

@@ -8,6 +8,7 @@ use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadGoalUpdatedNotification;
 use codex_app_server_protocol::ThreadQueueChangedNotification;
 use codex_app_server_protocol::WarningNotification;
+use codex_config::config_toml::ImageGenerationStorage;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_exec_server::EnvironmentManager;
@@ -30,6 +31,8 @@ use crate::outgoing_message::OutgoingMessageSender;
 use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
 use crate::thread_state::ThreadListenerCommand;
 use crate::thread_state::ThreadStateManager;
+
+mod audio_transcripts;
 
 pub(crate) struct ThreadExtensionDependencies {
     pub(crate) thread_state_manager: ThreadStateManager,
@@ -72,7 +75,10 @@ pub(crate) fn thread_extensions(
         turn_start_admission,
     } = dependencies;
     let mut builder = ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::clone(&event_sink));
+    builder.context_only_input_source("automation_run");
     builder.thread_lifecycle_contributor(Arc::new(thread_state_manager));
+    // A thread can override the server's feature defaults in either direction.
+    builder.thread_lifecycle_contributor(Arc::new(audio_transcripts::LocalAudioTranscripts));
     if config
         .features
         .enabled(codex_features::Feature::MultiEnvCopyFile)
@@ -97,6 +103,9 @@ pub(crate) fn thread_extensions(
             goal_service,
             |config: &Config| GoalExtensionConfig {
                 enabled: config.features.enabled(codex_features::Feature::Goals),
+                deferred: config
+                    .features
+                    .enabled(codex_features::Feature::DeferGoalTools),
                 max_goal_token_budget: config.max_goal_token_budget,
             },
         );
@@ -116,12 +125,16 @@ pub(crate) fn thread_extensions(
         codex_guardian_v3::install_shadow(&mut builder, thread_manager.clone(), board_host);
     }
     codex_guardian_v2::install(&mut builder, auth_manager.clone(), thread_manager);
+    codex_guardian_v2::install_local_skill_trust(&mut builder);
     codex_memories_extension::install(&mut builder, codex_otel::global());
     codex_mcp_extension::install(&mut builder);
     codex_mcp_extension::install_plugins(&mut builder, environment_manager);
     codex_web_search_extension::install(&mut builder, auth_manager.clone());
     codex_image_generation_extension::install(&mut builder, auth_manager, |config: &Config| {
-        Some(config.codex_home.clone())
+        match config.image_generation_storage {
+            ImageGenerationStorage::CodexHome => Some(config.codex_home.clone()),
+            ImageGenerationStorage::Workspace => None,
+        }
     });
     let mut skill_providers = codex_skills_extension::SkillProviders::new()
         .with_executor_provider(executor_skill_provider)
@@ -134,6 +147,7 @@ pub(crate) fn thread_extensions(
         skill_providers,
         |config: &Config| codex_skills_extension::SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
+            catalog_layout: config.skill_catalog_layout,
             catalog_deltas_enabled: config
                 .features
                 .enabled(codex_features::Feature::SkillCatalogDeltas),

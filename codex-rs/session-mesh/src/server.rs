@@ -473,7 +473,9 @@ recipient's user taking part",
         InboundDecision::Accepted { delivery } => {
             record_delivery(context, message_id, delivery.as_str()).await;
             if kind == MessageKind::Message {
-                context.chain.note_delivered(message.from_thread_id, message.hop);
+                context
+                    .chain
+                    .note_delivered(message.from_thread_id, message.hop);
                 if delivery == Delivery::StartedTurn {
                     context.chain.note_turn_started(message.from_thread_id);
                 }

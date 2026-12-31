@@ -72,6 +72,14 @@ const fn default_enabled() -> bool {
     true
 }
 
+/// Prompt guidance added when the model looks up the deferred image generation tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageGenerationPromptGuidance {
+    Control,
+    Contextual,
+    MinimalRewrite,
+}
+
 /// Resolved per-thread settings for the standalone image generation tool.
 pub struct ImageGenerationSettings {
     pub provider: codex_model_provider_info::ModelProviderInfo,
@@ -79,6 +87,7 @@ pub struct ImageGenerationSettings {
     pub gif_enabled: bool,
     pub per_environment_context: bool,
     pub deferred: bool,
+    pub prompt_guidance: ImageGenerationPromptGuidance,
 }
 
 impl ImageGenerationSettings {
@@ -163,7 +172,7 @@ pub enum AuthCredentialsStoreMode {
     Ephemeral,
 }
 
-/// Determine where UnieAI should store and read MCP credentials.
+/// Local MCP OAuth credential storage policy.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OAuthCredentialsStoreMode {
@@ -178,6 +187,8 @@ pub enum OAuthCredentialsStoreMode {
     File,
     /// Keyring when available, otherwise fail.
     Keyring,
+    /// Skip local MCP OAuth credential storage and login. Use credentials supplied by the host.
+    Disabled,
 }
 
 /// Determine how auth credentials should use keyring-backed storage.
@@ -622,6 +633,37 @@ pub struct AppsConfigToml {
     pub apps: HashMap<String, AppConfig>,
 }
 
+impl AppsConfigToml {
+    /// Restore normal approval checks wherever an app preference preapproves a tool.
+    /// Preserve omitted modes so they still inherit from their enclosing scope.
+    pub fn remove_tool_preapprovals(&mut self) {
+        fn normalize(mode: &mut Option<AppToolApproval>) {
+            match mode {
+                Some(AppToolApproval::Approve) => *mode = Some(AppToolApproval::Auto),
+                Some(AppToolApproval::Auto | AppToolApproval::Prompt | AppToolApproval::Writes)
+                | None => {}
+            }
+        }
+
+        if let Some(defaults) = &mut self.default {
+            normalize(&mut defaults.default_tools_approval_mode);
+        }
+        for app in self.apps.values_mut() {
+            normalize(&mut app.default_tools_approval_mode);
+            if let Some(tools) = &mut app.tools {
+                for tool in tools.tools.values_mut() {
+                    normalize(&mut tool.approval_mode);
+                }
+            }
+            if let Some(links) = &mut app.links {
+                for link in links.links.values_mut() {
+                    normalize(&mut link.default_tools_approval_mode);
+                }
+            }
+        }
+    }
+}
+
 // ===== OTEL configuration =====
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -648,6 +690,8 @@ pub struct OtelTlsConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum OtelExporterKind {
     None,
+    /// Binary OTLP/HTTP to the managed inference gateway using its saved OAuth login.
+    Gateway,
     Statsig,
     OtlpHttp {
         endpoint: String,
@@ -666,6 +710,16 @@ pub enum OtelExporterKind {
         #[serde(default)]
         tls: Option<OtelTlsConfig>,
     },
+}
+
+impl OtelExporterKind {
+    /// Explicit OTLP destinations still require separate opt-ins for content logging.
+    pub fn is_explicit_otlp(&self) -> bool {
+        match self {
+            Self::Gateway | Self::OtlpHttp { .. } | Self::OtlpGrpc { .. } => true,
+            Self::None | Self::Statsig => false,
+        }
+    }
 }
 
 /// OTEL settings loaded from config.toml. Fields are optional so we can apply defaults.
@@ -707,6 +761,10 @@ pub struct OtelConfigToml {
     /// Attributes to add to every exported trace span.
     pub span_attributes: Option<HashMap<String, String>>,
 
+    /// Resource attributes for explicitly configured OTLP logs, traces, and metrics.
+    /// Codex-owned attributes take precedence. Not sent to built-in analytics.
+    pub resource_attributes: Option<HashMap<String, String>>,
+
     /// Semicolon-separated `key:value` fields to upsert into W3C tracestate members.
     pub tracestate: Option<BTreeMap<String, BTreeMap<String, String>>>,
 }
@@ -726,6 +784,7 @@ pub struct OtelConfig {
     pub trace_exporter: OtelExporterKind,
     pub metrics_exporter: OtelExporterKind,
     pub span_attributes: HashMap<String, String>,
+    pub resource_attributes: HashMap<String, String>,
     pub tracestate: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -744,6 +803,7 @@ impl Default for OtelConfig {
             trace_exporter: OtelExporterKind::None,
             metrics_exporter: OtelExporterKind::Statsig,
             span_attributes: HashMap::new(),
+            resource_attributes: HashMap::new(),
             tracestate: BTreeMap::new(),
         }
     }
@@ -752,20 +812,12 @@ impl Default for OtelConfig {
 impl OtelConfig {
     /// Response text requires a separate opt-in and an explicit OTLP log destination.
     pub fn agent_response_logging_enabled(&self) -> bool {
-        self.log_agent_responses
-            && matches!(
-                self.exporter,
-                OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }
-            )
+        self.log_agent_responses && self.exporter.is_explicit_otlp()
     }
 
     /// Assessment text requires an explicit opt-in and an OTLP log destination.
     pub fn guardian_assessment_logging_enabled(&self) -> bool {
-        self.log_guardian_assessments
-            && matches!(
-                self.exporter,
-                OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }
-            )
+        self.log_guardian_assessments && self.exporter.is_explicit_otlp()
     }
 }
 
@@ -997,6 +1049,10 @@ pub struct Tui {
     #[serde(default = "default_true")]
     pub auto_recap: bool,
 
+    /// The 2026 recap has been watched or explicitly dismissed on this device.
+    #[serde(default)]
+    pub recap_2026_seen: bool,
+
     /// When true, disables burst-paste detection for typed input entirely.
     /// All characters are inserted as they are received, and no buffering
     /// or placeholder replacement will occur for fast keypress bursts.
@@ -1064,7 +1120,8 @@ pub struct Tui {
 
     /// Controls whether the TUI uses the terminal's alternate screen buffer.
     ///
-    /// - `auto` (default): Use alternate screen.
+    /// - `auto` (default): Use the alternate screen unless the SSH terminal needs
+    ///   native scrollback for text selection and copying.
     /// - `always`: Always use alternate screen.
     /// - `never`: Never use alternate screen (inline mode only, preserves scrollback).
     #[serde(default)]
@@ -1135,6 +1192,10 @@ pub struct Tui {
     /// until its thread closed.
     #[serde(default)]
     pub agent_tree_show_finished: bool,
+    /// Close the Command Center sidebar after you switch chats in `/agents`.
+    /// Defaults to `false`.
+    #[serde(default)]
+    pub close_command_center_on_chat_switch: bool,
 
     /// Working directory to use when resuming or forking a session.
     /// When unset, prompt if the current and session directories differ.
@@ -1283,12 +1344,14 @@ pub struct PluginConfig {
 ///
 /// This intentionally excludes transport settings: plugin manifests own how the
 /// MCP server is launched, while host config owns enablement, auth, and tool policy.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct PluginMcpServerConfig {
-    /// When `false`, UnieAI skips initializing this plugin MCP server.
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
+    /// For an enabled plugin, `true` turns on the server even if the plugin's
+    /// `.mcp.json` disables it. `false` turns it off. Omission preserves the
+    /// bundled value. Auth and tool restrictions still apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 
     /// Retired EMA overlays must disable the server instead of losing their auth policy.
     #[serde(
@@ -1315,19 +1378,6 @@ pub struct PluginMcpServerConfig {
     /// Per-tool policy settings keyed by tool name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tools: HashMap<String, McpServerToolConfig>,
-}
-
-impl Default for PluginMcpServerConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            has_unsupported_ema_auth: false,
-            default_tools_approval_mode: None,
-            enabled_tools: None,
-            disabled_tools: None,
-            tools: HashMap::new(),
-        }
-    }
 }
 
 fn unsupported_plugin_ema_auth<'de, D>(deserializer: D) -> Result<bool, D::Error>

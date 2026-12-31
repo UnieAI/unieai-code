@@ -29,8 +29,13 @@ use pretty_assertions::assert_ne;
 
 async fn history_fixture(
     item_counts: &[usize],
-) -> Result<(Box<App>, tempfile::TempDir, SessionTarget)> {
-    let mut app = make_test_app().await;
+) -> Result<(
+    Box<App>,
+    tempfile::TempDir,
+    SessionTarget,
+    tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+)> {
+    let (mut app, events, _ops) = make_test_app_with_channels().await;
     let codex_home = tempdir()?;
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     app.config.sqlite = SqliteConfig::new_for_testing(codex_home.path().abs());
@@ -57,6 +62,7 @@ async fn history_fixture(
         let mut events = vec![EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: turn_id.clone(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -83,6 +89,7 @@ async fn history_fixture(
         events.push(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id,
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: None,
@@ -110,13 +117,13 @@ async fn history_fixture(
         cwd: None,
         history_mode: Some(codex_app_server_protocol::ThreadHistoryMode::Paginated),
     };
-    Ok((app, codex_home, target))
+    Ok((app, codex_home, target, events))
 }
 
 #[tokio::test]
 async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_keep_new_request()
 -> Result<()> {
-    let (mut app, _codex_home, target) =
+    let (mut app, _codex_home, target, mut events) =
         history_fixture(&[1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1]).await?;
     app.local_settings.transcript_mode = TranscriptMode::Terminal;
     app.local_settings.tui.terminal_resize_reflow_max_rows = Some(1);
@@ -214,6 +221,7 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
     let mut tui = crate::tui::test_support::make_test_tui()?;
     // The response is stale even when its thread is no longer displayed. Ignore its error first.
     app.transcript_view.history = TranscriptHistoryState::LoadingOlder;
+    let key = server.backend_id().thread(target.thread_id);
     for result in [
         Err("obsolete transport failure".to_string()),
         Ok(ThreadItemsListResponse {
@@ -226,7 +234,7 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
             &mut tui,
             &mut server,
             AppEvent::OlderThreadHistoryLoaded {
-                thread_id: target.thread_id,
+                key,
                 cursor: old_cursor.clone(),
                 result,
             },
@@ -238,6 +246,21 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
             TranscriptHistoryState::LoadingOlder
         );
     }
+    // A cold resume after reconnect replaces this pending page with a fresh first cursor.
+    let settings = app.backend_settings();
+    view_routing_tests::park_root(&mut app, &mut tui, key).await?;
+    app.rotate_event_receiver(&mut events);
+    assert!(app.thread_views.get(key).is_none());
+    app.open_thread_for_navigation(
+        &mut tui,
+        &mut server,
+        (&settings.config, &settings.local_settings),
+        key.thread_id,
+        crate::app_server_session::ResumeModelSettings::RestoreFromThread,
+    )
+    .await?;
+    let page = server.begin_older_history_page(key.thread_id);
+    assert_eq!(page, Some(old_cursor));
     server.shutdown().await?;
     proxy.await??;
     Ok(())
@@ -253,7 +276,7 @@ async fn history_hydration_archived_retry_uses_first_attempt_runtime_settings() 
         SessionStartAction::Fork(crate::app_server_session::ForkPermissionMode::InheritSaved),
     ] {
         for mode in [TranscriptMode::Terminal, TranscriptMode::Owned] {
-            let (mut app, codex_home, mut target) = history_fixture(&[500]).await?;
+            let (mut app, codex_home, mut target, _events) = history_fixture(&[500]).await?;
             app.config.tui_fullscreen_transcript = !mode.is_owned();
             app.config.tui_alternate_screen = codex_config::types::AltScreenMode::Always;
             app.config.terminal_resize_reflow.max_rows = TerminalResizeReflowMaxRows::Limit(1);
@@ -329,6 +352,145 @@ async fn history_hydration_archived_retry_uses_first_attempt_runtime_settings() 
             proxy.await??;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_history_blocks_transcript_copy_save_and_replacement() -> Result<()> {
+    use super::realtime_requests::test_agent_message;
+    use crate::app::agents_overview::tests::overview_thread;
+    use crate::app_event::TranscriptExportDestination as Export;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadStatus::Idle;
+    use serde_json::json;
+
+    let id = ThreadId::new();
+    let mut full = overview_thread(id, /*parent_thread_id*/ None, "Cloud", Idle);
+    let mut thread = full.clone();
+    thread.history_mode = codex_app_server_protocol::ThreadHistoryMode::Paginated;
+    let turn = test_turn("recent", TurnStatus::Completed, vec![]);
+    let answer = test_agent_message("answer", "Newest answer");
+    let prior = test_agent_message("prior", "Earlier answer");
+    let newest = json!({"data": [{"turnId": "recent", "item": answer}], "nextCursor": "older"});
+    let empty = json!({"data": [], "nextCursor": "older"});
+    let orphan = json!({"data": [{"turnId": "missing", "item": prior}], "nextCursor": "more"});
+    let gap = json!({"data": [{"turnId": "missing", "item": prior}], "nextCursor": "older"});
+    full.turns = vec![test_turn("all", TurnStatus::Completed, vec![prior, answer])];
+    let mut partial = full.clone();
+    partial.turns[0].items_view = codex_app_server_protocol::TurnItemsView::Summary;
+    partial.turns[0].items.truncate(1);
+    let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let directory = tempdir()?;
+    let path = directory.path().join("new.md");
+    let backup = directory.path().join("backup.md");
+    let recovered = directory.path().join("recovered.md");
+    std::fs::write(&backup, "Previous export")?;
+    app.configure_test_thread_quiet(id);
+    app.transcript_cells = vec![plain_line_cell("Visible excerpt")];
+
+    let create = Export::File(path.clone());
+    let replace = Export::ReplaceFile(ExportConflict::new(&backup)?);
+    let unsupported = || codex_app_server_protocol::JSONRPCErrorError {
+        code: -32601,
+        message: "method not found".to_string(),
+        data: None,
+    };
+    // A repeated item cursor can coincide with an unsupported older-turn lookup.
+    let mixed = vec![&newest, &gap];
+    let older = Some("older-turns");
+    for (destination, pages, turn_cursor, legacy) in [
+        (Export::Clipboard, vec![&newest], None, &full),
+        (Export::Clipboard, vec![&newest, &newest], None, &thread),
+        (create.clone(), vec![&newest, &newest], None, &thread),
+        (replace.clone(), vec![&newest, &newest], None, &thread),
+        (Export::Clipboard, vec![&newest, &orphan], None, &thread),
+        (Export::Clipboard, vec![&newest, &empty], None, &thread),
+        (replace.clone(), vec![&newest], None, &thread),
+        (Export::Clipboard, vec![&empty], None, &partial),
+        (create.clone(), mixed.clone(), older, &thread),
+        (create, mixed.clone(), older, &partial),
+        (replace.clone(), mixed.clone(), older, &thread),
+        (replace.clone(), mixed.clone(), older, &partial),
+        (Export::Clipboard, mixed.clone(), older, &thread),
+        (Export::Clipboard, mixed.clone(), older, &partial),
+        (Export::File(recovered.clone()), mixed, older, &full),
+    ] {
+        while events.try_recv().is_ok() {}
+        let event = AppEvent::ExportTranscript {
+            destination,
+            loaded_only: false,
+        };
+        let mut export = app.handle_event(&mut tui, &mut server, event);
+        let mut pages = pages.into_iter();
+        let mut requested_full_history = false;
+        loop {
+            let command = tokio::select! {
+                result = &mut export => {
+                    result?;
+                    break;
+                }
+                command = commands.recv() => command.expect("history channel closed"),
+            };
+            let CloudOperation::Request(request) = command.operation else {
+                panic!("expected a history request");
+            };
+            let response = match *request {
+                ClientRequest::ThreadRead { params, .. } if params.include_turns => {
+                    requested_full_history = true;
+                    Ok(json!({"thread": legacy}))
+                }
+                ClientRequest::ThreadRead { .. } => Ok(json!({"thread": thread})),
+                ClientRequest::ThreadTurnsList { params, .. } if params.cursor.is_none() => {
+                    Ok(json!({"data": [turn], "nextCursor": turn_cursor}))
+                }
+                ClientRequest::ThreadTurnsList { .. } => Err(unsupported()),
+                ClientRequest::ThreadItemsList { .. } => {
+                    pages.next().cloned().ok_or_else(unsupported)
+                }
+                other => panic!("unexpected request: {other:?}"),
+            };
+            command.response.send(Ok(response)).unwrap();
+        }
+        drop(export);
+        app.finish_clipboard(&mut tui, &TuiEvent::Draw);
+        if turn_cursor.is_some() {
+            assert!(
+                requested_full_history,
+                "expected recovery after the unsupported turn lookup"
+            );
+        }
+        if legacy != &full {
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(next_history_message(&mut events), @"■ Export failed: could not load conversation history: some messages may be missing. Try /export again.");
+            }
+        }
+    }
+    // Replace was offered for a full export before the next turn started.
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(id, "next"),
+        /*replay_kind*/ None,
+    );
+    while events.try_recv().is_ok() {}
+    let confirm = AppEvent::ExportTranscript {
+        destination: replace,
+        loaded_only: false,
+    };
+    app.handle_event(&mut tui, &mut server, confirm).await?;
+    assert!(!path.try_exists()?);
+    assert_eq!(std::fs::read_to_string(backup)?, "Previous export");
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Export failed: A turn started. Wait for it to finish to export the full conversation.");
+    let expected =
+        "# Codex conversation\n\n## Assistant\n\nEarlier answer\n\n## Assistant\n\nNewest answer\n";
+    assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), expected);
+    assert_eq!(std::fs::read_to_string(recovered)?, expected);
     Ok(())
 }
 
@@ -413,7 +575,7 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
                         Some(Opaque(cursor)) if cursor == "end" => {
                             json!({"data": [{"turnId": "middle", "item": {
                             "type":"agentMessage", "id":"first", "text":"first answer"
-                        }}], "nextCursor": "end"})
+                        }}], "nextCursor": null})
                         }
                         other => panic!("unexpected item cursor {other:?}"),
                     }
@@ -465,6 +627,7 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
             HistoryHydrationScope::Initial,
         )
         .await?;
+    app.bind_test_backend(server.backend_id());
     app.enqueue_primary_thread_session(
         test_thread_session(id, app.config.cwd.to_path_buf()),
         interactive_thread.turns,
@@ -500,7 +663,7 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
         );
         app.enqueue_thread_notification(id, ServerNotification::ItemCompleted(completed))
             .await?;
-        let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+        let event = app.pop_active_thread_event().unwrap();
         app.handle_thread_event_now(event);
         drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     }

@@ -1,5 +1,6 @@
 //! Exercises live catalog routing through the public model/list RPC.
 
+use super::model_list::read_changed_provider;
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
@@ -275,7 +276,15 @@ name = 'Other'
         ])
         .build_initialized()
         .await?;
-    let initial = list_models(&mut server).await?;
+    // A thread that names the current default should start the same watch as New Chat.
+    let gateway_list = |request_id| ClientRequest::ModelList {
+        request_id,
+        params: ModelListParams {
+            model_provider: Some("gateway".into()),
+            ..Default::default()
+        },
+    };
+    let initial: ModelListResponse = server.request(gateway_list).await?;
     assert_eq!(initial.data[0].id, "first-model");
 
     // Neither an unrelated save nor a rejected edit should pick up this manual change.
@@ -300,7 +309,10 @@ name = 'Other'
     server
         .read_stream_until_error_message(RequestId::Integer(id))
         .await?;
-    assert_eq!(list_models(&mut server).await?, initial);
+    assert_eq!(
+        server.request::<ModelListResponse>(gateway_list).await?,
+        initial
+    );
 
     let id = server
         .send_request(
@@ -311,6 +323,8 @@ name = 'Other'
     let _: ModelProviderConfigWriteResponse = server.read_response(id).await?;
     let saved = list_models(&mut server).await?;
     assert_eq!(saved.data[0].id, "saved-model");
+    assert_eq!(read_changed_provider(&mut server).await?, "gateway");
+
     let id = server
         .send_request(
             "modelProvider/default/set",
@@ -318,11 +332,50 @@ name = 'Other'
         )
         .await?;
     let _: ConfigWriteResponse = server.read_response(id).await?;
-    let id = server
-        .send_request("model/list", Some(json!({"modelProvider": "gateway"})))
-        .await?;
-    let retained: ModelListResponse = server.read_response(id).await?;
+    let retained: ModelListResponse = server.request(gateway_list).await?;
     assert_eq!(retained, saved);
+    // A named read keeps its original provider, but the open default picker
+    // still needs to hear that its provider changed.
+    assert_eq!(read_changed_provider(&mut server).await?, "other");
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_list_reloads_local_catalog_on_reconnect() -> Result<()> {
+    use super::connection_handling_websocket as ws;
+
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = 'amazon-bedrock'\nmodel_catalog_json = 'catalog.json'",
+    )?;
+    let path = home.path().join("catalog.json");
+    let mut models = catalog("first")?;
+    models.models.extend(catalog("second")?.models);
+    std::fs::write(&path, serde_json::to_vec(&models)?)?;
+    let (_server, addr) = ws::spawn_websocket_server(home.path()).await?;
+
+    let list = || async {
+        let mut client = ws::connect_websocket(addr).await?;
+        ws::send_initialize_request(&mut client, /*id*/ 1, "catalog_test").await?;
+        ws::read_response_for_id(&mut client, /*id*/ 1).await?;
+        ws::send_request(
+            &mut client,
+            "model/list",
+            /*id*/ 2,
+            Some(json!({"modelProvider": "amazon-bedrock"})),
+        )
+        .await?;
+        let response: ModelListResponse =
+            app_test_support::to_response(ws::read_response_for_id(&mut client, /*id*/ 2).await?)?;
+        client.close(None).await?;
+        Ok::<_, anyhow::Error>(response.data.into_iter().map(|m| m.id).collect::<Vec<_>>())
+    };
+    assert_eq!(list().await?, ["first", "second"]);
+
+    models.models.extend(catalog("third")?.models);
+    std::fs::write(&path, serde_json::to_vec(&models)?)?;
+    assert_eq!(list().await?, ["first", "second", "third"]);
     Ok(())
 }
 
@@ -355,6 +408,16 @@ async fn model_list_reuses_catalog_until_account_change() -> Result<()> {
     );
     // A full config reload would try to parse this invalid catalog.
     std::fs::write(&catalog_path, "not JSON")?;
+    let named: ModelListResponse = server
+        .request(|request_id| ClientRequest::ModelList {
+            request_id,
+            params: ModelListParams {
+                model_provider: Some("openai".into()),
+                ..Default::default()
+            },
+        })
+        .await?;
+    assert_eq!(named, initial);
     assert_eq!(list_models(&mut server).await?, initial);
     std::fs::write(
         &catalog_path,
@@ -403,7 +466,16 @@ async fn model_list_preserves_invalid_startup_config_fallback() -> Result<()> {
     let initial = list_models(&mut server).await?;
     assert!(!initial.data.is_empty());
     sign_in(&mut server).await?;
-    assert!(!list_models(&mut server).await?.data.is_empty());
+    let named: ModelListResponse = server
+        .request(|request_id| ClientRequest::ModelList {
+            request_id,
+            params: ModelListParams {
+                model_provider: Some("openai".into()),
+                ..Default::default()
+            },
+        })
+        .await?;
+    assert!(!named.data.is_empty());
     let id = server.send_logout_account_request().await?;
     let _: LogoutAccountResponse = server.read_response(id).await?;
     assert!(!list_models(&mut server).await?.data.is_empty());
@@ -423,11 +495,10 @@ async fn model_list_selects_a_provider_without_replacing_the_startup_catalog() -
             .await;
     }
     let home = TempDir::new()?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        format!(
-            r#"
-model_provider = "first"
+    std::fs::write(home.path().join("config.toml"), "model_provider = 'first'")?;
+    let requirements = home.path().join("requirements.toml");
+    let providers = format!(
+        r#"
 [model_providers.first]
 name = "First"
 base_url = "{}/v1"
@@ -437,9 +508,12 @@ name = "Second"
 base_url = "{}/v1"
 requires_openai_auth = true
 "#,
-            first.uri(),
-            second.uri(),
-        ),
+        first.uri(),
+        second.uri(),
+    );
+    std::fs::write(
+        &requirements,
+        format!("allowed_model_providers = ['first']\n{providers}"),
     )?;
     write_chatgpt_auth(
         home.path(),
@@ -457,6 +531,11 @@ requires_openai_auth = true
     let cache_path = home.path().join("models_cache.json");
     let initial_cache: ModelsResponse = serde_json::from_slice(&std::fs::read(&cache_path)?)?;
 
+    // Approve the second provider while the first provider's catalog is still cached.
+    std::fs::write(
+        &requirements,
+        format!("allowed_model_providers = ['first', 'second', 'missing.id']\n{providers}"),
+    )?;
     let select_second = |request_id| ClientRequest::ModelList {
         request_id,
         params: ModelListParams {
@@ -484,7 +563,7 @@ requires_openai_auth = true
     let id = server
         .send_request(
             "modelProvider/default/set",
-            Some(json!({"providerId": "missing"})),
+            Some(json!({"providerId": "missing.id"})),
         )
         .await?;
     let rejected = server
@@ -492,7 +571,13 @@ requires_openai_auth = true
         .await?;
     assert_eq!(
         rejected.error.data,
-        Some(json!({"config_write_error_code": "configValidationError"}))
+        Some(json!({"config_write_error_code": "configRequirementReadonly"}))
+    );
+    assert!(
+        rejected
+            .error
+            .message
+            .contains(r#"[model_providers."missing.id"]"#)
     );
     assert_eq!(list_models(&mut server).await?, selected);
     let id = server
@@ -503,12 +588,33 @@ requires_openai_auth = true
         .await?;
     let _: ConfigWriteResponse = server.read_response(id).await?;
     assert_eq!(list_models(&mut server).await?, initial);
+
+    // The named catalog remains usable after policy revokes the saved default.
+    std::fs::write(
+        &requirements,
+        format!("allowed_model_providers = ['second']\n{providers}"),
+    )?;
+    let after_revocation: ModelListResponse = server.request(select_second).await?;
+    assert_eq!(after_revocation, selected);
     Ok(())
 }
 
 #[tokio::test]
 async fn model_list_reports_an_unconfigured_provider() -> Result<()> {
     let mut server = TestAppServer::builder().build_initialized().await?;
+    let id = server
+        .send_request(
+            "modelProvider/default/set",
+            Some(json!({"providerId": "missing"})),
+        )
+        .await?;
+    let rejected = server
+        .read_stream_until_error_message(RequestId::Integer(id))
+        .await?;
+    assert_eq!(
+        rejected.error.data,
+        Some(json!({"config_write_error_code": "configValidationError"}))
+    );
     let id = server
         .send_raw_request("model/list", Some(json!({"modelProvider": "missing"})))
         .await?;

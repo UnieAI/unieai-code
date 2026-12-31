@@ -22,7 +22,7 @@ impl App {
         &mut self,
         event: ThreadBufferedEvent,
     ) {
-        let changes = match (&event, self.active_thread_id) {
+        let changes = match (&event, self.active_thread_id()) {
             (ThreadBufferedEvent::Request(request), Some(thread_id)) => match request.as_ref() {
                 ServerRequest::FileChangeRequestApproval { params, .. } => {
                     self.thread_file_change_changes(thread_id, &params.turn_id, &params.item_id)
@@ -59,9 +59,7 @@ impl App {
             crate::approval_events::ApplyPatchApprovalRequestEvent {
                 call_id: params.item_id,
                 turn_id: params.turn_id,
-                changes: crate::app_server_approval_conversions::file_update_changes_to_display(
-                    changes,
-                ),
+                changes,
                 reason: params.reason,
                 grant_root: params.grant_root,
             },

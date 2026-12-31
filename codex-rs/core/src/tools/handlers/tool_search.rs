@@ -1,4 +1,5 @@
 use crate::function_tool::FunctionCallError;
+use crate::mcp_tool_exposure::AgentPluginSearchBudget;
 use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::prepare_code_mode_tool_definitions;
 use crate::tools::context::ToolCallSource;
@@ -10,8 +11,10 @@ use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::tool_search_spec::create_tool_search_tool;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::router::ToolRouter;
+use crate::tools::spec_plan::is_hidden_by_code_mode_only;
 use bm25::Embedder;
 use bm25::EmbedderBuilder;
 use bm25::Language;
@@ -277,9 +280,30 @@ impl ToolSearchHandler {
             }))));
         }
 
-        let mut tools = self.search(query, limit).await?;
-        indirect_prefixes.apply_search(&mut tools);
-
+        let router = &step_context.tool_router;
+        let search_name = self.tool_name();
+        let model_only = router.registered_tool(&search_name).is_some_and(|tool| {
+            is_hidden_by_code_mode_only(router.tool_mode(), &search_name, tool.exposure)
+        }) && router
+            .model_visible_specs()
+            .iter()
+            .any(|spec| matches!(spec, ToolSpec::ToolSearch { .. }));
+        let mut budget = AgentPluginSearchBudget::default();
+        let tools = self
+            .search(query, limit, |entry| {
+                // In Code Mode-only sessions, top-level search can be kept for model-only tools.
+                if model_only
+                    && !entry.tool_names().all(|name| {
+                        router
+                            .registered_tool(&name)
+                            .is_some_and(|tool| tool.exposure == ToolExposure::DeferredModelOnly)
+                    })
+                {
+                    return None;
+                }
+                budget.select(entry, router, &indirect_prefixes)
+            })
+            .await?;
         Ok(boxed_tool_output(ToolSearchOutput { tools }))
     }
 }
@@ -316,9 +340,10 @@ impl ToolSearchHandler {
                 let Some(tool) = router.registered_tool(tool_name) else {
                     continue;
                 };
+                let spec = tool.spec();
                 let definitions = prepare_code_mode_tool_definitions(
                     tool.cached_runtime().map(Arc::as_ref),
-                    || Cow::Owned(Arc::unwrap_or_clone(tool.spec())),
+                    || Cow::Borrowed(spec.as_ref()),
                     schema_options,
                     codex_code_mode::ToolCatalogFormat::Legacy,
                 );
@@ -327,7 +352,18 @@ impl ToolSearchHandler {
                 }) else {
                     continue;
                 };
-                let mut description = definition.description.clone();
+                // Ranked results are standalone, so include the namespace guidance here.
+                let mut description = if let ToolSpec::Namespace(namespace) = spec.as_ref()
+                    && !namespace.description.trim().is_empty()
+                {
+                    codex_code_mode::description_with_instructions(
+                        &definition.description,
+                        definition.signature.as_deref(),
+                        namespace.description.trim(),
+                    )
+                } else {
+                    definition.description.clone()
+                };
                 indirect_prefixes
                     .apply_code_mode_description(&definition.tool_name, &mut description);
                 tools.push(CodeModeSearchResult { name, description });
@@ -343,12 +379,13 @@ impl ToolSearchHandler {
         &self,
         query: &str,
         limit: usize,
+        select: impl FnMut(&ToolSearchEntry) -> Option<LoadableToolSpec>,
     ) -> Result<Vec<LoadableToolSpec>, FunctionCallError> {
         Ok(coalesce_loadable_tool_specs(
             self.search_entries(query)
                 .await?
-                .take(limit)
-                .map(ToolSearchEntry::to_loadable_spec),
+                .filter_map(select)
+                .take(limit),
         ))
     }
 
@@ -401,7 +438,6 @@ mod tests {
     use super::*;
     use crate::tools::handlers::DynamicToolHandler;
     use crate::tools::handlers::McpHandler;
-    use crate::tools::registry::ToolExposure;
     use codex_mcp::ToolInfo;
     use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
     use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
@@ -429,9 +465,10 @@ mod tests {
             first.index.get().is_none(),
             "tool planning must defer indexing"
         );
+        let select = |entry: &ToolSearchEntry| Some(entry.to_loadable_spec());
         let (first_results, second_results) = tokio::try_join!(
-            first.search("Create events", /*limit*/ 1),
-            second.search("Create events", /*limit*/ 1),
+            first.search("Create events", /*limit*/ 1, select),
+            second.search("Create events", /*limit*/ 1, select),
         )
         .expect("both initial searches should succeed");
         assert_eq!(first_results, second_results);
@@ -465,14 +502,23 @@ mod tests {
         };
         tool.description = format!("Guidance.\n\n{}", tool.description);
         assert_eq!(
-            prefixed.search("Create events", /*limit*/ 1).await.unwrap(),
+            prefixed
+                .search("Create events", /*limit*/ 1, select)
+                .await
+                .unwrap(),
             expected
         );
         registry.apply_functions_namespace_function_prefixes(/*prefixes*/ None);
         let cleared = cache.get_or_build(&registry, ToolSearchSourceListing::Include);
         assert_eq!(
-            cleared.search("Create events", /*limit*/ 1).await.unwrap(),
-            first.search("Create events", /*limit*/ 1).await.unwrap()
+            cleared
+                .search("Create events", /*limit*/ 1, select)
+                .await
+                .unwrap(),
+            first
+                .search("Create events", /*limit*/ 1, select)
+                .await
+                .unwrap()
         );
 
         let mut disabled_registry = ToolRegistry::default();
@@ -480,6 +526,45 @@ mod tests {
         let disabled = cache.get_or_build(&disabled_registry, ToolSearchSourceListing::Omit);
         assert!(!Arc::ptr_eq(&replacement, &disabled));
         assert!(disabled.search_infos.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_top_match_does_not_consume_the_result_limit() {
+        let mut registry = ToolRegistry::default();
+        for name in ["primary", "backup"] {
+            let tool = McpHandler::new_agent_plugin(tool_info(name, "report", "Reports")).unwrap();
+            registry.register_external_with_exposure(Arc::new(tool), ToolExposure::Deferred);
+        }
+        let handler = ToolSearchHandlerCache::default()
+            .get_or_build(&registry, ToolSearchSourceListing::Omit);
+        let router = ToolRouter::from_parts(
+            registry,
+            Vec::new(),
+            codex_protocol::openai_models::ToolMode::Direct,
+            Default::default(),
+            /*exec_definitions*/ None,
+            /*tool_namespaces_info*/ None,
+            &[],
+        );
+        let config = codex_protocol::openai_models::IndirectDescriptionPrefixes {
+            namespaces: Some([("mcp__primary".into(), "x".repeat(64_000).into())].into()),
+            ..Default::default()
+        };
+        let prefixes = router.indirect_namespace_prefixes(Some(&config)).unwrap();
+        let mut budget = AgentPluginSearchBudget::default();
+        let mut considered = 0;
+        let results = handler
+            .search("primary report", /*limit*/ 1, |entry| {
+                considered += 1;
+                budget.select(entry, &router, &prefixes)
+            })
+            .await
+            .unwrap();
+        assert_eq!(considered, 2);
+        assert_eq!(
+            results,
+            vec![handler.search_infos[1].entry.to_loadable_spec()]
+        );
     }
 
     #[test]
@@ -493,6 +578,7 @@ mod tests {
             name: "lookup".to_string(),
             description: "Search current records".to_string(),
             input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: true,
         };
 
@@ -550,6 +636,7 @@ mod tests {
                 "required": ["mode"],
                 "additionalProperties": false,
             }),
+            output_schema: None,
             defer_loading: true,
         }];
         let mcp_tools = [
