@@ -24,7 +24,6 @@ import { isLiveAgent, pluginNotice, positiveInt, shortHash } from "./unieai-loop
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-todo-guard";
-export const inject = ["agents"];
 
 export const DEFAULTS = Object.freeze({ maxStopNudges: 2, staleSteps: 20 });
 

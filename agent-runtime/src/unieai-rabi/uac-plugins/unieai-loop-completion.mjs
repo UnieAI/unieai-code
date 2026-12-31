@@ -30,7 +30,6 @@ import { isLiveAgent, lastAssistantEventInTurn, pluginNotice, positiveInt, short
 import { REPRIEVE_STEPS, grantReprieve, turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-loop-completion";
-export const inject = ["agents"];
 
 export const DEFAULTS = Object.freeze({ maxNudges: 3, announceMaxChars: 600, checkMax: 1, checkTimeoutMs: 10_000, reprieveSteps: REPRIEVE_STEPS });
 

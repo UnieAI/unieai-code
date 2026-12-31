@@ -217,9 +217,12 @@ export function apply(ctx, rawConfig = {}) {
   ctx.on("agent/turn-stopping", ({ agent, turn, signal }) => {
     const state = states.get(agent);
     if (!state || state.turn !== turn || signal?.aborted) return;
-    if (!isLiveAgent(ctx, agent)) return;
     const truncated = state.truncated;
     state.truncated = null;
+    // The flag is cleared above before asking; a disposed agent has no one to
+    // steer, and leaving the flag set would make a second stopping event
+    // repeat the same reminder.
+    if (!isLiveAgent(ctx, agent)) return;
     if (agent.inbox.nextStep.length > 0) return;
     const closingStep = state.position?.step;
     // The step closing the turn is the truncated one: remind.
