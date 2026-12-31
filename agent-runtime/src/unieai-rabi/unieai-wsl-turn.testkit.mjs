@@ -32,6 +32,7 @@ export async function turn({ calls, sandbox, mode = "workspace-write" }) {
     send([{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }]);
     send([], { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 });
     res.end("data: [DONE]\n\n");
+    if (agent && !call) server.emit("turn-end");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -54,11 +55,21 @@ export async function turn({ calls, sandbox, mode = "workspace-write" }) {
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.stdin.end("go");
-    const code = await new Promise((resolve) => child.once("close", resolve));
-    assert.equal(code, 0, stderr.slice(-2_000));
+    let ended = false;
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`the turn did not end; last messages ${JSON.stringify(requests.at(-1)?.messages.slice(-2))}\n${stderr.slice(-2_000)}`));
+      }, 90_000);
+      child.once("close", (status) => (clearTimeout(timer), resolve(status)));
+      // On Windows node-pty keeps a thread for each terminal it ran, so rabi does
+      // not leave by itself after a tty command. uac's server ends it; so do we.
+      server.once("turn-end", () => setTimeout(() => (ended = child.exitCode === null && child.kill("SIGKILL")), 10_000).unref());
+    });
+    if (!ended) assert.equal(code, 0, stderr.slice(-2_000));
     const results = requests.at(-1).messages.filter((m) => m.role === "tool").map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join("")));
     const file = (name) => (existsSync(join(work, name)) ? readFileSync(join(work, name), "utf8") : null);
-    return { results, request: JSON.stringify(requests[0]), outside: existsSync(join(root, "out.txt")), written: file("in.txt"), work };
+    return { results, request: JSON.stringify(requests[0]), outside: existsSync(join(root, "out.txt")), written: file("in.txt"), work, ended };
   } finally {
     server.close();
     rmSync(root, { recursive: true, force: true });
