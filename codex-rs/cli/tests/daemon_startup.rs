@@ -398,6 +398,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         *path = format!("{}:{path}", workspace_path.display());
     }
     env.insert("CODEX_HOME".into(), home.path().display().to_string());
+    // These cover the codex engine; the default one needs Node.
+    env.insert("UNIEAI_ENGINE".into(), "codex".into());
     env.insert(
         "CODEX_SQLITE_HOME".into(),
         home.path().display().to_string(),

@@ -526,6 +526,8 @@ async fn interactive_tmux_startup_does_not_execute_workspace_helpers() -> Result
         }
     }
     env.insert("TERM".to_string(), "xterm-256color".to_string());
+    // These cover the codex engine; the default one needs Node.
+    env.insert("UNIEAI_ENGINE".to_string(), "codex".to_string());
     env.insert("TERM_PROGRAM".to_string(), "tmux".to_string());
     env.insert("TMUX".to_string(), "test-tmux".to_string());
     env.insert(
