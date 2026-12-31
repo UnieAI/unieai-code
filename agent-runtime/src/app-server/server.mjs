@@ -1682,26 +1682,41 @@ export function createHandlers({
     if (cwds && !cwds.includes(t.cwd)) return false;
     const term = String(params?.searchTerm ?? "").trim().toLowerCase();
     if (term && !`${t.name ?? ""} ${t.preview ?? ""}`.toLowerCase().includes(term)) return false;
-    return true;
+    if (params?.includedThreadIds?.length && !params.includedThreadIds.includes(t.id)) return false;
+    if (params?.excludedThreadIds?.includes(t.id)) return false;
+    // Subagents are not in the store: a listing of only their kinds has none
+    // of these threads.
+    const kinds = params?.sourceKinds ?? [];
+    return !kinds.length || kinds.some((kind) => !String(kind).startsWith("subAgent"));
+  };
+  const page = (sorted, params) => {
+    const offset = Number.parseInt(params?.cursor ?? "0", 10) || 0;
+    const limit = Math.max(1, Math.min(Number(params?.limit) || 25, 200));
+    return {
+      data: sorted.slice(offset, offset + limit).map((t) => threadShape(t)),
+      nextCursor: offset + limit < sorted.length ? String(offset + limit) : null,
+      backwardsCursor: null,
+    };
   };
 
   Object.assign(handlers, {
     async "thread/list"(params) {
       const key = params?.sortKey === "created_at" || params?.sortKey === "createdAt" ? "createdAtEpoch" : "updatedAtEpoch";
-      const sorted = threadStore
-        .list()
-        .map((stored) => threads.get(stored.id) ?? { ...newThread(stored), ...stored, engine: null })
-        .filter((t) => listed(t, params))
-        .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0));
+      // The client asks for one conversation's agents this way. Answering with
+      // every stored thread made other conversations show up as its subagents.
+      const agentsOf = params?.ancestorThreadId ?? params?.parentThreadId;
+      let found;
+      if (params?.attachedToThreadId != null) found = []; // rabi attaches none
+      else if (agentsOf != null)
+        found = params.archived ? [] : subagents.under(agentsOf, { direct: params.ancestorThreadId == null });
+      else
+        found = threadStore
+          .list()
+          .map((stored) => threads.get(stored.id) ?? { ...newThread(stored), ...stored, engine: null })
+          .filter((t) => listed(t, params));
+      const sorted = found.sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0));
       if (params?.sortDirection === "asc") sorted.reverse();
-      const offset = Number.parseInt(params?.cursor ?? "0", 10) || 0;
-      const limit = Math.max(1, Math.min(Number(params?.limit) || 25, 200));
-      const page = sorted.slice(offset, offset + limit);
-      return {
-        data: page.map((t) => threadShape(t)),
-        nextCursor: offset + limit < sorted.length ? String(offset + limit) : null,
-        backwardsCursor: null,
-      };
+      return page(sorted, params);
     },
 
     async "thread/loaded/list"() {

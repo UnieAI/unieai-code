@@ -4,11 +4,13 @@
 // cannot deserialize, silently).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { validateAgainstSchema, SCHEMA_DIR } from "./schema-check.mjs";
 import { createHandlers } from "./server.mjs";
+import { createThreadStore } from "./unieai-thread-store.mjs";
 import { pathSegment } from "./unieai-subagent-threads.mjs";
 import { userMessageItem, agentMessageItem, completedItem } from "./items.mjs";
 
@@ -24,6 +26,7 @@ async function parentWithTurn(history, engineExtras = {}) {
   let finishTurn = null;
   const handlers = createHandlers({
     codexHome: "/h",
+    threadStore: createThreadStore(join(mkdtempSync(join(tmpdir(), "uac-agents-")), "threads.json")),
     createEngineFor: (options) => {
       hooks = options;
       return {
@@ -123,6 +126,26 @@ test("a subagent is a row in its parent and a live thread of its own", { skip },
   assert.equal(resumed.thread.id, CHILD);
   await assert.rejects(handlers["turn/start"]({ threadId: CHILD, input: "hi" }), /subagent's thread/);
   finishTurn();
+});
+
+test("a conversation's agents are listed under it, at any depth or only its own", { skip }, async () => {
+  const GRANDCHILD = "66473fec-fb8b-424a-a5ba-7e6478803549";
+  const { handlers, thread, hooks, finishTurn } = await parentWithTurn(() => []);
+  hooks.onSubagent({ sessionId: CHILD, parentSessionId: "parent-session", phase: "start", label: "a", depth: 1 });
+  hooks.onSubagent({ sessionId: GRANDCHILD, parentSessionId: CHILD, phase: "start", label: "b", depth: 2 });
+  const listed = async (params) => {
+    const response = await handlers["thread/list"](params);
+    const result = validateAgainstSchema("v2/ThreadListResponse", response, { repoRoot });
+    assert.equal(result.ok, true, result.problems.join("\n"));
+    return response.data.map((t) => t.id).sort();
+  };
+  assert.deepEqual(await listed({ ancestorThreadId: thread.id }), [CHILD, GRANDCHILD].sort());
+  assert.deepEqual(await listed({ parentThreadId: thread.id }), [CHILD]);
+  assert.deepEqual(await listed({ ancestorThreadId: CHILD }), [GRANDCHILD]);
+  assert.deepEqual(await listed({ ancestorThreadId: "another-thread" }), []);
+  assert.deepEqual(await listed({ ancestorThreadId: thread.id, archived: true }), []);
+  finishTurn();
+  await settle();
 });
 
 test("a row that arrives while a card runs waits for that card", async () => {

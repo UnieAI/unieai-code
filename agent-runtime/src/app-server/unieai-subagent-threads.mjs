@@ -215,6 +215,18 @@ export function createSubagentThreads({ turnShape, threadShape, refreshMs = 300 
     turns: turnsOf,
     threadFields,
 
+    /** The subagents under a thread: at any depth, or only its `direct` ones. */
+    under(threadId, { direct = false } = {}) {
+      const isUnder = (child) => {
+        for (let parent = child.parent; parent; parent = parent.parent) {
+          if (parent.id === threadId) return true;
+          if (direct) return false;
+        }
+        return false;
+      };
+      return [...children.values()].filter(isUnder).map(threadFields);
+    },
+
     /** unieai-control's `subagent` note, for a child of `root`'s session. */
     onSubagent(root, note) {
       const id = String(note?.sessionId ?? "");

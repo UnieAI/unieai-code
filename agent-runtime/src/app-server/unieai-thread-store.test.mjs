@@ -160,6 +160,25 @@ test("fork copies history through a turn into a new, listed thread", { skip }, a
   assert.equal((await h["thread/list"]({})).data.length, 2);
 });
 
+test("a listing of one conversation's agents or side chats leaves out other conversations", { skip }, async () => {
+  const { make, ctx } = setup();
+  const h = make();
+  const ids = [];
+  for (const text of ["one", "two"]) {
+    const { thread } = await h["thread/start"]({ cwd: "/repo" }, ctx);
+    await runTurn(h, ctx, thread.id, text);
+    ids.push(thread.id);
+  }
+  const listedIds = async (params) => (await h["thread/list"](params)).data.map((t) => t.id).sort();
+  assert.deepEqual(await listedIds({ sourceKinds: ["cli", "vscode"] }), [...ids].sort());
+  assert.deepEqual(await listedIds({ ancestorThreadId: ids[0], sourceKinds: ["subAgentThreadSpawn"] }), []);
+  assert.deepEqual(await listedIds({ parentThreadId: ids[0] }), []);
+  assert.deepEqual(await listedIds({ attachedToThreadId: ids[0] }), []);
+  assert.deepEqual(await listedIds({ sourceKinds: ["subAgentThreadSpawn"] }), []);
+  assert.deepEqual(await listedIds({ includedThreadIds: [ids[1]] }), [ids[1]]);
+  assert.deepEqual(await listedIds({ excludedThreadIds: [ids[1]] }), [ids[0]]);
+});
+
 test("rename, archive, unarchive and delete update the index", { skip }, async () => {
   const { make, ctx, emitted } = setup();
   const h = make();
