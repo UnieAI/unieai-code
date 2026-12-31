@@ -444,6 +444,16 @@ impl App {
             return;
         }
         let peers = crate::peers::exclude_thread(peers, Some(thread_id));
+        // The poll reports more than once a second. With nothing to show, a
+        // redraw would only keep an idle terminal (or ssh link) busy. The
+        // agent panel, when on, still follows the poll.
+        if new_messages.is_empty()
+            && held.is_empty()
+            && peers == self.peer_rows
+            && !self.config.tui_agent_tree
+        {
+            return;
+        }
         for message in &new_messages {
             let from = crate::peers::sender_handle(message, &peers);
             self.chat_widget

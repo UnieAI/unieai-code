@@ -271,6 +271,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     // Switch back, then dismiss the picker before the save result is delivered.
     app.chat_widget.handle_key_event(KeyCode::End.into());
     app.chat_widget.handle_key_event(KeyCode::Up.into());
+    app.chat_widget.handle_key_event(KeyCode::Up.into());
     app.chat_widget.handle_key_event(KeyCode::Char(' ').into());
     handle(
         &mut app,
@@ -1080,7 +1081,9 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
         next_provider_event(&mut events).await,
     );
     // Open the existing gateway's scrollable details and enter its editor.
+    // UnieAI's row sits between it and the last one.
     app.chat_widget.handle_key_event(KeyCode::End.into());
+    app.chat_widget.handle_key_event(KeyCode::Up.into());
     app.chat_widget.handle_key_event(KeyCode::Up.into());
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     handle(
