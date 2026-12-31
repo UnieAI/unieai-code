@@ -26,10 +26,11 @@
  * The empty/announce nudges are skipped during the wind-down: there is no
  * budget left to act on them.
  */
-import { lastAssistantEventInTurn, pluginNotice, positiveInt, shortHash, textOfBlocks } from "./unieai-loop-common.mjs";
+import { isLiveAgent, lastAssistantEventInTurn, pluginNotice, positiveInt, shortHash, textOfBlocks } from "./unieai-loop-common.mjs";
 import { REPRIEVE_STEPS, grantReprieve, turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-loop-completion";
+export const inject = ["agents"];
 
 export const DEFAULTS = Object.freeze({ maxNudges: 3, announceMaxChars: 600, checkMax: 1, checkTimeoutMs: 10_000, reprieveSteps: REPRIEVE_STEPS });
 
@@ -155,6 +156,7 @@ export function apply(ctx, rawConfig = {}, { env = process.env, fetchImpl } = {}
     if (!winding && state.nudges < maxNudges) {
       const verdict = classifyStop(event?.data, { announceMaxChars });
       if (verdict && !state.seen.has(verdict.fingerprint)) {
+        if (!isLiveAgent(ctx, agent)) return;
         state.seen.add(verdict.fingerprint);
         state.nudges += 1;
         ctx.logger.info(`${name}: turn ${turn} stopping on ${verdict.kind} response; continuation ${state.nudges}/${maxNudges}`);
@@ -173,6 +175,8 @@ export function apply(ctx, rawConfig = {}, { env = process.env, fetchImpl } = {}
       ctx.logger.warn(`${name}: completion check failed; accepting the answer: ${error?.message ?? error}`);
     }
     if (typeof nudge !== "string" || !nudge.trim() || signal?.aborted) return;
+    // The check awaited, and the agent may have been disposed meanwhile.
+    if (!isLiveAgent(ctx, agent)) return;
     loop.completionNudges += 1;
     if (winding && grantReprieve(loop, reprieveSteps)) {
       ctx.logger.info(`${name}: turn ${turn} completion check rejected a wind-down answer; reprieve of ${reprieveSteps} steps`);

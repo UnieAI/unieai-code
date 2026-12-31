@@ -34,7 +34,7 @@
  * Loaded as a patch `insert` row (see unieai-catalog.mjs).
  */
 import { isAgentLoopRequest } from "@unieai/rabi-llm";
-import { inputTokensOf, lastAssistantEventInTurn, pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
+import { inputTokensOf, isLiveAgent, lastAssistantEventInTurn, pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
 
 export const name = "unieai-loop-truncation";
 export const inject = ["agents", "llm"];
@@ -217,6 +217,7 @@ export function apply(ctx, rawConfig = {}) {
   ctx.on("agent/turn-stopping", ({ agent, turn, signal }) => {
     const state = states.get(agent);
     if (!state || state.turn !== turn || signal?.aborted) return;
+    if (!isLiveAgent(ctx, agent)) return;
     const truncated = state.truncated;
     state.truncated = null;
     if (agent.inbox.nextStep.length > 0) return;
