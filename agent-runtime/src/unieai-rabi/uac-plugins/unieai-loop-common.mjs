@@ -60,14 +60,16 @@ export function positiveInt(value, fallback) {
  * after an await (a completion check, a wait) or from an event that can
  * arrive after teardown must ask: steering a disposed agent appends to a
  * session outside its store and takes rabi down with a fatal load failure.
- * A context without the registry answers "live", so unit tests that build
- * one by hand keep steering; production injects `agents`.
+ * A context without a registry answers "not live": the plugin is going away
+ * or was built without the injected `agents`, and either way there is no
+ * agent left to tell. Reading the service is inside the try — a plugin
+ * context that already went inactive throws on the property access.
  */
 export function isLiveAgent(ctx, agent) {
   if (!agent) return false;
-  const registry = ctx.agents;
-  if (!registry?.get) return true;
   try {
+    const registry = ctx.agents;
+    if (!registry?.get) return false;
     return registry.get(agent.id) === agent;
   } catch {
     return false;
