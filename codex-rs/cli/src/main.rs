@@ -219,6 +219,8 @@ enum Subcommand {
     Kube(codex_cli::unieai_kube::KubeCommand),
 
     /// Let agents use your Chrome through the Rabi for Chrome extension: install, status, uninstall.
+    /// Hidden until the extension is in the Chrome Web Store.
+    #[clap(hide = true)]
     Browser(codex_cli::unieai_browser::BrowserCommand),
 
     /// Execpolicy tooling.

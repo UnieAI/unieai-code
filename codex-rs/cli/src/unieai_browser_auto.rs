@@ -22,6 +22,11 @@
 //! `unieai browser uninstall` leaves `disabled.json`, and nothing here
 //! registers again until `unieai browser install`.
 //!
+//! Until the extension is in the Chrome Web Store the bridge is opt-in: a
+//! start only keeps up a registration `unieai browser install` made, unless
+//! `UNIEAI_BROWSER_AUTO_INSTALL=1` asks for the first one too
+//! ([`opted_in`]).
+//!
 //! `UNIEAI_BROWSER_AUTO_INSTALL=0` turns all of this off. It is an
 //! environment switch rather than a config.toml key because `--strict-config`
 //! rejects keys upstream's config does not declare; `CI` and the sandbox's
@@ -443,6 +448,13 @@ pub(super) fn check_on_start() -> StartCheck {
     StartCheck { decision, child }
 }
 
+/// Whether this home asked for the browser bridge: an install record is
+/// there, or [`SWITCH_ENV_VAR`] is set to something other than off (which
+/// [`switched_off`] has already handled).
+pub(super) fn opted_in(codex_home: &Path, switch: Option<OsString>) -> bool {
+    switch.is_some_and(|value| !value.is_empty()) || browser_file(codex_home, RECORD_FILE).exists()
+}
+
 /// Register the browser bridge in the background when this start finds it
 /// missing or stale; see the module comment. `exec` registers only from a
 /// terminal: without one it is automation, where no one loads an extension.
@@ -450,6 +462,11 @@ pub(super) fn check_on_start() -> StartCheck {
 pub fn register_on_start(exec: bool) {
     use std::io::IsTerminal;
     if exec && !std::io::stderr().is_terminal() {
+        return;
+    }
+    if !codex_core::config::find_codex_home()
+        .is_ok_and(|home| opted_in(home.as_path(), std::env::var_os(SWITCH_ENV_VAR)))
+    {
         return;
     }
     let StartCheck { decision, child } = check_on_start();

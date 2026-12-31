@@ -411,3 +411,14 @@ fn a_home_that_cannot_be_written_is_skipped() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     }
 }
+
+#[test]
+fn a_start_registers_only_a_home_that_asked_for_the_bridge() {
+    let home = tempfile::tempdir().expect("tempdir");
+    assert!(!opted_in(home.path(), None));
+    assert!(!opted_in(home.path(), Some(OsString::new())));
+    assert!(opted_in(home.path(), Some(OsString::from("1"))));
+    std::fs::create_dir_all(home.path().join("browser")).expect("browser dir");
+    std::fs::write(home.path().join("browser").join(RECORD_FILE), "{}").expect("record");
+    assert!(opted_in(home.path(), None));
+}
