@@ -4,7 +4,7 @@
 // without a Studio sign-in.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -158,6 +158,22 @@ test("writeRabiAccount: self-hosted alone is enough; keys go to the owner-only c
   assert.match(credentials, /UNIEAI_SELF_HOSTED_LOCAL_API_KEY: "none"/, "rabi refuses a keyless provider: a placeholder");
   assert.doesNotMatch(credentials, /UNIEAI_GATEWAY_API_KEY/, "rabi rejects the whole store over an empty value");
   rmSync(home, { recursive: true, force: true });
+});
+
+test("repeated account refreshes leave identical settings and credentials untouched", () => {
+  const home = makeHome({ servers: [GPU], studio: STUDIO });
+  const rabiHome = join(home, "rabi");
+  try {
+    const refresh = () => withHome(home, () => writeRabiAccount({ env: { RABI_HOME: rabiHome } }));
+    refresh();
+    const paths = ["settings.yaml", ".credentials.yaml"].map((name) => join(rabiHome, name));
+    const before = paths.map((path) => statSync(path).mtimeMs);
+    refresh();
+    assert.deepEqual(paths.map((path) => statSync(path).mtimeMs), before);
+    assert.equal(statSync(paths[1]).mode & 0o777, 0o600);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("writeRabiAccount: with Studio too, both catalogs are declared and config.toml picks the default", () => {

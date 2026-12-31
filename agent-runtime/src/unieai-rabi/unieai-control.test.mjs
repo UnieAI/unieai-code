@@ -98,6 +98,12 @@ test("client tool specs flatten across namespaces; responses become MCP results"
     { content: [{ type: "text", text: "a" }, { type: "text", text: "[image: data:x]" }], isError: false },
   );
   assert.equal(mcpResultOf({ contentItems: [], success: false }).isError, true);
+  // An inline image (the browser side panel's screenshot) reaches the model as an image.
+  assert.deepEqual(mcpResultOf({ contentItems: [{ type: "inputImage", imageUrl: "data:image/png;base64,iVBORw0KGgo=" }, { type: "inputText", text: "Screenshot 10×10." }], success: true }).content, [
+    { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+    { type: "text", text: "Screenshot 10×10." },
+  ]);
+  assert.equal(mcpResultOf({ contentItems: [{ type: "inputImage", imageUrl: "data:image/svg+xml;base64,PHN2Zz4=" }] }).content[0].type, "text", "only raster images");
 });
 
 test("token usage: totals and the last model call, in the protocol's shape", async () => {
@@ -144,6 +150,98 @@ test("a steered message is reported to the client when the model takes it, not w
   assert.deepEqual(lines.filter((m) => m.method), [{ jsonrpc: "2.0", method: "steerDelivered", params: { sessionId: "s1", clientId: "c-42", text: "also this" } }]);
   client.destroy();
   handlers.dispose();
+});
+
+test("a steered image is admitted to a durable attachment before it reaches the inbox", async () => {
+  const { apply } = await import("./unieai-control.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { connect } = await import("node:net");
+  const { createInterface } = await import("node:readline");
+  const handlers = {};
+  const steered = [];
+  const admitted = [];
+  const ref = { attachmentId: "sha256:abc", mediaType: "image/png", bytes: 12, width: 1, height: 1 };
+  const agent = { id: "s1", session: { header: { id: "s1" } }, steer: (message) => steered.push(message) };
+  const socket = join(mkdtempSync(join(tmpdir(), "ctl-")), "c.sock");
+  apply(
+    {
+      on: (name, fn) => (handlers[name] = fn),
+      agents: { get: (id) => (id === "s1" ? agent : undefined) },
+      get: (name) => (name === "attachments" ? { admitPromptContent: async (parts) => (admitted.push(parts), parts.map((p) => (p.type === "image" ? { type: "image", attachment: ref } : p))) } : undefined),
+      logger: { warn() {}, info() {} },
+      effect: () => {},
+    },
+    { socket },
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  const client = connect(socket);
+  const lines = [];
+  createInterface({ input: client }).on("line", (line) => lines.push(JSON.parse(line)));
+  client.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "steer",
+      params: {
+        sessionId: "s1",
+        text: "look at this",
+        clientId: "c-1",
+        content: [{ type: "text", text: "look at this" }, { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }],
+      },
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(steered.length, 1);
+  assert.deepEqual(admitted[0], [{ type: "text", text: "look at this" }, { type: "image", mediaType: "image/png", data: "iVBORw0KGgo=" }]);
+  const image = steered[0].content.find((b) => b.type === "image");
+  assert.deepEqual(image, { type: "image", attachment: ref });
+  assert.equal("data" in image, false, "encoded bytes never reach the durable message");
+  assert.equal(steered[0].content.some((b) => b.type === "text" && b.text.startsWith("[Sent while you were working.")), true);
+  client.destroy();
+  handlers.dispose();
+});
+
+test("a steered image without an attachment store is refused before anything is queued", async () => {
+  const { apply } = await import("./unieai-control.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { connect } = await import("node:net");
+  const { createInterface } = await import("node:readline");
+  const handlers = {};
+  const steered = [];
+  const agent = { id: "s1", session: { header: { id: "s1" } }, steer: (message) => steered.push(message) };
+  const socket = join(mkdtempSync(join(tmpdir(), "ctl-")), "c.sock");
+  apply(
+    { on: (name, fn) => (handlers[name] = fn), agents: { get: (id) => (id === "s1" ? agent : undefined) }, logger: { warn() {}, info() {} }, effect: () => {} },
+    { socket },
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  const client = connect(socket);
+  const replies = [];
+  createInterface({ input: client }).on("line", (line) => replies.push(JSON.parse(line)));
+  client.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "steer",
+      params: { sessionId: "s1", text: "look", content: [{ type: "text", text: "look" }, { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }] },
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(steered.length, 0);
+  assert.match(replies.find((m) => m.id === 1)?.error?.message ?? "", /attachment service/);
+  client.destroy();
+  handlers.dispose();
+});
+
+test("steered content refuses a malformed image before the store is touched", async () => {
+  const { admitSteerContent } = await import("./unieai-control.mjs");
+  const ctx = { get: () => ({ admitPromptContent: async () => { throw new Error("must not be called"); } }) };
+  await assert.rejects(admitSteerContent(ctx, [{ type: "image", mimeType: "image/tiff", data: "AAAA" }]), /media type/);
+  await assert.rejects(admitSteerContent(ctx, [{ type: "image", mimeType: "image/png" }]), /encoded data/);
 });
 
 test("a billing refusal is not retried; other request failures go on to llm-retry", async () => {

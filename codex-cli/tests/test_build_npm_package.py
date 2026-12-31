@@ -140,6 +140,18 @@ class NpmPackageTest(unittest.TestCase):
             },
         )
 
+    def test_stage_agent_runtime_ships_the_browser_runtime(self) -> None:
+        # `unieai browser` runs bin/unieai-browser.mjs; the extension is
+        # installed in the browser on its own, so none ships here.
+        with tempfile.TemporaryDirectory() as temp:
+            # Raises on a staged module whose relative import was left out.
+            build_npm_package.stage_agent_runtime(Path(temp))
+            staged = Path(temp) / "agent-runtime"
+            self.assertTrue((staged / "bin" / "unieai-browser.mjs").is_file())
+            self.assertTrue((staged / "src" / "unieai-browser").is_dir())
+            self.assertFalse((staged / "browser-extension").exists())
+            self.assertEqual(sorted(staged.rglob("*.test.mjs")), [])
+
     def test_pinned_lock_dependencies_pins_the_real_lockfile(self) -> None:
         pins = build_npm_package.pinned_lock_dependencies()
         self.assertIn("@unieai/rabi", pins)

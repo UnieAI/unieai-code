@@ -132,7 +132,7 @@ function rewriteSessionLog(path) {
 }
 
 /** Files Rabi or uac write afresh on every start; the old copies are not kept. */
-const REGENERATED = /^(settings\.yaml(\..*)?|\.credentials\.yaml|uac(\.[a-z]+)?\.patch\.yml)$/;
+const REGENERATED = /^(settings\.yaml(\..*)?|\.credentials\.yaml|uac(\.[A-Za-z0-9._-]+)?\.patch\.yml)$/;
 /**
  * An old server's rabi control socket: the app-server socket's name with
  * `.<pid>[.<mode>].dsh.sock` in place of `.sock` (app-server.4242.dsh.sock).
@@ -168,7 +168,7 @@ export function legacyServerPids(uacDir, { socketDirs = [] } = {}) {
   };
   try {
     for (const name of readdirSync(legacy)) {
-      if (/^uac(\.[a-z]+)?\.patch\.yml$/.test(name)) collect(readFileSync(join(legacy, name), "utf8"));
+      if (/^uac(\.[A-Za-z0-9._-]+)?\.patch\.yml$/.test(name)) collect(readFileSync(join(legacy, name), "utf8"));
     }
   } catch {}
   for (const dir of new Set([uacDir, ...socketDirs])) {

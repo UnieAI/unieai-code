@@ -20,10 +20,11 @@
  *   `todo_write` while items are unfinished, the list is shown once as a
  *   reminder, so a long turn does not lose its plan.
  */
-import { pluginNotice, positiveInt, shortHash } from "./unieai-loop-common.mjs";
+import { isLiveAgent, pluginNotice, positiveInt, shortHash } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-todo-guard";
+export const inject = ["agents"];
 
 export const DEFAULTS = Object.freeze({ maxStopNudges: 2, staleSteps: 20 });
 
@@ -118,6 +119,7 @@ export function apply(ctx, rawConfig = {}) {
     const fingerprint = shortHash(JSON.stringify(plan.todos));
     if (state.stopNudges >= maxStopNudges || state.seenLists.has(fingerprint)) return;
     if (landing(agent, turn)) return;
+    if (!isLiveAgent(ctx, agent)) return;
     state.seenLists.add(fingerprint);
     state.stopNudges += 1;
     ctx.logger.info(`${name}: turn ${turn} stopping with ${open.length} open todo(s); review ${state.stopNudges}/${maxStopNudges}`);

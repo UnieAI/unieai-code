@@ -29,6 +29,7 @@ import { createThreadClients } from "./unieai-thread-clients.mjs";
 import { recordLiveItem, liveItems } from "./unieai-live-turn.mjs";
 import { createRemoteBridge } from "./unieai-remote-bridge.mjs";
 import { describeTurnError } from "../unieai-billing.mjs";
+import { threadMcpOverrides } from "../unieai-rabi/unieai-mcp-servers.mjs";
 
 /** Thread clients whose item notifications also build the running turn (unieai-live-turn.mjs). */
 function withLiveTurn(connection, getThread) {
@@ -355,11 +356,12 @@ export function createHandlers({
         ? { type: PROTOCOL_SANDBOX["danger-full-access"] }
         : { type: "workspaceWrite", networkAccess: true };
 
-  /** The named profile in force: the client's own when it asked for one. */
-  const permissionProfileShape = (t) => ({
-    id: t.permissionProfile ?? (sandboxMode === "readOnly" || t.readOnly ? ":read-only" : ":workspace-write"),
-    extends: null,
-  });
+  /** The named profile in force: the client's own when it asked for one, else
+   * the built-in the thread's sandbox names. */
+  const permissionProfileShape = (t) => {
+    const sandbox = t.permissions?.sandbox ?? (t.readOnly || sandboxMode === "readOnly" ? "read-only" : sandboxMode === "dangerFullAccess" ? "danger-full-access" : "workspace-write");
+    return { id: t.permissionProfile ?? (sandbox === "read-only" ? ":read-only" : sandbox === "danger-full-access" ? ":danger-full-access" : ":workspace-write"), extends: null };
+  };
 
   /**
    * The thread as the protocol's ThreadSettings, for `thread/settings/updated`.
@@ -616,15 +618,28 @@ export function createHandlers({
    * Start a turn with the messages a running turn refused (see turn/steer).
    * Their client ids are kept, so each one stops being pending in the client.
    */
-  const sendQueuedInput = (thread) => {
+  const sendQueuedInput = async (thread) => {
+    if (thread.activeTurn || thread.startingTurn) return;
     const queued = thread.queuedInput ?? [];
+    if (!queued.length) return;
     thread.queuedInput = [];
-    if (!queued.length || thread.activeTurn) return;
     const text = queued.map((entry) => entry.text).join("\n\n");
     const images = queued.flatMap((entry) => entry.images ?? []);
     const turn = beginTurn(thread);
     for (const entry of queued) emitUserMessage(thread, entry.text, entry.clientId);
-    runSend(thread, turn, { text, shown: text, images });
+    try {
+      const modelChanged = await applySettings(thread, {}, { checkModel: true });
+      ensureEngine(thread, null);
+      if (modelChanged) {
+        thread.connection.emit("thread/settings/updated", {
+          threadId: thread.id,
+          threadSettings: threadSettings(thread),
+        });
+      }
+      runSend(thread, turn, { text, shown: text, images });
+    } catch (error) {
+      turn.finish({ error });
+    }
   };
 
   /**
@@ -731,6 +746,7 @@ export function createHandlers({
       ids: () => ({ threadId: thread.id, turnId: thread.activeTurn?.id ?? null }),
       newItemId,
       clientTools: () => thread.clientTools ?? null,
+      mcpOverrides: () => thread.mcpOverrides ?? null,
       oneShot: Boolean(thread.oneShot),
       mode: thread.mode ?? null,
       permissions: () => thread.permissions ?? null,
@@ -824,9 +840,12 @@ export function createHandlers({
    * the thread (so a resumed thread has them) and handed to its engine,
    * which applies them from the next step on.
    */
-  const applySettings = async (thread, params) => {
+  const applySettings = async (thread, params, { checkModel = false, allowUnavailable = false } = {}) => {
     const changed = (value, current) => (typeof value === "string" && value && value !== current ? value : null);
-    const model = changed(resolveModel(params?.model), thread.model);
+    const requested = params?.model ?? (checkModel ? thread.model : null);
+    const model = changed(requested ? await resolveModel(requested, thread.modelProvider, {
+      requireAvailable: !allowUnavailable,
+    }) : null, thread.model);
     const effort = changed(params?.effort, thread.effort);
     const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, value]) => value));
     const permissions = { ...thread.permissions, ...wanted };
@@ -835,13 +854,25 @@ export function createHandlers({
     // is what the client matches against to see its change took effect.
     const profile = typeof params?.permissions === "string" ? params.permissions : null;
     const profileChanged = profile !== null && profile !== thread.permissionProfile;
-    if (profileChanged) thread.permissionProfile = profile;
     if (!model && !effort && !permissionsChanged && !profileChanged) return;
+    const previous = {
+      model: thread.model,
+      effort: thread.effort,
+      permissions: thread.permissions,
+      permissionProfile: thread.permissionProfile,
+    };
+    if (profileChanged) thread.permissionProfile = profile;
     if (model) thread.model = model;
     if (effort) thread.effort = effort;
     if (permissionsChanged) thread.permissions = permissions;
+    try {
+      await thread.engine?.configure?.({ model, effort, permissions: permissionsChanged });
+    } catch (error) {
+      Object.assign(thread, previous);
+      throw error;
+    }
     persist(thread);
-    await thread.engine?.configure?.({ model, effort, permissions: permissionsChanged });
+    return Boolean(model);
   };
 
   /**
@@ -861,7 +892,7 @@ export function createHandlers({
   const keepMeta = (meta, turnIds) => Object.fromEntries(turnIds.filter((id) => meta?.[id]).map((id) => [id, meta[id]]));
 
   const requireIdle = (thread, what) => {
-    if (thread.activeTurn) {
+    if (thread.activeTurn || thread.startingTurn) {
       throw new RpcError(RPC.INVALID_REQUEST, `cannot ${what} while a turn is running`);
     }
   };
@@ -1034,15 +1065,33 @@ export function createHandlers({
    * `initialTurnsPage` asks for its first page in the same answer.
    */
   /** A resumed session takes the -s / -a the launch resuming it named; the rest stays the thread's own. */
-  const resumeWith = (thread, params) => {
-    const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
-    if (Object.keys(wanted).length) thread.permissions = { ...thread.permissions, ...wanted };
+  const resumeWith = async (thread, params) => {
+    // A one-shot thread has no execution environment to configure.
+    const wanted = thread.oneShot ? {} : Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
+    const permissions = { ...thread.permissions, ...wanted };
+    const permissionsChanged = JSON.stringify(permissions) !== JSON.stringify(thread.permissions ?? {});
+    if (permissionsChanged) thread.permissions = permissions;
+    // A named profile the client resumed with is the one in force, as at
+    // thread/start: without it the answer said dangerFullAccess while
+    // activePermissionProfile still named the previous profile, and the TUI
+    // never matched the change it asked for.
+    // A `-s` without a named profile leaves no profile to name: clear the
+    // stale one so the answer is derived from the sandbox in force.
+    const profile = typeof params?.permissions === "string" ? params.permissions : params?.sandbox != null ? null : thread.permissionProfile;
+    const profileChanged = profile !== (thread.permissionProfile ?? null);
+    if (profileChanged) thread.permissionProfile = profile;
     // The TUI sends an effort only when the launch chose one over the thread's.
-    const effort = requestedEffort(params);
-    if (effort && effort !== thread.effort) {
+    // A one-shot thread does not think, as at thread/start.
+    const effort = thread.oneShot ? null : requestedEffort(params);
+    const effortChanged = Boolean(effort) && effort !== thread.effort;
+    if (effortChanged) {
       thread.effort = effort;
+    }
+    if (effortChanged || permissionsChanged || profileChanged) {
       persist(thread);
-      void thread.engine?.configure?.({ effort });
+      // An engine already live keeps the session it opened, so a resumed -s/-a
+      // has to reach it or the thread goes on asking/confined as before.
+      await thread.engine?.configure?.({ effort: effortChanged ? effort : null, permissions: permissionsChanged });
     }
   };
 
@@ -1082,23 +1131,38 @@ export function createHandlers({
     // meaningless "unknown variant" error. Absorb it here.
     async initialized() { return null; },
 
-    async initialize(params) {
+    async initialize(params, ctx) {
       // What the client says it supports shapes what we may send it. Ignoring it
       // meant answering every client identically, including ones that had opted
       // OUT of notifications we then sent anyway.
       clientCapabilities = params?.capabilities ?? null;
+      // A client that only watches threads started elsewhere (the browser side
+      // panel) must never become their driver: resuming a thread to see it, or
+      // answering its approvals, would otherwise take the client tools away
+      // from the terminal that hosts them (unieai-thread-clients.mjs).
+      const watchOnly = Boolean(ctx) && params?.capabilities?.unieaiWatchOnly === true;
+      if (watchOnly) ctx.watchOnly = true;
       return {
         userAgent: userAgent(version),
         codexHome,
         platformFamily: process.platform === "win32" ? "windows" : "unix",
         platformOs: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
+        // Whether this connection is watch-only. A server from before the
+        // capability ignores it and omits the field, and there resuming an
+        // idle thread would make the client its driver, so the browser
+        // relay watches nothing unless this says true.
+        unieaiWatchOnly: watchOnly,
+        // thread/start `config` may override `mcp_servers` for that thread, and
+        // an image a client tool returns reaches the model as an image.
+        unieaiThreadConfig: ["mcp_servers"],
+        unieaiClientToolImages: true,
       };
     },
 
     async "thread/start"(params, ctx) {
       const thread = newThread({
         cwd: params?.cwd || process.cwd(),
-        model: resolveModel(params?.model),
+        model: await resolveModel(params?.model ?? defaultModel, params?.modelProvider ?? defaultProvider),
         modelProvider: params?.modelProvider,
         ephemeral: params?.ephemeral ?? false,
         mode: threadMode(),
@@ -1130,6 +1194,9 @@ export function createHandlers({
       // Tools the client hosts (TUI task tools, cross-session messaging); the
       // engine offers them to the model and calls back with item/tool/call.
       thread.clientTools = Array.isArray(params?.dynamicTools) ? params.dynamicTools : null;
+      // Per-thread `mcp_servers` overrides from `config` (dotted keys, as
+      // upstream codex takes them); read by the engine when its session opens.
+      thread.mcpOverrides = threadMcpOverrides(params?.config);
       threads.set(thread.id, thread);
       persist(thread);
       const response = sessionResponse(thread, params);
@@ -1163,6 +1230,7 @@ export function createHandlers({
       const thread = getThread(params?.threadId);
       const command = String(params?.command ?? "").trim();
       if (!command) throw new RpcError(RPC.INVALID_PARAMS, "thread/shellCommand needs a command");
+      if (thread.startingTurn) throw new RpcError(RPC.INVALID_REQUEST, "cannot run a shell command while a turn is starting");
       thread.connection.attach(ctx, { drive: true });
       const own = thread.activeTurn ? null : beginTurn(thread);
       // A turn of its own has nothing in the engine's history.
@@ -1230,9 +1298,23 @@ export function createHandlers({
       // TUI that started the thread answered for whatever session that TUI
       // showed later, or not at all).
       thread.connection.attach(ctx, { drive: "claim" });
-      ensureEngine(thread, ctx);
       // Every turn/start carries the client's current model and permissions.
-      await applySettings(thread, params);
+      // Resolve against the current catalog before opening/configuring the
+      // engine, and tell the TUI when a retired model was replaced.
+      thread.startingTurn = true;
+      try {
+        const modelChanged = await applySettings(thread, params, { checkModel: true });
+        if (thread.activeTurn) throw new RpcError(RPC.INVALID_REQUEST, "cannot start a turn while a turn is running");
+        ensureEngine(thread, ctx);
+        if (modelChanged) {
+          thread.connection.emit("thread/settings/updated", {
+            threadId: thread.id,
+            threadSettings: threadSettings(thread),
+          });
+        }
+      } finally {
+        thread.startingTurn = false;
+      }
       const turn = beginTurn(thread, { userText: text, clientId: params?.clientUserMessageId ?? null });
       // The user's `!` commands since the last turn go to the model with it.
       const notes = thread.shellNotes ?? [];
@@ -1259,11 +1341,10 @@ export function createHandlers({
       // session with it. Send it as a turn of its own instead: that is where
       // it was headed anyway once the running turn finished.
       if (!turn) {
-        // Steering can be the first thing a resumed thread is asked to do, so
-        // the engine may not exist yet; turn/start would have made it here.
-        ensureEngine(thread, ctx);
+        // Steering can arrive during the catalog refresh of a new turn.
+        // Keep it queued until that turn finishes.
         thread.queuedInput = [...(thread.queuedInput ?? []), { text, clientId, images }];
-        sendQueuedInput(thread);
+        await sendQueuedInput(thread);
         return { turnId: thread.activeTurn?.id ?? thread.turnIds.at(-1) ?? "" };
       }
       if (params?.expectedTurnId && params.expectedTurnId !== turn.id) {
@@ -1407,7 +1488,8 @@ export function createHandlers({
       const child = subagentThread(params?.threadId);
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
-      resumeWith(thread, params);
+      await resumeWith(thread, params);
+      if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     },
@@ -1583,7 +1665,8 @@ export function createHandlers({
       if (child) return sessionResponse(child, params, await subagents.turns(subagents.get(child.id)));
       const thread = threads.get(params?.threadId);
       if (!thread) throw new RpcError(RPC.METHOD_NOT_FOUND, "thread/resume is not supported by this engine");
-      resumeWith(thread, params);
+      await resumeWith(thread, params);
+      if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     };

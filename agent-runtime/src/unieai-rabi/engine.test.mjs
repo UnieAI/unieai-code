@@ -15,7 +15,7 @@ import {
   historyTurn,
   newSessionWhenRoutesReady,
 } from "./engine.mjs";
-import { configuredUacMode, parseUacMode, permissionMode, pickDefaultModel, renderCredentials, renderPatch, renderSettings, selectPlugins } from "./config.mjs";
+import { configuredUacMode, parseUacMode, permissionMode, pickDefaultModel, replacementModel, renderCredentials, renderPatch, renderSettings, selectPlugins } from "./config.mjs";
 
 /** A fake agent: `script(request, agent)` answers each client request. */
 function fakeAgent(script) {
@@ -299,9 +299,67 @@ test("helpers: args, diffs, model options, config rendering", () => {
   assert.equal(pickDefaultModel({ configured: "GLM-5.2", listed: ["B", "C"] }), "B");
   assert.equal(pickDefaultModel({ configured: "C", listed: ["B", "C"] }), "C");
   assert.equal(pickDefaultModel({ configured: "C", listed: [] }), "C");
+  assert.equal(pickDefaultModel({
+    configured: "UNAI-DeepSeek-V4.1-Flash-1017",
+    listed: ["Qwen", "UNAI-DeepSeek-V4.1-Flash"],
+  }), "UNAI-DeepSeek-V4.1-Flash");
+  assert.equal(replacementModel("UNAI-DeepSeek-V4.1-Flash-1017", ["Qwen"]), null);
+  assert.equal(replacementModel("UNAI-DeepSeek-V4.1-Flash-1017", ["UNAI-DeepSeek-V4.1-Flash-1017", "UNAI-DeepSeek-V4.1-Flash"]), "UNAI-DeepSeek-V4.1-Flash-1017");
 
   assert.equal(permissionMode("readOnly"), "read-only");
   assert.equal(permissionMode(undefined), "workspace-write");
+});
+
+test("a renamed gateway model is selected even when ACP initially advertises the retired model", async () => {
+  const stable = "UNAI-DeepSeek-V4.1-Flash";
+  const retired = `${stable}-1017`;
+  const option = (id) => JSON.stringify(["unieai", id]);
+  const options = (id) => [{ id: "model", type: "select", currentValue: option(id), options: [{ value: option(id), name: id }] }];
+  let selected = retired;
+  const { client } = fakeAgent(async ({ method, params }) => {
+    if (method === "session/new") return { sessionId: "s1", configOptions: options(retired) };
+    if (method === "session/set_config_option") {
+      assert.equal(params.value, option(stable));
+      selected = stable;
+      return { configOptions: options(stable) };
+    }
+    if (method === "session/prompt") {
+      assert.equal(selected, stable);
+      return { stopReason: "end_turn" };
+    }
+    return {};
+  });
+  const engine = createRabiEngine({ host: createRabiHost({ connect: async () => client }), workspace: "/w", model: stable });
+  await engine.send("hi");
+  assert.equal(selected, stable);
+});
+
+test("a failed model selection after resume never starts a new conversation", async () => {
+  let selected = "GLM-5.2";
+  let attempts = 0;
+  const selectedOptions = () => MODEL_OPTIONS.map((entry) => ({
+    ...entry, currentValue: JSON.stringify(["unieai", selected]),
+  }));
+  const { client, calls } = fakeAgent(async ({ method, params }) => {
+    if (method === "session/resume") return { sessionId: "previous", configOptions: selectedOptions() };
+    if (method === "session/set_config_option") {
+      if (++attempts === 1) throw new Error("model registration not ready");
+      selected = JSON.parse(params.value)[1];
+      return { configOptions: selectedOptions() };
+    }
+    if (method === "session/prompt") {
+      assert.equal(params.sessionId, "previous");
+      assert.equal(selected, "MiniMax-M2");
+      return { stopReason: "end_turn" };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  const engine = createRabiEngine({ host: createRabiHost({ connect: async () => client }), workspace: "/w", model: "MiniMax-M2", resumeState: { sessionId: "previous" } });
+  await assert.rejects(engine.send("first"));
+  await engine.send("retry");
+  assert.equal(engine.sessionId, "previous");
+  assert.equal(calls.filter(({ method }) => method === "session/new").length, 0);
+  assert.equal(attempts, 2);
 });
 
 test("session/new is retried while rabi is still registering providers", async () => {
@@ -993,4 +1051,59 @@ test("an approval card shows the line to run, not the call's JSON", () => {
   assert.match(mcp, /^mcp__space__create_rows \{/);
   assert.match(mcp, /"db": "x"/);
   assert.equal(approvalDetail("ping", {}, {}), "ping");
+});
+
+test("each uac server writes its own patch, named by its control socket", async () => {
+  // Two servers can share one rabi home (same ~/.unieai, two app-server
+  // sockets); a shared uac.patch.yml let the later server overwrite the
+  // earlier one's control socket, so a restarted rabi listened somewhere
+  // nobody dialed and every turn/steer hung on ECONNREFUSED.
+  const { patchName } = await import("./config.mjs");
+  const a = patchName("/Users/pascal/.unieai/uac/app-server.64846.rabi.sock");
+  const b = patchName("/Users/pascal/unieai/starhop-scratch/uac-games.62073.rabi.sock");
+  assert.equal(a, "uac.app-server.64846.rabi.patch.yml");
+  assert.equal(b, "uac.uac-games.62073.rabi.patch.yml");
+  assert.notEqual(a, b);
+  assert.equal(patchName(null), "uac.patch.yml");
+  assert.equal(patchName("/x/app-server.5.rabi.sock", "minimal"), "uac.app-server.5.rabi.minimal.patch.yml");
+  // A Windows named pipe is not a path.
+  assert.equal(patchName("\\\\.\\pipe\\unieai-abc123"), "uac.unieai-abc123.patch.yml");
+  assert.doesNotMatch(patchName("\\\\.\\pipe\\unieai-abc123"), /[\\/]/);
+});
+
+test("UNIEAI_RABI_PATCH is an extra layer over the generated patch", async () => {
+  const { rabiCommand } = await import("./config.mjs");
+  const env = { UNIEAI_RABI_BIN: "/usr/local/bin/rabi", UNIEAI_RABI_PATCH: "/tmp/extra.yml" };
+  const { args } = rabiCommand(env, { patch: "/home/uac.app-server.1.rabi.patch.yml" });
+  // `--patch` is repeatable and later layers win: the user's overlay comes last.
+  assert.deepEqual(args, ["--profile", "acp", "--patch", "/home/uac.app-server.1.rabi.patch.yml", "--patch", "/tmp/extra.yml"]);
+  assert.deepEqual(rabiCommand(env).args, ["--profile", "acp", "--patch", "/tmp/extra.yml"], "without a generated patch the user's is the only one");
+  assert.deepEqual(rabiCommand({ UNIEAI_RABI_BIN: "/usr/local/bin/rabi" }, { patch: "/p.yml" }).args, ["--profile", "acp", "--patch", "/p.yml"]);
+});
+
+test("the generated patch is private, and a set UNIEAI_RABI_PATCH overlays it", async () => {
+  const { prepareRabi, patchName } = await import("./config.mjs");
+  const { mkdtempSync, statSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "uac-patch-"));
+  writeFileSync(
+    join(home, "unieai.json"),
+    JSON.stringify({ studio_url: "https://studio.example", gateway_base_url: "https://gw.example/v1", gateway_api_key: "sk-gw", available_models: [{ id: "DeepSeek-V4-Flash" }] }),
+  );
+  const saved = process.env.UNIEAI_HOME;
+  process.env.UNIEAI_HOME = home;
+  try {
+    const controlSocket = "/tmp/uac.4242.rabi.sock";
+    const env = { RABI_HOME: join(home, "rabi-home"), UNIEAI_RABI_BIN: "/usr/local/bin/rabi", UNIEAI_RABI_PATCH: "/tmp/extra.yml" };
+    const rabi = prepareRabi({ env, controlSocket });
+    const patchPath = join(env.RABI_HOME, patchName(controlSocket));
+    assert.equal(statSync(patchPath).mode & 0o777, 0o600, "the patch carries the control socket and is private");
+    assert.deepEqual(rabi.args.slice(0, 5), ["--profile", "acp", "--patch", patchPath, "--patch"]);
+    assert.equal(rabi.args[5], "/tmp/extra.yml");
+    assert.equal(rabi.env.UNIEAI_RABI_PATCH, "/tmp/extra.yml");
+  } finally {
+    if (saved === undefined) delete process.env.UNIEAI_HOME;
+    else process.env.UNIEAI_HOME = saved;
+  }
 });

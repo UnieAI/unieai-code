@@ -14,7 +14,9 @@
  * Environment:
  *   UNIEAI_RABI_BIN    rabi's bin.js or executable (default: the pinned
  *                      @unieai/rabi dependency, then `rabi` on PATH)
- *   UNIEAI_RABI_PATCH  extra cordis patch for rabi (default: generated)
+ *   UNIEAI_RABI_PATCH  extra cordis patch layer for rabi (applied after the
+ *                      patch generated per this server's control socket
+ *                      under the rabi home)
  *   UNIEAI_MODEL       default model (default: config.toml `model`)
  *   UNIEAI_SANDBOX     read-only | workspace-write | danger-full-access
  *   RABI_HOME          rabi's home (default: $CODEX_HOME/uac/rabi-home)
@@ -41,6 +43,8 @@ import {
   loadSelfHostedProviders,
   localProviderBaseUrl,
   prepareRabi,
+  replacementModel,
+  resolveRabiEntitledModel,
   routeModel,
   selfHostedKey,
   selfHostedKeyEnv,
@@ -48,11 +52,11 @@ import {
 } from "../src/unieai-rabi/config.mjs";
 import { createRabiEngine, createRabiHost } from "../src/unieai-rabi/engine.mjs";
 import { loadCredentials } from "../src/config.mjs";
-import { acpMcpServers, attachOAuthTokens, sessionMcpServers, storedOAuthAccessToken, studioMcpServer } from "../src/unieai-rabi/unieai-mcp-servers.mjs";
+import { acpMcpServers, applyMcpOverrides, attachOAuthTokens, sessionMcpServers, storedOAuthAccessToken, studioMcpServer, withBrowserThread } from "../src/unieai-rabi/unieai-mcp-servers.mjs";
 import { codexTokenSource, createMcpAuthProxy } from "../src/unieai-rabi/unieai-mcp-auth-proxy.mjs";
 import { agentFailureReason } from "../src/unieai-rabi/acp-client.mjs";
 import { createOneShotEngine, createOneShotModel } from "../src/unieai-rabi/unieai-oneshot.mjs";
-import { claimServer } from "../src/unieai-rabi/unieai-server-lock.mjs";
+import { claimServer, controlSocketPid } from "../src/unieai-rabi/unieai-server-lock.mjs";
 import { IS_WINDOWS, nodeSocketEndpoint } from "../src/app-server/unieai-local-endpoint.mjs";
 import { adoptLegacyEnv } from "../src/unieai-rabi/rabi-legacy.mjs";
 
@@ -118,10 +122,10 @@ process.once("exit", claimed.release);
 const controlSocketPathFor = (mode) =>
   appSocket.replace(/(\.sock)?$/, mode === "standard" ? `.${process.pid}.rabi.sock` : `.${process.pid}.${mode}.rabi.sock`);
 const controlSocketFor = (mode) => nodeSocketEndpoint(controlSocketPathFor(mode));
-removeStaleControlSockets(dirname(appSocket));
+removeStaleControlSockets(dirname(appSocket), appSocket);
 
-/** Control sockets of uac servers that are no longer running. */
-function removeStaleControlSockets(dir) {
+/** Control sockets of uac servers at `appSocket` that are no longer running. */
+function removeStaleControlSockets(dir, socket) {
   let names = [];
   try {
     names = readdirSync(dir);
@@ -129,7 +133,7 @@ function removeStaleControlSockets(dir) {
     return;
   }
   for (const name of names) {
-    const pid = Number(/^app-server\.(\d+)\..*rabi\.sock$/.exec(name)?.[1]);
+    const pid = controlSocketPid(name, socket);
     if (!pid || pid === process.pid) continue;
     try {
       process.kill(pid, 0);
@@ -318,36 +322,62 @@ await launchAppServer({
   // What this account can actually run: a model it does not offer (a config
   // written for another account — Studio's ids differ from Rabi's) becomes
   // its default, so the client shows the model the turns run on.
-  resolveModel: (model) => {
-    if (!model) return model;
+  resolveModel: async (model, provider, refreshCatalog, { requireAvailable = false } = {}) => {
+    if (provider && provider !== "unieai") return model;
+    // The Rust catalog owns syncing the saved Rabi entitlements. Reuse it
+    // before a turn, even when nobody has opened /model in this TUI.
+    const accountId = loadCredentials().accountId;
+    const rabiLogin = accountId.startsWith("rabi|");
+    const selfHosted = model && routeModel(model, loadSelfHostedProviders()).server;
+    if (rabiLogin && !selfHosted) {
+      await refreshCatalog().catch((error) => log("[rabi] model refresh:", error.message));
+      if (loadCredentials().accountId !== accountId) throw new Error("UnieAI account changed. Reopen UnieAI Code.");
+    }
+    let account;
     try {
-      const account = writeAccount();
-      if (account.models.includes(model)) return model;
-      log(`[rabi] this account does not offer "${model}"; using ${account.defaultModel}`);
-      return account.defaultModel;
-    } catch {
+      account = writeAccount();
+    } catch (error) {
+      if (rabiLogin) throw error;
       return model;
     }
+    // The generated settings can also declare an explicit local default.
+    // For a Rabi login, only advertised gateway ids and configured local
+    // models are eligible; an empty entitlement list must stay empty.
+    const listed = rabiLogin
+      ? [
+          ...loadCredentials().models.map((entry) => entry.id),
+          ...account.selfHosted.flatMap((server) => server.models.map((entry) => `${server.id}/${entry.id}`)),
+        ]
+      : account.models;
+    const chosen = rabiLogin
+      ? resolveRabiEntitledModel(model, listed, requireAvailable)
+      : replacementModel(model, listed) ?? account.defaultModel;
+    if (model && model !== chosen) log(`[rabi] this account does not offer "${model}"; using ${chosen}`);
+    return chosen;
   },
-  buildEngine: ({ cwd, model, modelProvider, sandboxMode: _mode, oneShot, variant, readConfig, probeMcpServer, ...callbacks }) => {
+  buildEngine: ({ cwd, model, modelProvider, sandboxMode: _mode, oneShot, variant, readConfig, probeMcpServer, threadId, mcpOverrides, ...callbacks }) => {
     // The user's `[mcp_servers]` and Studio's (knowledge bases, SQL, skills),
     // read when each session opens so a config edit or new sign-in counts.
     const mcpServers = async () => {
       const { config } = (await readConfig?.()) ?? {};
-      const { servers: converted, skipped } = acpMcpServers(config?.mcp_servers);
+      // The thread's own `mcp_servers` overrides (thread/start `config`): the
+      // browser side panel turns a configured browser server off for a thread
+      // whose browser tools it hosts itself.
+      const configured = applyMcpOverrides(config?.mcp_servers, mcpOverrides?.() ?? null);
+      const { servers: converted, skipped } = acpMcpServers(configured);
       for (const reason of skipped) log("[rabi] MCP server skipped:", reason);
       // OAuth servers go through the auth proxy, which puts codex's current
       // token on every request and has the Rust side refresh it when due.
       const { servers, notes } = probeMcpServer
         ? await attachOAuthTokens(converted, {
-            configured: config?.mcp_servers,
+            configured,
             probe: probeMcpServer,
             readToken: (name, url) => storedOAuthAccessToken({ home: codexHome, name, url }),
             route: (server) => mcpAuthProxy(probeMcpServer).route(server),
           })
         : { servers: converted, notes: [] };
       for (const note of notes) log("[rabi] MCP server", note);
-      return sessionMcpServers({ configured: servers, studio: studioMcpServer(loadCredentials()) });
+      return sessionMcpServers({ configured: withBrowserThread(servers, threadId), studio: studioMcpServer(loadCredentials()) });
     };
     // The TUI re-synced unieai.json with Studio when it launched; carry that
     // into rabi's hot-reloaded settings before this thread picks a model.
@@ -364,7 +394,11 @@ await launchAppServer({
     if (ownServer && model && !model.startsWith(`${ownServer.id}/`)) model = `${ownServer.id}/${model}`;
     // Already resolved by `resolveModel` for threads the client started;
     // a stored thread's model is checked again here.
-    const chosen = model && account.models.includes(model) ? model : account.defaultModel;
+    // Preserve a retired Rabi selection while opening its history. The
+    // next user turn must resolve an entitled model before it can run.
+    const chosen = model && (loadCredentials().accountId.startsWith("rabi|") || account.models.includes(model))
+      ? model
+      : account.defaultModel;
     // The client's hidden structured turns (thread titles): one tool-less call.
     if (oneShot) return createOneShotEngine({ oneShot: oneShotModel, model: chosen, onText: callbacks.onText });
     // Where a model runs: a self-hosted server's `<server>/<model>`, else the gateway.

@@ -30,6 +30,28 @@ use codex_app_server_protocol::WindowsSandboxSetupMode;
 pub(super) const SHUTDOWN_FIRST_EXIT_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 2);
 
 impl App {
+    /// The revert is committed on the server, but this client could not rebuild the retained
+    /// transcript. Never accept input against the stale transcript and never exit the app:
+    /// drop the pending edit, tell the user, and ask for the thread to be reloaded.
+    pub(super) fn reload_after_revert_refresh_failure(
+        &mut self,
+        tui: &mut tui::Tui,
+        thread_id: ThreadId,
+        reason: &str,
+    ) {
+        self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
+        self.chat_widget.add_error_message(format!(
+            "History was reverted, but refreshing this session failed ({reason}). Reloading it; if the transcript still looks wrong, resume this session."
+        ));
+        // Reload must not be skipped as a same-thread no-op.
+        if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
+            channel.mark_replay_only();
+            channel.history_may_be_incomplete = true;
+        }
+        self.app_event_tx
+            .send(AppEvent::ResumeSessionByIdOrName(thread_id.to_string()));
+    }
+
     pub(super) fn finish_thread_input_drain(
         &mut self,
         tui: &mut tui::Tui,
@@ -1163,9 +1185,9 @@ impl App {
                     }
                 };
                 self.chat_widget.restore_user_message_to_composer(prompt.clone());
-                // Stop on any post-mutation failure: accepting input against the old displayed
-                // transcript would hide the fact that server history has already changed.
-                tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+                // The server has already mutated history. If the follow-up confirmation or refresh
+                // fails, the displayed transcript is stale: reload the thread instead of exiting.
+                let confirmed = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
                     while let Some(event) = app_server.next_event().await {
                         let is_reverted = event.backend_id == app_server.backend_id() && matches!(
                             &event.event,
@@ -1175,14 +1197,23 @@ impl App {
                         );
                         self.handle_backend_event(app_server, event).await;
                         if is_reverted {
-                            return Ok(());
+                            return Ok::<(), String>(());
                         }
                     }
-                    Err(color_eyre::eyre::eyre!("app-server disconnected"))
+                    Err("app-server disconnected".to_string())
                 }).await
-                    .wrap_err("history was reverted, but refreshing the session timed out; resume this session to reload it")??;
-                app_server.refresh_reverted_history(thread_id, &reverted, &mut retained_turns).await
-                    .wrap_err("history was reverted, but refreshing retained items failed; resume this session to reload it")?;
+                    .unwrap_or_else(|_| Err("timed out waiting for the revert confirmation".to_string()));
+                let refreshed = match confirmed {
+                    Ok(()) => app_server
+                        .refresh_reverted_history(thread_id, &reverted, &mut retained_turns)
+                        .await
+                        .map_err(|err| format!("{err:#}")),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = refreshed {
+                    self.reload_after_revert_refresh_failure(tui, thread_id, &err);
+                    return Ok(AppRunControl::Continue);
+                }
                 // Preserve the widget and unrelated threads; only replace this replay store.
                 self.chat_widget.restore_thread_input_state(
                     /*input_state*/ None,

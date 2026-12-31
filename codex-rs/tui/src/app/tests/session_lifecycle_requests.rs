@@ -8783,3 +8783,285 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
     app_server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn refresh_reverted_history_reads_the_newest_page_without_a_cursor() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItem;
+    use codex_app_server_protocol::ThreadItemEntry;
+
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
+    // The Node app-server (Rabi engine) answers a revert with null cursors, naming the
+    // newest page rather than an empty history, so the retained prompt must still load.
+    let (revert, ()) = tokio::join!(
+        server.revert_thread(id, "discarded".into(), /*restore_files*/ false),
+        async {
+            let read = commands.recv().await.unwrap();
+            read.response
+                .send(Ok(Ok(serde_json::json!({
+                    "thread": thread,
+                    "itemsBackwardsCursor": null,
+                    "turnsBackwardsCursor": null,
+                }))))
+                .unwrap();
+        }
+    );
+    let revert = revert?;
+    let prompt = test_user_message("retained-prompt", "Keep me");
+    let reply = test_agent_message("retained-reply", "Kept");
+    let mut retained_turns = vec![test_turn(
+        "retained",
+        TurnStatus::Completed,
+        vec![prompt.clone(), reply.clone()],
+    )];
+    let entry = |payload: ThreadItemPayload| ThreadItemEntry {
+        turn_id: "retained".into(),
+        item: ThreadItem::untimed(payload),
+        output_deferred: false,
+        started_at_ms: None,
+        completed_at_ms: None,
+    };
+    let refresh = server.refresh_reverted_history(id, &revert, &mut retained_turns);
+    let serve = async {
+        let read = commands.recv().await.unwrap();
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected an item page request");
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected thread/items/list, got {request:?}");
+        };
+        assert_eq!(params.cursor, None);
+        read.response
+            .send(Ok(Ok(serde_json::json!({
+                "data": [entry(reply.clone()), entry(prompt.clone())],
+                "nextCursor": null,
+                "backwardsCursor": null,
+            }))))
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(refresh, serve);
+    refreshed?;
+    assert_eq!(
+        retained_turns[0]
+            .items
+            .iter()
+            .map(ThreadItem::id)
+            .collect::<Vec<_>>(),
+        vec!["retained-prompt", "retained-reply"]
+    );
+    drop(server);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_reverted_history_keeps_retained_items_when_the_window_is_wider() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItem;
+    use codex_app_server_protocol::ThreadItemEntry;
+
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
+    let (revert, ()) = tokio::join!(
+        server.revert_thread(id, "discarded".into(), /*restore_files*/ false),
+        async {
+            let read = commands.recv().await.unwrap();
+            read.response
+                .send(Ok(Ok(serde_json::json!({
+                    "thread": thread,
+                    "itemsBackwardsCursor": null,
+                    "turnsBackwardsCursor": null,
+                }))))
+                .unwrap();
+        }
+    );
+    let revert = revert?;
+    // The displayed turn has two prompts, but only the edited prompt was persisted; a
+    // live notification for the first prompt never reached the server's history.
+    let stale_prompt = test_user_message("live-only-prompt", "Not saved");
+    let prompt = test_user_message("retained-prompt", "Keep me");
+    let reply = test_agent_message("retained-reply", "Kept");
+    let mut retained_turns = vec![test_turn(
+        "retained",
+        TurnStatus::Completed,
+        vec![stale_prompt, prompt.clone(), reply.clone()],
+    )];
+    let entry = |payload: ThreadItemPayload| ThreadItemEntry {
+        turn_id: "retained".into(),
+        item: ThreadItem::untimed(payload),
+        output_deferred: false,
+        started_at_ms: None,
+        completed_at_ms: None,
+    };
+    let refresh = server.refresh_reverted_history(id, &revert, &mut retained_turns);
+    let serve = async {
+        let read = commands.recv().await.unwrap();
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected an item page request");
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected thread/items/list, got {request:?}");
+        };
+        assert_eq!(params.cursor, None);
+        read.response
+            .send(Ok(Ok(serde_json::json!({
+                "data": [entry(reply.clone()), entry(prompt.clone())],
+                "nextCursor": null,
+                "backwardsCursor": null,
+            }))))
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(refresh, serve);
+    refreshed?;
+    assert_eq!(
+        retained_turns[0]
+            .items
+            .iter()
+            .map(ThreadItem::id)
+            .collect::<Vec<_>>(),
+        vec!["retained-prompt", "retained-reply"]
+    );
+    drop(server);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_reverted_history_rejects_mismatched_retained_prompts() -> Result<()> {
+    use crate::app::agents_overview::tests::overview_thread;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ThreadItem;
+    use codex_app_server_protocol::ThreadItemEntry;
+
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Current",
+        ThreadStatus::Idle,
+    );
+    let (revert, ()) = tokio::join!(
+        server.revert_thread(id, "discarded".into(), /*restore_files*/ false),
+        async {
+            let read = commands.recv().await.unwrap();
+            read.response
+                .send(Ok(Ok(serde_json::json!({
+                    "thread": thread,
+                    "itemsBackwardsCursor": null,
+                    "turnsBackwardsCursor": null,
+                }))))
+                .unwrap();
+        }
+    );
+    let revert = revert?;
+    let prompt = test_user_message("retained-prompt", "Keep me");
+    let other_prompt = test_user_message("other-prompt", "Replaced");
+    let mut retained_turns = vec![test_turn(
+        "retained",
+        TurnStatus::Completed,
+        vec![prompt.clone()],
+    )];
+    let entry = |payload: ThreadItemPayload| ThreadItemEntry {
+        turn_id: "retained".into(),
+        item: ThreadItem::untimed(payload),
+        output_deferred: false,
+        started_at_ms: None,
+        completed_at_ms: None,
+    };
+    let refresh = server.refresh_reverted_history(id, &revert, &mut retained_turns);
+    let serve = async {
+        let read = commands.recv().await.unwrap();
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected an item page request");
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected thread/items/list, got {request:?}");
+        };
+        assert_eq!(params.cursor, None);
+        read.response
+            .send(Ok(Ok(serde_json::json!({
+                "data": [entry(other_prompt.clone())],
+                "nextCursor": null,
+                "backwardsCursor": null,
+            }))))
+            .unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(refresh, serve);
+    let error = refreshed.expect_err("mismatched prompts must not be accepted");
+    assert!(
+        error
+            .to_string()
+            .contains("retained prompts no longer match the reverted thread")
+    );
+    drop(server);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revert_refresh_failure_reloads_the_thread_instead_of_exiting() -> Result<()> {
+    use crate::app::thread_events::ThreadEventAttachment;
+
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let id = ThreadId::new();
+    app.ensure_thread_channel(id);
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+
+    app.reload_after_revert_refresh_failure(&mut tui, id, "transport closed");
+
+    let channel = &app.threads.thread_event_channels[&id];
+    assert_eq!(channel.attachment(), ThreadEventAttachment::ReplayOnly);
+    assert!(channel.history_may_be_incomplete);
+    let mut requested_reload = false;
+    let mut error = None;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AppEvent::ResumeSessionByIdOrName(target) => {
+                assert_eq!(target, id.to_string());
+                requested_reload = true;
+            }
+            AppEvent::InsertHistoryCell(cell) => {
+                let text = lines_to_single_string(&cell.display_lines(/*width*/ 80));
+                if text.contains("transport closed") {
+                    error = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(requested_reload, "a stale transcript must be reloaded");
+    let error = error.expect("the failure must be shown to the user");
+    assert!(error.contains("History was reverted"));
+    Ok(())
+}

@@ -56,6 +56,25 @@ export function positiveInt(value, fallback) {
 }
 
 /**
+ * Whether `agent` is still the live agent of its id. A plugin that steers
+ * after an await (a completion check, a wait) or from an event that can
+ * arrive after teardown must ask: steering a disposed agent appends to a
+ * session outside its store and takes rabi down with a fatal load failure.
+ * A context without the registry answers "live", so unit tests that build
+ * one by hand keep steering; production injects `agents`.
+ */
+export function isLiveAgent(ctx, agent) {
+  if (!agent) return false;
+  const registry = ctx.agents;
+  if (!registry?.get) return true;
+  try {
+    return registry.get(agent.id) === agent;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The newest `assistant/message` event of `turn`, or null when the turn has
  * none yet. Scans back from the log head and stops at the turn's start.
  */

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHandlers, textOf, userAgent, startAppServer } from "./server.mjs";
+import { resolveRabiEntitledModel } from "../unieai-rabi/config.mjs";
 import { createDispatcher } from "./rpc.mjs";
 import { validateAgainstSchema } from "./schema-check.mjs";
 
@@ -42,6 +43,45 @@ test("initialize reports the platform and codex home", async () => {
   assert.equal(res.codexHome, "/home/u/.unieai");
   assert.ok(["unix", "windows"].includes(res.platformFamily));
   assert.match(res.userAgent, /9\.9\.9/);
+});
+
+test("initialize says that thread/start config may override mcp_servers, and that client tool images reach the model", async () => {
+  const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h", version: "9.9.9" });
+  const res = await h.initialize({}, {});
+  assert.deepEqual(res.unieaiThreadConfig, ["mcp_servers"]);
+  assert.equal(res.unieaiClientToolImages, true);
+});
+
+test("thread/start's mcp_servers overrides reach the engine and survive a restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uac-thread-config-"));
+  try {
+    const { createThreadStore } = await import("./unieai-thread-store.mjs");
+    let seen = null;
+    const factory = ({ mcpOverrides }) => ((seen = mcpOverrides), { send: async () => ({ text: "" }) });
+    const h = createHandlers({ createEngineFor: factory, codexHome: "/h", threadStore: createThreadStore(join(dir, "threads.json")) });
+    const ctx = { emit() {}, request: async () => ({}) };
+    const { thread } = await h["thread/start"]({ cwd: "/repo", config: { "mcp_servers.unieai_browser.enabled": false, model_reasoning_effort: "low" } }, ctx);
+    await h["turn/start"]({ threadId: thread.id, input: [{ type: "text", text: "hi" }] }, ctx);
+    assert.deepEqual(seen(), { unieai_browser: { enabled: false } });
+    const again = createHandlers({ createEngineFor: factory, codexHome: "/h", threadStore: createThreadStore(join(dir, "threads.json")) });
+    await again["turn/start"]({ threadId: thread.id, input: [{ type: "text", text: "again" }] }, ctx);
+    assert.deepEqual(seen(), { unieai_browser: { enabled: false } });
+    const plain = await h["thread/start"]({ cwd: "/repo" }, ctx);
+    await h["turn/start"]({ threadId: plain.thread.id, input: [{ type: "text", text: "x" }] }, ctx);
+    assert.equal(seen(), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("initialize says whether the connection is watch-only", async () => {
+  const h = createHandlers({ createEngineFor: () => ({}), codexHome: "/h", version: "9.9.9" });
+  const plain = {};
+  assert.equal((await h.initialize({}, plain)).unieaiWatchOnly, false);
+  const watcher = {};
+  assert.equal((await h.initialize({ capabilities: { unieaiWatchOnly: true } }, watcher)).unieaiWatchOnly, true);
+  assert.equal(watcher.watchOnly, true);
+  assert.equal((await h.initialize({ capabilities: { unieaiWatchOnly: "yes" } }, {})).unieaiWatchOnly, false);
 });
 
 test("a thread is created and readable here, not in the Rust process", async () => {
@@ -80,6 +120,94 @@ test("a turn answers immediately and reports progress as notifications", async (
   ]);
   assert.ok(methods.includes("turn/completed"), "the turn reports it finished");
   assert.equal(methods.at(-1), "thread/status/changed", "and the thread goes back to idle");
+});
+
+test("a reused thread resolves a renamed gateway model before its next turn", async () => {
+  const old = "UNAI-DeepSeek-V4.1-Flash-1017";
+  const stable = "UNAI-DeepSeek-V4.1-Flash";
+  let available = old;
+  const used = [];
+  const emitted = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: old,
+    resolveModel: async (model) => model === old ? available : model,
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => { if (changed) model = changed; },
+      send: async () => { used.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit: (method, params) => emitted.push([method, params]) };
+  const started = await h["thread/start"]({ model: old }, ctx);
+  await h["turn/start"]({ threadId: started.thread.id, input: "first" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  available = stable;
+  await h["turn/start"]({ threadId: started.thread.id, model: old, input: "second" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(used, [old, stable]);
+  assert.equal(emitted.find(([method]) => method === "thread/settings/updated")?.[1].threadSettings.model, stable);
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.model, stable);
+  const next = await h["thread/start"]({}, ctx);
+  assert.equal(next.model, stable, "a new window no longer inherits the daemon's retired default");
+});
+
+test("revoked selections do not silently start a different billed model", async () => {
+  let listed = ["old", "other"];
+  const calls = [];
+  const emitted = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: "old",
+    resolveModel: async (model, _provider, options) => resolveRabiEntitledModel(model, listed, options?.requireAvailable),
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => { if (changed) model = changed; },
+      send: async () => { calls.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit: (method, params) => emitted.push([method, params]) };
+  const { thread } = await h["thread/start"]({ model: "old" }, ctx);
+  listed = ["other"];
+  await assert.rejects(h["turn/start"]({ threadId: thread.id, input: "hello" }, ctx), /Open \/model/);
+  assert.deepEqual(calls, []);
+  const resumed = await h["thread/resume"]({ threadId: thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.model, "old", "the conversation retains the user's choice until they select another");
+  await h["turn/steer"]({ threadId: thread.id, input: "queued" }, ctx);
+  assert.deepEqual(calls, [], "idle steer cannot bypass the entitlement check");
+  assert.match(emitted.find(([method]) => method === "error")?.[1].error.message ?? "", /Open \/model/);
+  await h["thread/settings/update"]({ threadId: thread.id, model: "other" }, ctx);
+  await h["turn/start"]({ threadId: thread.id, input: "hello" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["other"]);
+});
+
+test("a model selection failure remains retryable after ACP reload catches up", async () => {
+  let listed = ["old"];
+  let changedAttempts = 0;
+  const calls = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: "old",
+    resolveModel: async (model) => model === "old" ? listed[0] : model,
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => {
+        if (++changedAttempts === 1) throw new Error("ACP catalog is not ready");
+        model = changed;
+      },
+      send: async () => { calls.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit() {} };
+  const { thread } = await h["thread/start"]({ model: "old" }, ctx);
+  await h["turn/start"]({ threadId: thread.id, input: "first" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  listed = ["new"];
+  await assert.rejects(h["turn/start"]({ threadId: thread.id, input: "second" }, ctx), /ACP catalog is not ready/);
+  assert.deepEqual(calls, ["old"]);
+  await h["turn/start"]({ threadId: thread.id, input: "retry" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(changedAttempts, 2);
+  assert.deepEqual(calls, ["old", "new"]);
 });
 
 test("the thread preview is the first thing the user asked", async () => {
@@ -882,4 +1010,52 @@ test("thread/start takes config.toml's effort from the config override, and repo
   assert.equal(raised.reasoningEffort, "max");
   const title = await h["thread/start"]({ cwd: "/repo", ephemeral: true, sandbox: "read-only", config: { model_reasoning_effort: "xhigh" } }, ctx);
   assert.equal(title.reasoningEffort, null, "a one-shot title thread does not think");
+});
+
+test("a resume that changes -s / -a names the profile in force and reaches a live engine", async () => {
+  const configured = [];
+  const h = createHandlers({
+    createEngineFor: () => ({ send: async () => ({}), configure: async (c) => configured.push(c) }),
+    codexHome: "/h",
+  });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", permissions: ":workspace", approvalPolicy: "on-request" }, ctx);
+  const id = started.thread.id;
+  await h["turn/start"]({ threadId: id, input: "hi" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const resumed = await h["thread/resume"]({ threadId: id, excludeTurns: true, permissions: ":danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" }, ctx);
+  assert.equal(resumed.sandbox.type, "dangerFullAccess");
+  assert.equal(resumed.approvalPolicy, "never");
+  assert.equal(resumed.activePermissionProfile.id, ":danger-full-access", "the profile named is the one reported");
+  assert.deepEqual(configured, [{ effort: null, permissions: true }], "a live engine is told to re-apply permissions");
+});
+
+test("a resumed profile survives a restart, even when the resume names only the profile", async () => {
+  const { createThreadStore } = await import("./unieai-thread-store.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "uac-profile-"));
+  const path = join(dir, "threads.json");
+  const ctx = { emit() {}, request: async () => ({}) };
+  const engine = () => ({ send: async () => ({}), configure: async () => {} });
+  const h1 = createHandlers({ createEngineFor: engine, codexHome: "/h", threadStore: createThreadStore(path) });
+  const started = await h1["thread/start"]({ cwd: "/repo", permissions: ":workspace", approvalPolicy: "on-request" }, ctx);
+  const id = started.thread.id;
+  await h1["turn/start"]({ threadId: id, input: "hi" }, ctx);
+  await new Promise((r) => setTimeout(r, 10));
+  await h1["thread/settings/update"]({ threadId: id, sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" }, ctx);
+  // The profile alone, no -s / -a: nothing in `wanted`, still a change.
+  const resumed = await h1["thread/resume"]({ threadId: id, excludeTurns: true, permissions: ":danger-full-access" }, ctx);
+  assert.equal(resumed.activePermissionProfile.id, ":danger-full-access");
+  const h2 = createHandlers({ createEngineFor: engine, codexHome: "/h", threadStore: createThreadStore(path) });
+  const again = await h2["thread/resume"]({ threadId: id, excludeTurns: true }, ctx);
+  assert.equal(again.activePermissionProfile.id, ":danger-full-access", "the profile it named is still its own after a restart");
+  assert.equal(again.approvalPolicy, "never");
+});
+
+test("a resume that names only -s reports the profile that sandbox is", async () => {
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async () => {} }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", permissions: ":danger-full-access", approvalPolicy: "never" }, ctx);
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true, sandbox: "read-only" }, ctx);
+  assert.equal(resumed.sandbox.type, "readOnly");
+  assert.equal(resumed.activePermissionProfile.id, ":read-only", "the sandbox in force is the one named");
 });
