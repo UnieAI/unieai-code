@@ -77,11 +77,12 @@ impl ToolExecutor<ToolInvocation> for SpawnPeerSessionHandler {
         Box::pin(async move {
             let ToolInvocation {
                 session,
-                turn,
+                step_context,
                 payload,
                 call_id,
                 ..
             } = invocation;
+            let turn = std::sync::Arc::clone(&step_context.turn);
             let arguments = function_arguments(payload)?;
             let args: SpawnPeerSessionArgs = parse_arguments(&arguments)?;
 

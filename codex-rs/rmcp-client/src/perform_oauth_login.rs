@@ -1582,6 +1582,7 @@ mod tests {
             Some(listener.local_addr()?.port()),
             /*callback_url*/ None,
             /*global_callback_url*/ None,
+            /*timeout_secs*/ None,
             http_client.clone(),
         )
         .await
@@ -1712,6 +1713,7 @@ mod tests {
                 /*callback_port*/ None,
                 /*callback_url*/ None,
                 /*global_callback_url*/ None,
+                /*timeout_secs*/ None,
                 Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
                     OutboundProxyPolicy::ReqwestDefault,
                 ))),
