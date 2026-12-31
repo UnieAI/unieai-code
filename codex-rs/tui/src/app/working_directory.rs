@@ -607,7 +607,7 @@ impl App {
                         provider
                             .as_deref()
                             .or(defaults.config.model_provider.as_deref())
-                            .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID),
+                            .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID),
                         config.model.as_deref().or(defaults.config.model.as_deref()),
                     )
                 });

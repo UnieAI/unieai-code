@@ -133,7 +133,7 @@ async fn startup_catalog_provider(
         .config
         .model_provider
         .as_deref()
-        .unwrap_or(OPENAI_PROVIDER_ID);
+        .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID);
     let definition = crate::app::server_provider(&defaults.config, id, cwd);
     Some((id.to_owned(), definition))
 }

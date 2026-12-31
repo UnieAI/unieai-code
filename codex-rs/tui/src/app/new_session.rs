@@ -43,7 +43,7 @@ pub(super) fn overlay_model_providers(
     let id = defaults
         .model_provider
         .as_deref()
-        .unwrap_or(codex_model_provider_info::OPENAI_PROVIDER_ID);
+        .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID);
     if is_reserved_model_provider_id(id)
         && config.model_providers.contains_key(id)
         && let Some(provider) = super::server_provider(defaults, id, &config.cwd)

@@ -491,7 +491,7 @@ impl ConfigManager {
         let provider = session
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
-            .unwrap_or(OPENAI_PROVIDER_ID);
+            .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID);
         let backend = session
             .requirements_toml()
             .chatgpt_base_url

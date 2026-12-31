@@ -799,7 +799,7 @@ impl App {
                     .config
                     .model_provider
                     .clone()
-                    .unwrap_or_else(|| codex_model_provider_info::OPENAI_PROVIDER_ID.to_owned())
+                    .unwrap_or_else(|| codex_model_provider_info::UNIEAI_PROVIDER_ID.to_owned())
             })
         });
         let launch_provider = launch_provider.unwrap_or_else(|| config.model_provider_id.clone());

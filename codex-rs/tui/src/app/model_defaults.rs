@@ -31,6 +31,7 @@ use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ReasoningEffort;
 use color_eyre::eyre::Result;
 use std::collections::HashMap;
+use toml::Value as TomlValue;
 
 pub(super) enum ModelSelectionScope {
     Session,
@@ -73,6 +74,29 @@ pub(crate) fn server_provider(
     Some(provider)
 }
 
+/// UnieAI's gateway and connected model APIs get their URL and key from the
+/// sign-in on this machine, not from `[model_providers]`, so the server has no
+/// connection to compare: the same provider ID is the same destination.
+fn connection_comes_from_sign_in(
+    id: &str,
+    server: &codex_app_server_protocol::Config,
+    picker_layers: &TomlValue,
+) -> bool {
+    if id == codex_model_provider_info::UNIEAI_PROVIDER_ID {
+        return true;
+    }
+    let on_server = server
+        .additional
+        .get("model_providers")
+        .and_then(|rows| rows.get(id))
+        .is_some();
+    let in_picker = picker_layers
+        .get("model_providers")
+        .and_then(|rows| rows.get(id))
+        .is_some();
+    !is_reserved_model_provider_id(id) && !on_server && !in_picker
+}
+
 fn picker_matches_saved_provider(
     picker: &Config,
     current: &codex_app_server_protocol::Config,
@@ -85,12 +109,16 @@ fn picker_matches_saved_provider(
     if current
         .model_provider
         .as_deref()
-        .unwrap_or(OPENAI_PROVIDER_ID)
+        .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID)
         != id
     {
         return false;
     }
+    let picker_layers = picker.config_layer_stack.effective_config();
     let matches = |config: &codex_app_server_protocol::Config| {
+        if connection_comes_from_sign_in(id, config, &picker_layers) {
+            return true;
+        }
         let Some(mut connection) = server_provider(config, id, &picker.cwd) else {
             return false;
         };
@@ -119,7 +147,7 @@ fn picker_matches_saved_provider(
         && persistent
             .clone()
             .find_map(|layer| layer["config"]["model_provider"].as_str())
-            .unwrap_or(OPENAI_PROVIDER_ID)
+            .unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID)
             != id
     {
         return false;
@@ -255,7 +283,8 @@ impl App {
                 .filter(|layer| layer.name != ConfigLayerSource::SessionFlags)
                 .find_map(|layer| layer.config.get(key)?.as_str())
         };
-        let provider = persistent("model_provider").unwrap_or(OPENAI_PROVIDER_ID);
+        let provider =
+            persistent("model_provider").unwrap_or(codex_model_provider_info::UNIEAI_PROVIDER_ID);
         let endpoint =
             persistent("openai_base_url").and_then(super::ChatWidget::custom_inference_endpoint);
         if provider != OPENAI_PROVIDER_ID || endpoint.is_some() {
@@ -603,3 +632,7 @@ fn session_model_confirmation(
     message.push_str(" for this session only");
     message
 }
+
+#[cfg(test)]
+#[path = "tests/unieai_default_save_tests.rs"]
+mod unieai_default_save_tests;
