@@ -465,7 +465,7 @@ fn script_path(found: Option<PathBuf>, override_set: bool) -> anyhow::Result<Pat
 }
 
 fn node_missing_message(err: &std::io::Error) -> String {
-    let major = codex_tui::AGENT_RUNTIME_MIN_NODE_MAJOR;
+    let major = codex_tui::AGENT_RUNTIME_NODE_MAJOR;
     format!(
         "`unieai browser` {err}. Install Node.js {major} (for example `nvm install {major}` \
          or `brew install node@{major}`) and run it again; if Node {major} is installed \

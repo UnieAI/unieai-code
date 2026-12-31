@@ -53,6 +53,8 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 - **關掉終端機後，Remote Control 繼續運作。** 開著 Remote Control 時 server 會留著，重新
   啟動後同一個帳號會自動恢復；用
   `unieai remote-control stop` 結束。
+- **需要 Node.js 24.22.3 以上（24.x），或 26.13.1 以上。** 版本不符時 `unieai` 會說明
+  怎麼升級，並直接停止，不會啟動。Node 22 不再支援。
 - **從 0.0.40 以前的版本升級時，uac 的舊對話不再自動搬過來。** 舊檔案不會被刪；要保留
   舊對話，請先升到 0.0.49 啟動一次，再升到這一版。
 - **`unieai exec` 跟 TUI 用同一個引擎。** Rabi 帳號現在可以跑 `unieai exec`；

@@ -23,6 +23,32 @@ const PLATFORM_PACKAGE_BY_TARGET = {
   "aarch64-pc-windows-msvc": "@unieai/code-win32-arm64",
 };
 
+// Keep in step with agent_runtime_node_ok (unieai_uac.rs), NODE_OK in
+// agent-runtime/bin/unieai-uac-server.mjs, and "engines" in package.json.
+const [nodeMajor, nodeMinor, nodePatch] = process.versions.node
+  .split(".")
+  .map((part) => Number.parseInt(part, 10));
+const atLeast = (minor, patch) =>
+  nodeMinor > minor || (nodeMinor === minor && nodePatch >= patch);
+const nodeSupported =
+  nodeMajor > 26 ||
+  (nodeMajor === 26 && atLeast(13, 1)) ||
+  (nodeMajor === 24 && atLeast(22, 3));
+if (!nodeSupported) {
+  console.error(
+    `UnieAI Code needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer. This is ${process.version}, so it did not start.
+UnieAI Code 需要 Node.js 24.22.3 以上（24.x），或 26.13.1 以上。目前是 ${process.version}，無法啟動。
+
+  nvm:       nvm install 24 && nvm alias default 24
+  Homebrew:  brew install node@24
+  Download:  https://nodejs.org/
+
+With nvm, reinstall afterwards / 使用 nvm 時，換版本後要重新安裝：
+  npm install -g @unieai/code`,
+  );
+  process.exit(1);
+}
+
 const { platform, arch } = process;
 
 let targetTriple = null;

@@ -80,11 +80,13 @@ const { version } = require("../package.json");
 // The installed UnieAI Code package (agent-runtime/bin/ is two levels below it).
 const INSTALL_ROOT = join(dirname(new URL(import.meta.url).pathname), "..", "..");
 
-// rabi-harness uses Node 22 APIs (Promise.withResolvers, …); say so plainly
-// instead of failing inside rabi. The TUI falls back to codex and names this log.
-const nodeMajor = Number(process.versions.node.split(".")[0]);
-if (nodeMajor < 22) {
-  log(`uac needs Node.js 22 or newer; this is ${process.version}. Set UNIEAI_NODE to a newer node.`);
+// The versions rabi-harness supports; say so plainly instead of failing inside
+// rabi. The `unieai` launcher checks the same (codex-cli/bin/codex.js).
+const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split(".").map((part) => Number.parseInt(part, 10));
+const atLeast = (minor, patch) => nodeMinor > minor || (nodeMinor === minor && nodePatch >= patch);
+const NODE_OK = nodeMajor > 26 || (nodeMajor === 26 && atLeast(13, 1)) || (nodeMajor === 24 && atLeast(22, 3));
+if (!NODE_OK) {
+  log(`uac needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer; this is ${process.version}. Set UNIEAI_NODE to a supported node.`);
   process.exit(1);
 }
 

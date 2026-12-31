@@ -29,10 +29,28 @@ fn deep_homes_get_a_short_stable_socket() {
 }
 
 #[test]
-fn node_versions_parse_to_their_major() {
-    assert_eq!(parse_node_major("v22.21.1\n"), Some(22));
-    assert_eq!(parse_node_major("v20.19.5"), Some(20));
-    assert_eq!(parse_node_major("not node"), None);
+fn node_versions_parse_and_only_supported_ones_pass() {
+    assert_eq!(parse_node_version("v22.21.1\n"), Some((22, 21, 1)));
+    assert_eq!(
+        parse_node_version("v27.0.0-nightly20261201"),
+        Some((27, 0, 0))
+    );
+    assert_eq!(parse_node_version("not node"), None);
+    let supported = [
+        (22, 23, 2),
+        (24, 22, 2),
+        (24, 22, 3),
+        (24, 24, 0),
+        (25, 9, 0),
+        (26, 13, 0),
+        (26, 13, 1),
+        (27, 0, 0),
+    ]
+    .map(agent_runtime_node_ok);
+    assert_eq!(
+        supported,
+        [false, false, true, true, false, false, true, true]
+    );
 }
 
 #[test]
@@ -46,13 +64,15 @@ fn version_manager_installs_are_searched() {
 #[test]
 fn an_old_node_gets_install_advice() {
     let home = tempfile::tempdir().expect("tempdir");
-    let warning =
-        uac_unavailable_warning(home.path(), &node_too_old(Some(20), /*unieai_node*/ None));
+    let warning = uac_unavailable_warning(
+        home.path(),
+        &node_too_old(Some((20, 19, 5)), /*unieai_node*/ None),
+    );
     assert_eq!(
         warning,
-        "Rabi Harness, the default engine, needs Node.js 22 or newer; the node on PATH is Node 20, \
-         so this session runs on codex. Install Node.js 22 (for example `nvm install 22` or `brew install node@22`) \
-         and restart UnieAI Code; if Node 22 is installed somewhere unusual, set UNIEAI_NODE to its path."
+        "Rabi Harness, the default engine, needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer; the node on PATH is Node 20.19.5, \
+         so this session runs on codex. Install Node.js 24 (for example `nvm install 24` or `brew install node@24`) \
+         and restart UnieAI Code; if Node 24 is installed somewhere unusual, set UNIEAI_NODE to its path."
     );
 }
 

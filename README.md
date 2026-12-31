@@ -127,7 +127,7 @@ edits that survive whitespace drift, and open-model resilience (empty-response r
 
 ### Install the CLI
 
-**macOS / Linux / Windows** (needs Node.js 22+):
+**macOS / Linux / Windows** (needs Node.js 24.22.3+, or 26.13.1+):
 
 ```shell
 npm install -g @unieai/code

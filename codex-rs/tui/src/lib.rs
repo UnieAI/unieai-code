@@ -134,7 +134,7 @@ mod color;
 mod command_output;
 mod unieai_context;
 mod unieai_engine;
-pub use codex_app_server_client::unieai_uac::AGENT_RUNTIME_MIN_NODE_MAJOR;
+pub use codex_app_server_client::unieai_uac::AGENT_RUNTIME_NODE_MAJOR;
 pub use codex_app_server_client::unieai_uac::agent_runtime_node;
 pub use codex_app_server_client::unieai_uac::find_agent_runtime_file;
 pub use codex_app_server_client::unieai_uac::locate_agent_runtime_file;

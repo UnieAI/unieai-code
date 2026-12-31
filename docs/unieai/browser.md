@@ -12,7 +12,7 @@ codex 與 uac 兩個引擎都支援。
 > `UNIEAI_BROWSER_AUTO_INSTALL=1`），之後的啟動才會自動維護橋接設定。
 
 1. 在瀏覽器裝好 Rabi for Chrome 擴充套件（已經裝了就不用再裝）。
-2. 安裝 UnieAI Code（`npm install -g @unieai/code`，需要 Node 22 以上）。它每次啟動時
+2. 安裝 UnieAI Code（`npm install -g @unieai/code`，需要 Node 24.22.3 以上或 26.13.1 以上）。它每次啟動時
    會自己把瀏覽器橋接設定好：寫好讓 Chrome 找得到本機橋接程式的設定檔。更新 UnieAI
    Code 或 Node 之後，以及新裝了瀏覽器之後（macOS、Linux），下次啟動也會自己更新。
    想馬上設定好，執行 `unieai browser install`。
