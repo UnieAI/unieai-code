@@ -119,9 +119,6 @@ pub(crate) struct ComingSoonContext {
     /// `/feedback` would upload to OpenAI's Sentry: no `[feedback]
     /// webhook_url` routes it to UnieAI.
     pub(crate) feedback_to_openai: bool,
-    /// No Remote Control relay is configured, and UnieAI's hosted one is not
-    /// live yet, so `/remote-control` could only answer with an error.
-    pub(crate) no_remote_relay: bool,
 }
 
 enum DuringTask {
@@ -136,8 +133,6 @@ impl SlashCommand {
     /// still found, so the user gets a reason instead of "unknown command".
     pub(crate) fn hidden(self, context: ComingSoonContext) -> bool {
         self.coming_soon(context)
-            // Still runs when typed: the server knows whether a relay answers.
-            || (self == SlashCommand::RemoteControl && context.no_remote_relay)
     }
 
     /// Whether this command is answered with a notice instead of running.
@@ -511,7 +506,6 @@ mod tests {
             uac_engine: true,
             no_openai_services: true,
             feedback_to_openai: true,
-            no_remote_relay: true,
         }));
     }
 
@@ -573,7 +567,6 @@ mod tests {
                 uac_engine: false,
                 no_openai_services: true,
                 feedback_to_openai: true,
-                no_remote_relay: true,
             }),
             vec!["app", "voice", "dot", "rc", "apps", "feedback"]
         );
@@ -586,7 +579,6 @@ mod tests {
                 uac_engine: true,
                 no_openai_services: true,
                 feedback_to_openai: false,
-                no_remote_relay: true,
             }),
             vec![
                 "approve",
@@ -621,7 +613,6 @@ mod tests {
                             uac_engine,
                             no_openai_services,
                             feedback_to_openai,
-                            no_remote_relay: true,
                         };
                         assert!(!command.coming_soon(context), "{command:?} {context:?}");
                     }
@@ -636,17 +627,5 @@ mod tests {
             SlashCommand::AutoReview.coming_soon_message(),
             "/approve is coming soon in UnieAI Code."
         );
-    }
-
-    #[test]
-    fn remote_control_is_hidden_without_a_relay_but_still_runs() {
-        for no_remote_relay in [false, true] {
-            let context = ComingSoonContext {
-                no_remote_relay,
-                ..Default::default()
-            };
-            assert_eq!(SlashCommand::RemoteControl.hidden(context), no_remote_relay);
-            assert!(!SlashCommand::RemoteControl.coming_soon(context));
-        }
     }
 }

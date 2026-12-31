@@ -299,6 +299,64 @@ test("remote input and answers are reduced to what the spec allows", () => {
   assert.equal(resolveRelayUrl({ requested: "http://x/api/remote", env: { UNIEAI_REMOTE_RELAY_URL: "https://y" } }), "http://x/api/remote");
 });
 
+test("a relay that is not turned on or cannot be reached is explained at once, and nothing keeps retrying", async () => {
+  const home = mkdtempSync(join(tmpdir(), "uac-remote-off-"));
+  const json = (status, code) => async () => new Response(JSON.stringify({ error: { code, message: code } }), { status });
+  const offline = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }); };
+  try {
+    writeFileSync(join(home, "unieai.json"), JSON.stringify({ access_token: "at", studio_url: "https://studio.example" }));
+    for (const [answer, ...expected] of [
+      [json(404, "feature_disabled"), /not turned on at rabi\.unieai\.com yet/, /還沒開通遠端控制/],
+      [json(503, "relay_unavailable"), /its relay is not set up yet/, /中繼還沒設定完成/],
+      [json(500, "internal"), /could not connect .* \(internal\)/, /無法連上遠端控制中繼/],
+      [offline, /could not connect .*ECONNREFUSED/, /請確認網路/],
+    ]) {
+      let calls = 0;
+      const bridge = createRemoteBridge({ handlers: {}, codexHome: home, fetch: (...args) => { calls += 1; return answer(...args); }, env: {} });
+      await assert.rejects(bridge.start(), (error) => {
+        for (const pattern of expected) assert.match(error.message, pattern);
+        return true;
+      });
+      assert.equal(bridge.status().running, false);
+      assert.equal(calls, 1);
+      await bridge.close();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a restored link that cannot connect yet answers start with the reason and keeps trying", async () => {
+  const home = mkdtempSync(join(tmpdir(), "uac-remote-restore-"));
+  let down = false;
+  const bridges = [];
+  const fetchRelay = async (url, { signal } = {}) => {
+    if (down) throw new TypeError("fetch failed");
+    if (url.endsWith("/host/register")) return new Response(JSON.stringify({ roomId: "r", hostSession: "h", joinToken: "j", webUrl: "https://rabi.example/remote" }));
+    if (url.endsWith("/host/stream")) {
+      return new Response(new ReadableStream({ start: (controller) => signal?.addEventListener("abort", () => controller.error(new Error("aborted"))) }));
+    }
+    return new Response("{}");
+  };
+  const open = () => { const bridge = createRemoteBridge({ handlers: {}, codexHome: home, fetch: fetchRelay, env: {} }); bridges.push(bridge); return bridge; };
+  try {
+    writeFileSync(join(home, "unieai.json"), JSON.stringify({ access_token: "at", studio_url: "https://studio.example" }));
+    const first = open();
+    assert.match((await first.start()).link, /^https:\/\/rabi\.example\/remote/);
+    await first.close();
+    down = true;
+    const second = open();
+    assert.equal(second.restore(), true);
+    await assert.rejects(second.start(), /could not connect/);
+    assert.equal(second.status().running, true, "Remote Control was on: it keeps trying");
+    down = false;
+    assert.match((await second.start()).link, /^https:\/\/rabi\.example\/remote/);
+  } finally {
+    for (const bridge of bridges) await bridge.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a relay that answers 404 to register fails start at once, saying where the relay is", async () => {
   const home = mkdtempSync(join(tmpdir(), "uac-remote-404-"));
   try {
@@ -311,7 +369,6 @@ test("a relay that answers 404 to register fails start at once, saying where the
     const bridge = createRemoteBridge({ handlers: {}, codexHome: home, fetch: fetch404, env: {} });
     await assert.rejects(bridge.start(), (error) => {
       assert.match(error.message, /no Remote Control relay at https:\/\/rabi\.unieai\.com\/api\/remote \(it answered 404\)/);
-      assert.match(error.message, /--relay <URL>/);
       return true;
     });
     assert.equal(calls, 1, "a 404 is not retried");
