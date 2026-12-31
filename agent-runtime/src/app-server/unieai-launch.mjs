@@ -30,7 +30,7 @@ export const log = (...parts) => process.stderr.write(`${parts.join(" ")}\n`);
 /** How long the server waits for another client before stopping. */
 const IDLE_EXIT_MS = Number(process.env.UNIEAI_UAC_IDLE_EXIT_MS) || 15_000;
 
-export async function launchAppServer({ name, version, buildEngine, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, startupWarning = null, onShutdown = async () => {}, onHandOver = () => {} }) {
+export async function launchAppServer({ name, version, buildEngine, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, sandboxProblem, onShutdown = async () => {}, onHandOver = () => {} }) {
   let idleTimer = null;
   // The server is its clients': when the last one goes, so does it, unless
   // another connects first (an engine switch or an update relaunches the
@@ -86,7 +86,7 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     threadStore,
     defaultModel,
     threadMode,
-    startupWarning,
+    sandboxProblem,
     resolveModel: (model, provider, options) => resolveModel
       ? resolveModel(model, provider, () => forwarder.forward("model/list", { modelProvider: "unieai" }), options)
       : model,

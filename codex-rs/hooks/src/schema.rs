@@ -278,13 +278,16 @@ pub(crate) enum PreToolUseDecisionWire {
 #[schemars(rename = "pre-tool-use.command.input")]
 pub(crate) struct PreToolUseCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "pre_tool_use_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -316,7 +319,7 @@ pub(crate) struct PreToolUseCommandInput {
 #[schemars(rename = "permission-request.command.input")]
 pub(crate) struct PermissionRequestCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -338,13 +341,16 @@ pub(crate) struct PermissionRequestCommandInput {
 #[schemars(rename = "post-tool-use.command.input")]
 pub(crate) struct PostToolUseCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "post_tool_use_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -373,7 +379,7 @@ pub(crate) struct PostToolUseCommandInput {
 #[schemars(rename = "pre-compact.command.input")]
 pub(crate) struct PreCompactCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -393,7 +399,7 @@ pub(crate) struct PreCompactCommandInput {
 #[schemars(rename = "post-compact.command.input")]
 pub(crate) struct PostCompactCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -575,7 +581,7 @@ impl SessionStartCommandInput {
 #[schemars(rename = "subagent-start.command.input")]
 pub(crate) struct SubagentStartCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     pub transcript_path: NullableString,
     pub cwd: String,
@@ -593,7 +599,7 @@ pub(crate) struct SubagentStartCommandInput {
 #[schemars(rename = "user-prompt-submit.command.input")]
 pub(crate) struct UserPromptSubmitCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -614,9 +620,12 @@ pub(crate) struct UserPromptSubmitCommandInput {
 #[schemars(rename = "stop.command.input")]
 pub(crate) struct StopCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "stop_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -632,10 +641,13 @@ pub(crate) struct StopCommandInput {
 #[schemars(rename = "subagent-stop.command.input")]
 pub(crate) struct SubagentStopCommandInput {
     pub session_id: String,
-    /// UnieAI extension: expose the active turn id to internal turn-scoped hooks.
+    /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     pub transcript_path: NullableString,
     pub agent_transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "subagent_stop_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -1136,7 +1148,7 @@ mod tests {
 
     #[test]
     fn turn_scoped_hook_inputs_include_codex_turn_id_extension() {
-        // UnieAI intentionally diverges from Claude's public hook docs here so
+        // Codex intentionally diverges from Claude's public hook docs here so
         // internal hook consumers can key off the active turn.
         let pre_tool_use: Value = serde_json::from_slice(
             &schema_json::<PreToolUseCommandInput>().expect("serialize pre tool use input schema"),
@@ -1245,6 +1257,7 @@ mod tests {
             agent_id: subagent.agent_id,
             agent_type: subagent.agent_type,
             transcript_path: NullableString::from_path(/*path*/ None),
+            workspace_roots: Some(Vec::new()),
             cwd: "/tmp".to_string(),
             hook_event_name: "PreToolUse".to_string(),
             model: "gpt-test".to_string(),
@@ -1265,6 +1278,7 @@ mod tests {
                 "turn_id": "turn-1",
                 "agent_id": "agent-1",
                 "agent_type": "worker",
+                "workspace_roots": [],
                 "transcript_path": null,
                 "cwd": "/tmp",
                 "hook_event_name": "PreToolUse",
@@ -1282,6 +1296,7 @@ mod tests {
             agent_id: None,
             agent_type: None,
             transcript_path: NullableString::from_path(/*path*/ None),
+            workspace_roots: Some(Vec::new()),
             cwd: "/tmp".to_string(),
             hook_event_name: "PreToolUse".to_string(),
             model: "gpt-test".to_string(),

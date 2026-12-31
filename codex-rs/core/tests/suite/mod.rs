@@ -48,7 +48,6 @@ mod agent_execution;
 mod agent_message_wake;
 mod agent_websocket;
 mod agents_md;
-mod analytics_runtime_auth;
 mod app_tool_exposure;
 mod apply_patch_cli;
 mod apply_patch_serialization;
@@ -56,6 +55,7 @@ mod apply_patch_serialization;
 mod apply_patch_system_aliases;
 #[cfg(not(target_os = "windows"))]
 mod approvals;
+mod apps_catalog_persistence;
 mod audio_duration_store;
 mod audio_truncation;
 mod auth_recovery_policy;

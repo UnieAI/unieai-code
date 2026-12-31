@@ -12,7 +12,7 @@ Node) installs from one archive:
     package/          @unieai/code, installed: bin/codex.js, vendor/<target>/
                       (native binary), agent-runtime/, node_modules/ (rabi and
                       its native modules for <platform>)
-    node/             Node.js 22 for <platform>
+    node/             Node.js 24 for <platform>
     unieai | unieai.cmd   launcher (runs package/bin/codex.js with node/)
     install.sh | install.ps1
     README.txt
@@ -42,7 +42,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-NODE_MAJOR = 22
+NODE_MAJOR = 24
 
 # npm platform tag -> (vendor target, node dist name, npm --os, --cpu, --libc)
 PLATFORMS = {
@@ -148,7 +148,7 @@ def run(cmd: list[str], **kwargs) -> None:
 
 
 def node_release(cache: Path) -> str:
-    """Newest Node.js 22 release version (e.g. v22.20.0)."""
+    """Newest Node.js 24 release version (e.g. v24.24.0)."""
     with urllib.request.urlopen("https://nodejs.org/dist/index.json", timeout=60) as response:
         releases = json.load(response)
     return next(r["version"] for r in releases if r["version"].startswith(f"v{NODE_MAJOR}."))

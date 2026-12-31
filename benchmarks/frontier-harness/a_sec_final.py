@@ -5,7 +5,7 @@ txt = open("runs/rsi-sec17-ab/score_full.txt").read()
 rows = []
 for line in txt.splitlines():
     m = re.match(
-        r"\|\s*(terminal-bench/[^|]+)\s*\|\s*(dsh-unieai-fix|dsh-unieai)\s*\|\s*([A-Za-z]+)\s*\|\s*([0-9.]+|-)\s*\|",
+        r"\|\s*(terminal-bench/[^|]+)\s*\|\s*(rabi-unieai-fix|rabi-unieai)\s*\|\s*([A-Za-z]+)\s*\|\s*([0-9.]+|-)\s*\|",
         line,
     )
     if m:
@@ -28,8 +28,8 @@ print(f"{'task':40s} {'base':10s} {'fix':10s} {'bTok':>11s} {'fTok':>11s} {'dB%'
 lines = []
 tokB = tokF = 0
 for t in tasks:
-    br = by.get((t, "dsh-unieai"))
-    fr = by.get((t, "dsh-unieai-fix"))
+    br = by.get((t, "rabi-unieai"))
+    fr = by.get((t, "rabi-unieai-fix"))
     if not br or not fr:
         lines.append((t, br, fr, 0, 0, 0))
         continue

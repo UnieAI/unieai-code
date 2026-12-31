@@ -1,14 +1,12 @@
 //! Model-callable tools for the machine-local session mesh.
 
 use crate::function_tool::FunctionCallError;
+use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::multi_agents_common::function_arguments;
-use crate::tools::handlers::multi_agents_common::tool_output_code_mode_result;
-use crate::tools::handlers::multi_agents_common::tool_output_json_text;
-use crate::tools::handlers::multi_agents_common::tool_output_response_item;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
@@ -64,4 +62,32 @@ no local state database)"
 /// handle.
 fn mesh_error(err: MeshError) -> FunctionCallError {
     FunctionCallError::RespondToModel(err.to_string())
+}
+
+fn tool_output_json_text<T: Serialize>(value: &T, tool_name: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|err| {
+        serde_json::Value::String(format!("failed to serialize {tool_name} result: {err}"))
+            .to_string()
+    })
+}
+
+fn tool_output_response_item<T: Serialize>(
+    call_id: &str,
+    payload: &ToolPayload,
+    value: &T,
+    success: Option<bool>,
+    tool_name: &str,
+) -> ResponseInputItem {
+    FunctionToolOutput::from_text(tool_output_json_text(value, tool_name), success)
+        .to_response_item(call_id, payload)
+}
+
+fn tool_output_code_mode_result<T: Serialize>(
+    value: &T,
+    tool_name: &str,
+) -> codex_code_mode::CodeModeToolResult {
+    let value = serde_json::to_value(value).unwrap_or_else(|err| {
+        serde_json::Value::String(format!("failed to serialize {tool_name} result: {err}"))
+    });
+    codex_code_mode::CodeModeToolResult::from(value)
 }

@@ -382,12 +382,21 @@ mod tests {
         let telemetry = test_session_telemetry();
         let started = std::time::Instant::now();
         let allow = GuardianReviewOutcome::Completed(
-            crate::parse_guardian_assessment(r#"{"outcome":"allow"}"#).unwrap(),
+            crate::parse_guardian_assessment(
+                r#"{"outcome":"allow"}"#,
+                /*deny_threshold_basis_points*/ None,
+            )
+            .unwrap(),
         );
         let deny = GuardianReviewOutcome::Completed(
-            crate::parse_guardian_assessment(r#"{"outcome":"deny"}"#).unwrap(),
+            crate::parse_guardian_assessment(
+                r#"{"outcome":"deny"}"#,
+                /*deny_threshold_basis_points*/ None,
+            )
+            .unwrap(),
         );
-        let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
+        let [live, shadow] =
+            CohortSample::start(&telemetry, GuardianScope::Mcp, "persistent", started);
         let mut analytics = GuardianReviewAnalyticsResult::without_session();
         analytics.verdict_validated_at = Some(started + Duration::from_millis(shadow_ms));
         shadow.finish(&deny, &analytics);
@@ -395,7 +404,8 @@ mod tests {
         analytics.context_changed = true;
         live.finish(&allow, &analytics);
 
-        let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
+        let [live, shadow] =
+            CohortSample::start(&telemetry, GuardianScope::Mcp, "dedicated_turn", started);
         live.preparation_failed(&ReviewDecision::TimedOut, ReviewDeadline::Unlimited);
         drop(shadow);
 
@@ -405,7 +415,9 @@ mod tests {
         assert_eq!(pair["v2_outcome"], "allow");
         assert_eq!(pair["v3_outcome"], "deny");
         assert_eq!(pair["v3_ready"], expected_ready);
-        assert_eq!(pair["context_changed"], "true");
+        assert_eq!(pair["shadow_variant"], "persistent");
+        assert_eq!(pair["v2_context_changed"], "true");
+        assert_eq!(pair["v3_context_changed"], "false");
 
         let reviews = find_metric(&snapshot, "codex.guardian_v3.shadow.review");
         let AggregatedMetrics::U64(MetricData::Sum(counts)) = reviews.data() else {
@@ -414,10 +426,19 @@ mod tests {
         let mut outcomes = Vec::new();
         for point in counts.data_points() {
             assert_eq!(point.value(), 1);
-            outcomes.push(attributes_to_map(point.attributes())["outcome"].clone());
+            let attrs = attributes_to_map(point.attributes());
+            outcomes.push((attrs["shadow_variant"].clone(), attrs["outcome"].clone()));
         }
         outcomes.sort_unstable();
-        assert_eq!(outcomes, ["allow", "cancelled", "deny", "error"]);
+        assert_eq!(
+            outcomes,
+            [
+                ("dedicated_turn".into(), "cancelled".into()),
+                ("dedicated_turn".into(), "error".into()),
+                ("persistent".into(), "allow".into()),
+                ("persistent".into(), "deny".into()),
+            ]
+        );
     }
 
     fn find_metric<'a>(resource_metrics: &'a ResourceMetrics, name: &str) -> &'a Metric {

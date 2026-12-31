@@ -14,7 +14,7 @@ use std::path::PathBuf;
 fn daemon(home: &std::path::Path) -> crate::Daemon {
     let state = home.join("app-server-daemon");
     crate::Daemon {
-        log_diagnostics: false,
+        caller: crate::Caller::LifecycleCommand,
         socket_path: state.join("app-server.sock"),
         pid_file: state.join("app-server.pid"),
         update_pid_file: state.join("app-server-updater.pid"),
@@ -466,7 +466,7 @@ async fn broken_selection_requires_explicit_repair() {
     assert!(
         error
             .to_string()
-            .contains("codex app-server daemon update --from-cli")
+            .contains("unieai app-server daemon update --from-cli")
     );
     let start_error = daemon.start(&BTreeMap::new()).await.unwrap_err();
     assert_eq!(start_error.failure_reason(), "install");

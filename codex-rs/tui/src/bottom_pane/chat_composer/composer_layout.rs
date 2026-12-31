@@ -205,7 +205,7 @@ impl ChatComposer {
         options: ComposerRenderOptions<'_>,
     ) -> Option<(u16, u16)> {
         let layout = self.layout_with_options(area, options);
-        if let Some(footer) = options.footer.filter(|footer| footer.is_interactive) {
+        if let Some(footer) = options.footer.filter(|footer| footer.has_keyboard_focus()) {
             let area = inset_footer_hint_area(layout.footer);
             return footer
                 .cursor_column
@@ -224,9 +224,19 @@ impl ChatComposer {
         }
 
         let state = *self.draft.textarea_state.borrow();
-        self.draft
+        let (x, y) = self
+            .draft
             .textarea
-            .cursor_pos_with_state(layout.textarea, state)
+            .cursor_pos_with_state(layout.textarea, state)?;
+        let advance = self.preview_at(layout.textarea, x).is_some();
+        Some((x + u16::from(advance), y))
+    }
+
+    pub(super) fn preview_at(&self, area: Rect, x: u16) -> Option<(char, usize)> {
+        self.draft.preview_started?;
+        let ch = self.draft.paste_burst.pending_char()?;
+        let suffix = self.draft.textarea.preview_suffix_width(area, x)?;
+        Some((ch, suffix))
     }
 
     pub(crate) fn desired_height_with_options(
@@ -282,7 +292,7 @@ impl ChatComposer {
         } else {
             0
         };
-        let editing_hint = options.footer.is_some_and(|footer| footer.is_interactive)
+        let editing_hint = options.footer.is_some_and(TranscriptFooter::is_interactive)
             || matches!(
                 self.footer_mode(),
                 FooterMode::HistorySearch

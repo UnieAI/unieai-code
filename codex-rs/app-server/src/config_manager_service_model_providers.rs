@@ -22,6 +22,7 @@ use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::UNIEAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::uses_builtin_auth;
 use std::collections::BTreeSet;
@@ -86,6 +87,7 @@ impl ConfigManager {
                 .and_then(|providers| providers.get(&provider_id))
                 .is_none()
         {
+            super::check_provider_selection(&layers, &provider_id)?;
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
                 format!("Model provider `{provider_id}` is not configured."),
@@ -124,7 +126,7 @@ impl ConfigManager {
         let default_id = layers
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
-            .unwrap_or(OPENAI_PROVIDER_ID);
+            .unwrap_or(UNIEAI_PROVIDER_ID);
         let selection_layer = layers
             .layers_high_to_low()
             .find(|layer| layer.config.get("model_provider").is_some());
@@ -138,7 +140,9 @@ impl ConfigManager {
             .flat_map(|table| table.keys().map(String::as_str))
             // Local OSS built-ins cannot have configured provider tables.
             .filter(|id| !matches!(*id, OLLAMA_OSS_PROVIDER_ID | LMSTUDIO_OSS_PROVIDER_ID))
-            .chain([OPENAI_PROVIDER_ID])
+            // UnieAI is the default without any configuration: leave a way back to it.
+            .chain([OPENAI_PROVIDER_ID, UNIEAI_PROVIDER_ID])
+            .filter(|id| layers.requirements_toml().allows_model_provider(id))
             .collect();
         let data = ids
             .into_iter()
@@ -176,7 +180,9 @@ pub(super) fn summarize_provider(
     };
     let builtin_auth = uses_builtin_auth(display_name);
     let requires_rename = builtin.is_none() && (display_name.trim().is_empty() || builtin_auth);
-    let external_auth = builtin_auth || config.is_some_and(has_external_auth);
+    // The UnieAI key comes from sign-in, not from this table.
+    let external_auth =
+        builtin_auth || id == UNIEAI_PROVIDER_ID || config.is_some_and(has_external_auth);
     let base_url = if id == OPENAI_PROVIDER_ID {
         effective.get("openai_base_url")
     } else {
@@ -265,7 +271,8 @@ pub(super) fn field_is_writable(
     let Some(user) = writable_user_layer else {
         return false;
     };
-    if id.is_empty()
+    if layers.requirements_toml().allowed_model_providers.is_some()
+        || id.is_empty()
         || layers
             .requirements_toml()
             .model_providers

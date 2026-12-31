@@ -1,6 +1,6 @@
 # 還沒接上的東西（盤點）
 
-這份文件記錄「rabi／DSH 有的能力，UnieAI Code 還沒接出來」的現況，作為排工作順序
+這份文件記錄「Rabi 有的能力，UnieAI Code 還沒接出來」的現況，作為排工作順序
 與稽核的依據。每一項都附上判斷所依據的檔案與行號；行號會隨改動漂移，查證時以符號
 名稱為準。最後盤點日期：2026-11-23（對應 0.0.45／0.0.46）。
 
@@ -28,8 +28,7 @@ Rabi Harness 的起法只有一種：`rabi --profile acp`，再疊上本專案�
 | 排程：`schedule_wakeup`、`cron_*`、`/loop` | `unieai-catalog.mjs`、`unieai-control.mjs` |
 | 持久 goal（`/goal`） | `unieai-control.mjs` |
 | 壓縮、todo→計畫清單、回合結束守門 | `engine.mjs`、`unieai-catalog.mjs` |
-| 跨 session 全文搜尋：`session_search`、`session_event_search`、`session_event_read`、`session_event_trace`、`session_trace` | `config.mjs`（`session-query-sqlite` 改 `openAt: first-search` ＋ 插入 `tool-session-query`） |
-| Ralph 長跑：`ralph` | `config.mjs`（插入 `tool-ralph`，沿用 profile 既有的 `spawn` 子代理與 workflow 引擎） |
+| 跨 session 全文搜尋：`session_search`、`session_event_search`、`session_event_read`、`session_event_trace`、`session_trace` | `config.mjs`（`session-search-sqlite` 開 `warmup` ＋ 插入 `tool-session-query`） |
 | 思考強度與 Thinking 區塊 | 見 [reasoning.md](reasoning.md) |
 
 ## 二、沒接上（依價值÷成本排序）
@@ -49,7 +48,8 @@ Rabi Harness 的起法只有一種：`rabi --profile acp`，再疊上本專案�
 `openAt: first-search`、兩筆 insert 都在組出來的樹裡；再用 ACP 連上去開一個
 session，確認送給模型的工具清單含 `session_search`／`session_event_*`／
 `session_trace`／`ralph`（共 40 個工具，原為 34 個），並實際呼叫一次
-`session_search`，回傳了這個 workspace 既有的 9 個 session 標題。
+`session_search`，回傳了這個 workspace 既有的 9 個 session 標題。Rabi 0.4 起
+移除了 `ralph` 與 `workflow` 工具，長跑改用 `/goal`。
 
 ## 三、團隊（Agent Teams）
 

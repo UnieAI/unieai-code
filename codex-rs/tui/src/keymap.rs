@@ -35,6 +35,7 @@ use std::sync::Arc;
 mod bindings;
 mod chords;
 mod leader;
+mod navigation;
 mod vim_search;
 pub(crate) use vim_search::VimSearchKeymap;
 
@@ -71,6 +72,8 @@ pub(crate) use bindings::keymap_action_ids;
 use bindings::runtime_action_bindings;
 #[cfg(test)]
 pub(crate) use chords::CHORD_REVEAL_DELAY;
+#[cfg(test)]
+pub(crate) use chords::KEY_CHORD_TIMEOUT;
 pub(crate) use chords::KeyChordMatch;
 pub(crate) use chords::KeyChordMatcher;
 pub(crate) use chords::KeymapContextSet;
@@ -93,13 +96,34 @@ pub(crate) use chords::is_dispatch_token_event;
 /// duplicate-key validation already applied. If a caller keeps using an older
 /// snapshot after config changes, visible hints and active handlers can drift.
 #[derive(Clone, Debug)]
-pub(crate) struct RuntimeKeymap {
+pub(crate) struct RuntimeKeymap(Arc<RuntimeKeymapData>);
+
+impl std::ops::Deref for RuntimeKeymap {
+    type Target = RuntimeKeymapData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+// Test fixtures can edit bindings in isolation, even when starting from shared defaults.
+#[cfg(test)]
+impl std::ops::DerefMut for RuntimeKeymap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+/// Named binding groups owned during resolution, then shared as an immutable snapshot.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct RuntimeKeymapData {
     pub(crate) app: AppKeymap,
     pub(crate) chords: Arc<RuntimeChordKeymap>,
     pub(crate) chat: ChatKeymap,
     pub(crate) composer: ComposerKeymap,
     pub(crate) editor: Arc<EditorKeymap>,
-    pub(crate) vim_normal: VimNormalKeymap,
+    pub(crate) vim_normal: Arc<VimNormalKeymap>,
     pub(crate) vim_operator: VimOperatorKeymap,
     pub(crate) vim_search: VimSearchKeymap,
     pub(crate) vim_text_object: VimTextObjectKeymap,
@@ -118,6 +142,7 @@ pub(crate) struct AppKeymap {
     pub(crate) focus_sidebar_content: Vec<KeyBinding>,
     pub(crate) focus_sidebar_tabs: Vec<KeyBinding>,
     pub(crate) hide_pane: Vec<KeyBinding>,
+    pub(crate) hide_all_sidebars: Vec<KeyBinding>,
     pub(crate) close_sidebar_tab: Vec<KeyBinding>,
     pub(crate) sidebar_up: Vec<KeyBinding>,
     pub(crate) sidebar_down: Vec<KeyBinding>,
@@ -130,6 +155,8 @@ pub(crate) struct AppKeymap {
     pub(crate) move_divider_left: Vec<KeyBinding>,
     pub(crate) move_divider_right: Vec<KeyBinding>,
     pub(crate) toggle_pane_zoom: Vec<KeyBinding>,
+    pub(crate) back: Vec<KeyBinding>,
+    pub(crate) forward: Vec<KeyBinding>,
     /// Open the agent command center.
     pub(crate) open_agents: Vec<KeyBinding>,
     /// Open transcript overlay.
@@ -168,6 +195,10 @@ pub(crate) struct AppKeymap {
 /// handler code, not here.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatKeymap {
+    /// Scroll the fullscreen chat up by one row.
+    pub(crate) scroll_up: Vec<KeyBinding>,
+    /// Scroll the fullscreen chat down by one row.
+    pub(crate) scroll_down: Vec<KeyBinding>,
     /// Open the preset submenu.
     pub(crate) open_presets: Vec<KeyBinding>,
     /// Start or stop a voice conversation.
@@ -281,11 +312,15 @@ pub(crate) struct VimNormalKeymap {
     pub(crate) jump_bottom: Vec<KeyBinding>,
     pub(crate) delete_char: Vec<KeyBinding>,
     pub(crate) replace_char: Vec<KeyBinding>,
+    pub(crate) toggle_case: Vec<KeyBinding>,
     pub(crate) repeat_last_change: Vec<KeyBinding>,
     pub(crate) substitute_char: Vec<KeyBinding>,
     pub(crate) delete_to_line_end: Vec<KeyBinding>,
     pub(crate) change_to_line_end: Vec<KeyBinding>,
     pub(crate) yank_line: Vec<KeyBinding>,
+    pub(crate) paste_before: Vec<KeyBinding>,
+    pub(crate) delete_char_backward: Vec<KeyBinding>,
+    pub(crate) substitute_line: Vec<KeyBinding>,
     pub(crate) paste_after: Vec<KeyBinding>,
     pub(crate) start_delete_operator: Vec<KeyBinding>,
     pub(crate) start_yank_operator: Vec<KeyBinding>,
@@ -419,6 +454,7 @@ pub(crate) struct ListKeymap {
     pub(crate) page_down: Vec<KeyBinding>,
     pub(crate) jump_top: Vec<KeyBinding>,
     pub(crate) jump_bottom: Vec<KeyBinding>,
+    pub(crate) reveal_in_file_manager: Vec<KeyBinding>,
     pub(crate) accept: Vec<KeyBinding>,
     pub(crate) cancel: Vec<KeyBinding>,
     chord_hints: Arc<RuntimeChordKeymap>,
@@ -684,34 +720,50 @@ impl RuntimeKeymap {
         matcher: &KeyChordMatcher,
         contexts: impl FnOnce() -> KeymapContextSet,
     ) -> KeyEvent {
-        let Some(fallback) = key_hint::base_layout_shortcut(event) else {
-            return event;
+        self.resolve_layout_with_copy(event, matcher, contexts).0
+    }
+
+    pub(crate) fn resolve_layout_with_copy(
+        &self,
+        event: KeyEvent,
+        matcher: &KeyChordMatcher,
+        contexts: impl FnOnce() -> KeymapContextSet,
+    ) -> (KeyEvent, crate::text_selection::BaseCommandCopy) {
+        use crate::text_selection::BaseCommandCopy;
+
+        let (fallback, bound_copy) = if let Some(fallback) = key_hint::base_layout_shortcut(event) {
+            (fallback, BaseCommandCopy::Allowed)
+        } else if crate::text_selection::has_base_command_c(event) {
+            (event, BaseCommandCopy::Suppressed)
+        } else {
+            return (event, BaseCommandCopy::Allowed);
         };
         let contexts = contexts();
         if contexts.captures_raw_keys() {
-            return event;
+            return (event, bound_copy);
         }
         // List and approval surfaces reserve Ctrl+C for cancellation even when
         // the active layout character is configured as an approval shortcut.
         if (contexts.contains(KeymapContext::Approval) || contexts.contains(KeymapContext::List))
             && fallback.code == KeyCode::Char('c')
         {
-            return fallback;
+            return (fallback, BaseCommandCopy::Allowed);
         }
-        // Use the press identity for matching even when the terminal reports
-        // a repeat or release. The dispatched event keeps its original kind.
+        // Match against the press identity without changing the dispatched kind.
         let press = KeyEvent {
             kind: crossterm::event::KeyEventKind::Press,
             ..event
         };
         if self.has_single_binding(press, contexts) {
-            return event;
+            return (event, bound_copy);
         }
         match matcher.clone().advance(press, &self.chords, contexts) {
             KeyChordMatch::Pending(_) | KeyChordMatch::Completed(_) | KeyChordMatch::Cancelled => {
-                event
+                (event, bound_copy)
             }
-            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => fallback,
+            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => {
+                (fallback, BaseCommandCopy::Allowed)
+            }
         }
     }
 
@@ -723,8 +775,16 @@ impl RuntimeKeymap {
         let contexts = contexts
             .with(KeymapContext::Global)
             .with(KeymapContext::Chat);
-        !self.has_single_binding(event, contexts)
-            && !self.chords.bindings.iter().any(|binding| {
+        !self.has_binding_or_prefix(event, contexts)
+    }
+
+    pub(crate) fn has_binding_or_prefix(
+        &self,
+        event: KeyEvent,
+        contexts: KeymapContextSet,
+    ) -> bool {
+        self.has_single_binding(event, contexts)
+            || self.chords.bindings.iter().any(|binding| {
                 contexts.contains_action(binding.action)
                     && chord_stroke_matches(binding.chord.prefix, event)
             })
@@ -751,6 +811,11 @@ impl RuntimeKeymap {
                 })
             })
             .clone()
+    }
+
+    /// Return an owned list keymap for views that only handle list actions.
+    pub(crate) fn default_list() -> ListKeymap {
+        Self::defaults().list.clone()
     }
 
     /// Resolve a runtime keymap from config, applying precedence and validation.
@@ -789,6 +854,7 @@ impl RuntimeKeymap {
             classic_keymap.global.focus_sidebar_content = None;
             classic_keymap.global.focus_sidebar_tabs = None;
             classic_keymap.global.hide_pane = None;
+            classic_keymap.global.hide_all_sidebars = None;
             classic_keymap.global.close_sidebar_tab = None;
             classic_keymap.global.sidebar_up = None;
             classic_keymap.global.sidebar_down = None;
@@ -796,8 +862,17 @@ impl RuntimeKeymap {
             classic_keymap.global.focus_pane_right = None;
             &classic_keymap
         };
-        let defaults = Self::built_in_defaults();
-        let chords = Arc::new(RuntimeChordKeymap::from_config(keymap)?);
+        let defaults = RuntimeKeymapData::built_in_defaults();
+        let mut chords = RuntimeChordKeymap::from_config(keymap)?;
+        // Check pane-only prefixes against the resolved defaults. They must not
+        // silently remove Undo or Voice when the conversation is already full width.
+        let pane_chords = chords
+            .bindings
+            .extract_if(.., |binding| {
+                binding.action == KeymapActionId::HIDE_ALL_SIDEBARS
+            })
+            .collect::<Vec<_>>();
+        let chords = Arc::new(chords);
         let side_toggle_default_is_shadowed = keymap.global.toggle_side_conversation.is_none()
             && ["ctrl-/", "ctrl-7"].into_iter().any(|alias| {
                 configured_main_surface_alias_is_used(keymap, alias)
@@ -886,6 +961,7 @@ impl RuntimeKeymap {
                 &[],
                 "tui.keymap.global.hide_pane",
             )?,
+            hide_all_sidebars: Vec::new(),
             close_sidebar_tab: resolve_bindings(
                 keymap.global.close_sidebar_tab.as_ref(),
                 &[],
@@ -945,6 +1021,16 @@ impl RuntimeKeymap {
                 keymap.global.toggle_pane_zoom.as_ref(),
                 &[],
                 "tui.keymap.global.toggle_pane_zoom",
+            )?,
+            back: resolve_bindings(
+                keymap.global.back.as_ref(),
+                &defaults.app.back,
+                "tui.keymap.global.back",
+            )?,
+            forward: resolve_bindings(
+                keymap.global.forward.as_ref(),
+                &defaults.app.forward,
+                "tui.keymap.global.forward",
             )?,
             open_agents: resolve_bindings(
                 keymap.global.open_agents.as_ref(),
@@ -1024,6 +1110,8 @@ impl RuntimeKeymap {
                 }));
 
         let mut chat = ChatKeymap {
+            scroll_up: resolve_local!(keymap, defaults, chat, scroll_up),
+            scroll_down: resolve_local!(keymap, defaults, chat, scroll_down),
             open_presets: resolve_local!(keymap, defaults, chat, open_presets),
             toggle_voice: if voice_toggle_default_is_shadowed {
                 Vec::new()
@@ -1135,11 +1223,20 @@ impl RuntimeKeymap {
             jump_bottom: resolve_local!(keymap, defaults, vim_normal, jump_bottom),
             delete_char: resolve_local!(keymap, defaults, vim_normal, delete_char),
             replace_char: resolve_local!(keymap, defaults, vim_normal, replace_char),
+            toggle_case: resolve_local!(keymap, defaults, vim_normal, toggle_case),
             repeat_last_change: resolve_local!(keymap, defaults, vim_normal, repeat_last_change),
             substitute_char: resolve_local!(keymap, defaults, vim_normal, substitute_char),
             delete_to_line_end: resolve_local!(keymap, defaults, vim_normal, delete_to_line_end),
             change_to_line_end: resolve_local!(keymap, defaults, vim_normal, change_to_line_end),
             yank_line: resolve_local!(keymap, defaults, vim_normal, yank_line),
+            paste_before: resolve_local!(keymap, defaults, vim_normal, paste_before),
+            delete_char_backward: resolve_local!(
+                keymap,
+                defaults,
+                vim_normal,
+                delete_char_backward
+            ),
+            substitute_line: resolve_local!(keymap, defaults, vim_normal, substitute_line),
             paste_after: resolve_local!(keymap, defaults, vim_normal, paste_after),
             start_delete_operator: resolve_local!(
                 keymap,
@@ -1257,6 +1354,10 @@ impl RuntimeKeymap {
                 vim_normal.replace_char.as_slice(),
             ),
             (
+                keymap.vim_normal.toggle_case.as_ref(),
+                vim_normal.toggle_case.as_slice(),
+            ),
+            (
                 keymap.vim_normal.substitute_char.as_ref(),
                 vim_normal.substitute_char.as_slice(),
             ),
@@ -1275,6 +1376,18 @@ impl RuntimeKeymap {
             (
                 keymap.vim_normal.yank_line.as_ref(),
                 vim_normal.yank_line.as_slice(),
+            ),
+            (
+                keymap.vim_normal.paste_before.as_ref(),
+                vim_normal.paste_before.as_slice(),
+            ),
+            (
+                keymap.vim_normal.delete_char_backward.as_ref(),
+                vim_normal.delete_char_backward.as_slice(),
+            ),
+            (
+                keymap.vim_normal.substitute_line.as_ref(),
+                vim_normal.substitute_line.as_slice(),
             ),
             (
                 keymap.vim_normal.paste_after.as_ref(),
@@ -1670,12 +1783,19 @@ impl RuntimeKeymap {
         ] {
             if configured.is_none() {
                 bindings.retain(|binding| {
+                    let grouping = defaults.agents.toggle_grouping.contains(binding);
+                    let mut contexts =
+                        KeymapContextSet::new(KeymapContext::Agents).with(KeymapContext::List);
+                    if workspace && grouping {
+                        contexts = contexts.with_command_center_navigation();
+                    }
                     !configured_context_binding_is_used(&keymap.agents, *binding)
                         && !configured_context_binding_is_used(&keymap.list, *binding)
-                        && !configured_context_binding_is_used(&keymap.global, *binding)
+                        // Grouping and the external editor never share focus.
+                        && (!configured_context_binding_is_used(&keymap.global, *binding)
+                            || (grouping && app.open_external_editor.contains(binding)))
                         && !chords.bindings.iter().any(|chord| {
-                            chord.action.context.overlaps(KeymapContext::Agents)
-                                && chord.chord.prefix == *binding
+                            chord.chord.prefix == *binding && contexts.contains_action(chord.action)
                         })
                 });
             }
@@ -1814,6 +1934,7 @@ impl RuntimeKeymap {
                 &configured_bindings_to_preserve,
                 "tui.keymap.list.jump_bottom",
             )?,
+            reveal_in_file_manager: resolve_local!(keymap, defaults, list, reveal_in_file_manager),
             accept: list_accept,
             cancel: list_cancel,
             chord_hints: Arc::clone(&chords),
@@ -1854,13 +1975,13 @@ impl RuntimeKeymap {
             }
         }
 
-        let mut resolved = Self {
+        let mut resolved = RuntimeKeymapData {
             app,
             chords,
             chat,
             composer,
             editor,
-            vim_normal,
+            vim_normal: Arc::new(vim_normal),
             vim_operator,
             vim_search: VimSearchKeymap {
                 forward: resolve_local!(keymap, defaults, vim_search, forward),
@@ -1887,18 +2008,29 @@ impl RuntimeKeymap {
             })
             .flat_map(|action| action.bindings.iter().copied())
             .collect();
+        let vim_normal = Arc::make_mut(&mut resolved.vim_normal);
         for (setting, bindings) in [
-            (
-                keymap.vim_normal.undo.as_ref(),
-                &mut resolved.vim_normal.undo,
-            ),
-            (
-                keymap.vim_normal.redo.as_ref(),
-                &mut resolved.vim_normal.redo,
-            ),
+            (keymap.vim_normal.undo.as_ref(), &mut vim_normal.undo),
+            (keymap.vim_normal.redo.as_ref(), &mut vim_normal.redo),
             (
                 keymap.vim_normal.enter_replace_mode.as_ref(),
-                &mut resolved.vim_normal.enter_replace_mode,
+                &mut vim_normal.enter_replace_mode,
+            ),
+            (
+                keymap.vim_normal.toggle_case.as_ref(),
+                &mut vim_normal.toggle_case,
+            ),
+            (
+                keymap.vim_normal.paste_before.as_ref(),
+                &mut vim_normal.paste_before,
+            ),
+            (
+                keymap.vim_normal.delete_char_backward.as_ref(),
+                &mut vim_normal.delete_char_backward,
+            ),
+            (
+                keymap.vim_normal.substitute_line.as_ref(),
+                &mut vim_normal.substitute_line,
             ),
         ] {
             if setting.is_none() {
@@ -1941,14 +2073,36 @@ impl RuntimeKeymap {
                 });
             }
         }
-        resolved.configure_transcript_and_vim_defaults(keymap)?;
+        resolved.configure_fallback_bindings(keymap, &pane_chords)?;
+        if !pane_chords.is_empty() {
+            Arc::make_mut(&mut resolved.chords)
+                .bindings
+                .extend(pane_chords);
+        }
         chords::leader_defaults::register(keymap, &mut resolved, workspace);
+        // Adding a folder shortcut must not invalidate an existing list or pane remap.
+        if keymap.list.reveal_in_file_manager.is_none() {
+            let reveal = KeymapActionId::REVEAL_IN_FILE_MANAGER;
+            let defaults = &resolved.list.reveal_in_file_manager;
+            let claimed = runtime_action_bindings(&resolved).any(|other| {
+                other.id != reveal
+                    && other.id.overlaps(reveal)
+                    && other.bindings.iter().any(|key| defaults.contains(key))
+            }) || resolved.chords.bindings.iter().any(|binding| {
+                binding.action.overlaps(reveal) && defaults.contains(&binding.chord.prefix)
+            });
+            if claimed {
+                resolved.list.reveal_in_file_manager.clear();
+            }
+        }
         resolved.validate_conflicts()?;
         chords::validate_chord_conflicts(&resolved)?;
         chords::install_dispatch_bindings(&mut resolved)?;
-        Ok(resolved)
+        Ok(Self(Arc::new(resolved)))
     }
+}
 
+impl RuntimeKeymapData {
     pub(crate) fn agents_binding_matches(&self, key: KeyEvent) -> bool {
         keymap_action_ids()
             .filter(|id| id.context == KeymapContext::Agents)
@@ -2000,6 +2154,7 @@ impl RuntimeKeymap {
                 focus_sidebar_content: Vec::new(),
                 focus_sidebar_tabs: Vec::new(),
                 hide_pane: Vec::new(),
+                hide_all_sidebars: Vec::new(),
                 close_sidebar_tab: Vec::new(),
                 sidebar_up: Vec::new(),
                 sidebar_down: Vec::new(),
@@ -2012,6 +2167,20 @@ impl RuntimeKeymap {
                 move_divider_left: Vec::new(),
                 move_divider_right: Vec::new(),
                 toggle_pane_zoom: Vec::new(),
+                back: default_bindings![
+                    raw(KeyBinding::new(
+                        KeyCode::Left,
+                        KeyModifiers::ALT | KeyModifiers::SHIFT
+                    )),
+                    alt(KeyCode::Char('h'))
+                ],
+                forward: default_bindings![
+                    raw(KeyBinding::new(
+                        KeyCode::Right,
+                        KeyModifiers::ALT | KeyModifiers::SHIFT
+                    )),
+                    alt(KeyCode::Char('l'))
+                ],
                 open_agents: default_bindings![],
                 open_transcript: default_bindings![ctrl(KeyCode::Char('t'))],
                 find_transcript: default_bindings![plain(KeyCode::F(3))],
@@ -2029,6 +2198,8 @@ impl RuntimeKeymap {
             },
             chords: Arc::default(),
             chat: ChatKeymap {
+                scroll_up: default_bindings![],
+                scroll_down: default_bindings![],
                 open_presets: Vec::new(),
                 toggle_voice: default_bindings![plain(KeyCode::F(8))],
                 toggle_voice_mute: default_bindings![plain(KeyCode::F(9))],
@@ -2132,7 +2303,7 @@ impl RuntimeKeymap {
                 kill_line_end: default_bindings![ctrl(KeyCode::Char('k'))],
                 yank: default_bindings![ctrl(KeyCode::Char('y'))],
             }),
-            vim_normal: VimNormalKeymap {
+            vim_normal: Arc::new(VimNormalKeymap {
                 enter_insert: default_bindings![plain(KeyCode::Char('i')), plain(KeyCode::Insert)],
                 append_after_cursor: default_bindings![plain(KeyCode::Char('a'))],
                 append_line_end: default_bindings![
@@ -2175,6 +2346,12 @@ impl RuntimeKeymap {
                 ],
                 delete_char: default_bindings![plain(KeyCode::Char('x'))],
                 replace_char: default_bindings![plain(KeyCode::Char('r'))],
+                toggle_case: vec![
+                    key_hint::plain(KeyCode::Char('~')),
+                    key_hint::shift(KeyCode::Char('~')),
+                    #[cfg(windows)]
+                    key_hint::ctrl_alt(KeyCode::Char('~')),
+                ],
                 repeat_last_change: default_bindings![plain(KeyCode::Char('.'))],
                 substitute_char: default_bindings![plain(KeyCode::Char('s'))],
                 delete_to_line_end: default_bindings![
@@ -2186,6 +2363,18 @@ impl RuntimeKeymap {
                     plain(KeyCode::Char('C'))
                 ],
                 yank_line: default_bindings![shift(KeyCode::Char('y')), plain(KeyCode::Char('Y'))],
+                paste_before: default_bindings![
+                    shift(KeyCode::Char('p')),
+                    plain(KeyCode::Char('P'))
+                ],
+                delete_char_backward: default_bindings![
+                    shift(KeyCode::Char('x')),
+                    plain(KeyCode::Char('X'))
+                ],
+                substitute_line: default_bindings![
+                    shift(KeyCode::Char('s')),
+                    plain(KeyCode::Char('S'))
+                ],
                 paste_after: default_bindings![plain(KeyCode::Char('p'))],
                 start_delete_operator: default_bindings![plain(KeyCode::Char('d'))],
                 start_yank_operator: default_bindings![plain(KeyCode::Char('y'))],
@@ -2193,7 +2382,7 @@ impl RuntimeKeymap {
                 undo: default_bindings![plain(KeyCode::Char('u'))],
                 redo: default_bindings![ctrl(KeyCode::Char('r'))],
                 cancel_operator: default_bindings![plain(KeyCode::Esc)],
-            },
+            }),
             vim_search: VimSearchKeymap::default(),
             vim_operator: VimOperatorKeymap {
                 delete_line: default_bindings![plain(KeyCode::Char('d'))],
@@ -2292,6 +2481,7 @@ impl RuntimeKeymap {
                 page_down: default_bindings![plain(KeyCode::PageDown), ctrl(KeyCode::Char('f'))],
                 jump_top: default_bindings![plain(KeyCode::Home)],
                 jump_bottom: default_bindings![plain(KeyCode::End)],
+                reveal_in_file_manager: default_bindings![plain(KeyCode::Char('f'))],
                 accept: default_bindings![plain(KeyCode::Enter)],
                 cancel: default_bindings![plain(KeyCode::Esc)],
                 chord_hints: Arc::default(),
@@ -2310,7 +2500,7 @@ impl RuntimeKeymap {
                 delete: default_bindings![plain(KeyCode::Backspace)],
                 hide: default_bindings![plain(KeyCode::Char('h'))],
                 toggle_pin: default_bindings![plain(KeyCode::Char('p'))],
-                toggle_grouping: default_bindings![plain(KeyCode::Char('g'))],
+                toggle_grouping: default_bindings![ctrl(KeyCode::Char('g'))],
                 chord_hints: Arc::default(),
             },
             approval: ApprovalKeymap {
@@ -2333,6 +2523,19 @@ impl RuntimeKeymap {
         }
     }
 
+    fn action_strokes<'a>(
+        &'a self,
+        action: bindings::RuntimeActionBinding<'a>,
+    ) -> impl Iterator<Item = KeyBinding> + 'a {
+        action.bindings.iter().copied().chain(
+            self.chords
+                .bindings
+                .iter()
+                .filter(move |binding| binding.action == action.id)
+                .flat_map(|binding| [binding.chord.prefix, binding.chord.completion]),
+        )
+    }
+
     /// Reject ambiguous bindings in scopes that are evaluated together.
     ///
     /// We validate in multiple passes because runtime handling has mixed
@@ -2343,6 +2546,24 @@ impl RuntimeKeymap {
     /// 2. Contexts with hard-coded sequence behavior, such as edit-previous
     ///    backtracking, intentionally stay outside this configurable keymap.
     fn validate_conflicts(&self) -> Result<(), String> {
+        for action in runtime_action_bindings(self).filter(|action| {
+            matches!(
+                action.id.context,
+                KeymapContext::VimNormal | KeymapContext::VimOperator | KeymapContext::VimSearch
+            )
+        }) {
+            if action.bindings.iter().any(|binding| {
+                matches!(
+                    binding.parts(),
+                    (KeyCode::Char('1'..='9'), KeyModifiers::NONE)
+                )
+            }) {
+                let path = action.id.config_path();
+                return Err(format!(
+                    "Invalid `{path}`: plain digits 1-9 are reserved for Vim counts. Choose a different binding."
+                ));
+            }
+        }
         // Non-ASCII characters can alias denial or cancellation keys on another
         // layout, including plain UTF-8 input without physical-key metadata.
         // Keep consent shortcuts ASCII and validate resolved strokes so
@@ -2363,14 +2584,7 @@ impl RuntimeKeymap {
                     )
             )
         }) {
-            let mut strokes = action.bindings.iter().copied().chain(
-                self.chords
-                    .bindings
-                    .iter()
-                    .filter(|binding| binding.action == action.id)
-                    .flat_map(|binding| [binding.chord.prefix, binding.chord.completion]),
-            );
-            if strokes.any(|binding| {
+            if self.action_strokes(action).any(|binding| {
                 let (code, _) = binding.parts();
                 matches!(code, KeyCode::Char(ch) if !ch.is_ascii())
             }) {
@@ -2381,8 +2595,26 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 ));
             }
         }
+        for action in runtime_action_bindings(self)
+            .filter(|action| action.id.is_chat_scroll() || action.id.is_view_navigation())
+        {
+            if self.action_strokes(action).any(|binding| {
+                let (code, modifiers) = binding.parts();
+                START_TRANSCRIPT_SELECTION.is_press(KeyEvent::new(code, modifiers))
+            }) {
+                let path = action.id.config_path();
+                let key = START_TRANSCRIPT_SELECTION.display_label();
+                return Err(format!(
+                    "{path}: {key} is reserved for transcript selection"
+                ));
+            }
+        }
         for (action, bindings) in [
+            ("global.back", &self.app.back),
+            ("global.forward", &self.app.forward),
             ("global.change_host", &self.app.change_host),
+            ("chat.scroll_up", &self.chat.scroll_up),
+            ("chat.scroll_down", &self.chat.scroll_down),
             (
                 "global.choose_cloud_environment",
                 &self.app.choose_cloud_environment,
@@ -2415,12 +2647,16 @@ on another keyboard layout. Choose an ASCII key for consent actions."
         let resize = &self.app.resize_panes;
         #[cfg(unix)]
         for (action, bindings) in [
+            ("global.back", &self.app.back),
+            ("global.forward", &self.app.forward),
             ("global.change_host", &self.app.change_host),
             (
                 "global.choose_cloud_environment",
                 &self.app.choose_cloud_environment,
             ),
             ("global.open_agents", &self.app.open_agents),
+            ("chat.scroll_up", &self.chat.scroll_up),
+            ("chat.scroll_down", &self.chat.scroll_down),
             ("global.focus_main_composer", &self.app.focus_main_composer),
             (
                 "global.focus_sidebar_content",
@@ -2471,6 +2707,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
 
         let divider_left = self.app.move_divider_left.as_slice();
         let divider_right = self.app.move_divider_right.as_slice();
+        let scroll_up = ("chat.scroll_up", self.chat.scroll_up.as_slice());
+        let scroll_down = ("chat.scroll_down", self.chat.scroll_down.as_slice());
         let main_bindings = [
             ("change_host", self.app.change_host.as_slice()),
             (
@@ -2517,6 +2755,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ("toggle_raw_output", self.app.toggle_raw_output.as_slice()),
             ("toggle_side_conversation", side_toggle_bindings.as_slice()),
             ("chat.open_presets", self.chat.open_presets.as_slice()),
+            scroll_up,
+            scroll_down,
             ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
             (
                 "chat.toggle_voice_mute",
@@ -2565,11 +2805,30 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ("composer.undo", self.composer.undo.as_slice()),
             ("composer.redo", self.composer.redo.as_slice()),
         ];
-        validate_unique("app", main_bindings)?;
+        let navigation = [
+            ("global.back", self.app.back.as_slice()),
+            ("global.forward", self.app.forward.as_slice()),
+        ];
+        // An idle transcript gives chords a chance before jumping, but always
+        // owns a direct jump key before Back or Forward can use it.
+        for (action, bindings) in navigation {
+            for binding in bindings {
+                let (code, modifiers) = binding.parts();
+                if crate::transcript_view::JumpTarget::from_key(KeyEvent::new(code, modifiers))
+                    .is_some()
+                {
+                    let key = binding.display_label();
+                    return Err(format!(
+                        "tui.keymap.{action}: {key} is reserved for transcript jumps"
+                    ));
+                }
+            }
+        }
+        validate_unique("app", main_bindings.into_iter().chain(navigation))?;
 
         validate_no_reserved(
             "main",
-            main_bindings,
+            main_bindings.into_iter().chain(navigation),
             MAIN_RESERVED_BINDINGS,
             [(
                 "chat.interrupt_turn",
@@ -2707,6 +2966,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 ("copy", self.app.copy.as_slice()),
                 ("clear_terminal", self.app.clear_terminal.as_slice()),
                 ("chat.open_presets", self.chat.open_presets.as_slice()),
+                scroll_up,
+                scroll_down,
                 ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
                 (
                     "chat.toggle_voice_mute",
@@ -2811,9 +3072,15 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             KeymapContext::Editor,
             KeymapContext::VimNormal,
             KeymapContext::VimOperator,
+            KeymapContext::VimSearch,
             KeymapContext::VimTextObject,
         ] {
-            validate_unique(context.config_name(), context_bindings(context))?;
+            validate_unique(
+                context.config_name(),
+                context_bindings(context)
+                    .chain([scroll_up, scroll_down])
+                    .chain(navigation),
+            )?;
         }
 
         validate_unique("pager", context_bindings(KeymapContext::Pager))?;
@@ -2887,7 +3154,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             [],
         )?;
 
-        validate_unique("list", context_bindings(KeymapContext::List))?;
+        validate_unique(
+            "list",
+            context_bindings(KeymapContext::List).chain(navigation),
+        )?;
         validate_unique(
             "activity",
             context_bindings(KeymapContext::List).chain([
@@ -2940,7 +3210,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ]),
         )?;
 
-        validate_unique("agents", context_bindings(KeymapContext::Agents))?;
+        validate_unique(
+            "agents",
+            context_bindings(KeymapContext::Agents).chain(navigation),
+        )?;
         validate_no_reserved(
             "agents",
             context_bindings(KeymapContext::Agents),
@@ -3092,6 +3365,8 @@ See the UnieAI Code keymap documentation for supported actions and examples."
     }
     Ok(())
 }
+
+pub(crate) const START_TRANSCRIPT_SELECTION: KeyBinding = key_hint::ctrl(KeyCode::Char(' '));
 
 const MAIN_RESERVED_BINDINGS: &[(&str, KeyBinding)] = &[
     (
@@ -3363,6 +3638,19 @@ mod tests {
         let err = RuntimeKeymap::from_config(keymap).expect_err("expected conflict");
         assert!(err.contains(first));
         assert!(err.contains(second));
+    }
+
+    #[test]
+    fn mutating_a_fixture_preserves_shared_defaults() {
+        let defaults = RuntimeKeymap::defaults();
+        let mut fixture = defaults.clone();
+        assert!(Arc::ptr_eq(&defaults.0, &fixture.0));
+
+        fixture.composer.submit.clear();
+
+        assert!(fixture.composer.submit.is_empty());
+        assert!(!defaults.composer.submit.is_empty());
+        assert!(Arc::ptr_eq(&defaults.0, &RuntimeKeymap::defaults().0));
     }
 
     #[test]
@@ -3928,6 +4216,54 @@ mod tests {
     }
 
     #[test]
+    fn vim_count_digits_reject_bindings_and_chord_prefixes() {
+        for digit in '0'..='9' {
+            for spec in [digit.to_string(), format!("{digit} g")] {
+                if spec == "0" {
+                    continue;
+                }
+                for context in [0, 1, 2] {
+                    let mut config = TuiKeymap::default();
+                    let path = if context == 2 {
+                        config.vim_search.forward = Some(one(&spec));
+                        "tui.keymap.vim_search.forward"
+                    } else if context == 1 {
+                        config.vim_operator.motion_left = Some(one(&spec));
+                        "tui.keymap.vim_operator.motion_left"
+                    } else {
+                        config.vim_normal.move_left = Some(one(&spec));
+                        "tui.keymap.vim_normal.move_left"
+                    };
+                    let error = RuntimeKeymap::from_config(&config).unwrap_err();
+                    assert!(
+                        error.contains(path) && error.contains("reserved for Vim counts"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+        for spec in ["0", "ctrl-1", "ctrl-0 z", "g 1", "g 0"] {
+            let mut config = TuiKeymap::default();
+            config.vim_normal.move_line_start = Some(one(spec));
+            config.vim_operator.motion_line_start = Some(one(spec));
+            RuntimeKeymap::from_config(&config)
+                .expect("zero, modified digits and chord completions remain available");
+        }
+        let mut config = TuiKeymap::default();
+        config.vim_text_object.word = Some(one("0 z"));
+        assert!(
+            RuntimeKeymap::from_config(&config)
+                .unwrap_err()
+                .contains("reserved for Vim counts")
+        );
+        config.vim_text_object.word = Some(one("0"));
+        RuntimeKeymap::from_config(&config).expect("standalone object zero remains available");
+        config.vim_text_object.word = Some(one("1"));
+        config.list.move_up = Some(one("2"));
+        RuntimeKeymap::from_config(&config).expect("other contexts do not reserve count digits");
+    }
+
+    #[test]
     fn vim_search_preserves_custom_motion_bindings() {
         for operator in [false, true] {
             let mut config = TuiKeymap::default();
@@ -3968,6 +4304,9 @@ mod tests {
             ("u", "undo"),
             ("ctrl-r", "redo"),
             ("shift-r", "enter_replace_mode"),
+            ("shift-p", "paste_before"),
+            ("shift-x", "delete_char_backward"),
+            ("shift-s", "substitute_line"),
         ] {
             for (context, action, suffix) in [
                 ("vim_normal", "move_left", ""),
@@ -3996,6 +4335,30 @@ mod tests {
                     "{context}.{action} = {key}{suffix}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn configured_vim_actions_resolve_chords_and_unbindings() {
+        let config: TuiKeymap = toml::from_str(
+            r#"
+            [vim_normal]
+            move_left = ["~", "ctrl-alt-~"]
+            move_right = "shift-~ g"
+            paste_before = "z p"
+            delete_char_backward = "z x"
+            substitute_line = []
+        "#,
+        )
+        .expect("valid keymap");
+        let runtime = RuntimeKeymap::from_config(&config).expect("valid bindings");
+        assert!(runtime.vim_normal.toggle_case.is_empty());
+        assert!(runtime.vim_normal.substitute_line.is_empty());
+        for action in ["paste_before", "delete_char_backward"] {
+            assert!(runtime.chords.bindings.iter().any(|binding| {
+                binding.action.context == KeymapContext::VimNormal
+                    && binding.action.action == action
+            }));
         }
     }
 
@@ -4217,6 +4580,7 @@ mod tests {
         keymap.agents.toggle_grouping = Some(one("f8"));
 
         let runtime = RuntimeKeymap::from_config(&keymap).expect("runtime keymap");
+        let runtime = (*runtime).clone();
         assert_eq!(
             (
                 runtime.app.open_agents,
@@ -4334,6 +4698,21 @@ mod tests {
             keymap.agents.stop = Some(one(binding));
             assert!(RuntimeKeymap::from_config(&keymap).is_ok());
         }
+    }
+
+    #[test]
+    fn grouping_yields_to_a_workspace_chord_only_when_active() {
+        let keymap =
+            toml::from_str("[global]\nopen_external_editor = []\nfocus_main_composer = 'ctrl-g c'")
+                .unwrap();
+        let workspace = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
+        assert!(workspace.agents.toggle_grouping.is_empty());
+
+        let classic = RuntimeKeymap::for_session(&keymap, /*workspace*/ false).unwrap();
+        assert_eq!(
+            classic.agents.toggle_grouping,
+            RuntimeKeymap::defaults().agents.toggle_grouping
+        );
     }
 
     #[test]
@@ -4615,10 +4994,16 @@ mod tests {
         let runtime = RuntimeKeymap::from_config(&keymap).expect("config should parse");
         assert!(runtime.composer.toggle_shortcuts.is_empty());
         keymap.global.hide_pane = Some(KeybindingsSpec::Many(vec![]));
+        keymap.global.hide_all_sidebars = Some(KeybindingsSpec::Many(vec![]));
         keymap.global.focus_sidebar_content = Some(KeybindingsSpec::Many(vec![]));
         keymap.global.focus_pane_right = Some(KeybindingsSpec::Many(vec![]));
         let runtime = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
-        for action in ["hide_pane", "focus_sidebar_content", "focus_pane_right"] {
+        for action in [
+            "hide_pane",
+            "hide_all_sidebars",
+            "focus_sidebar_content",
+            "focus_pane_right",
+        ] {
             assert!(
                 runtime
                     .primary_hint(KeymapContext::Global, action)
@@ -4687,6 +5072,7 @@ mod tests {
         keymap.global.leader = Some(one("ctrl-r"));
         let runtime = RuntimeKeymap::from_config(&keymap)
             .expect("an unused leader must preserve single-key shortcuts");
+        let runtime = (*runtime).clone();
         assert_eq!(
             (
                 runtime.composer.history_search_previous,
@@ -4704,6 +5090,7 @@ mod tests {
             keymap.global.leader = Some(one(leader));
             let runtime = RuntimeKeymap::from_config(&keymap)
                 .expect("an unused leader must preserve transcript paging");
+            let runtime = (*runtime).clone();
             assert_eq!(
                 (
                     runtime.pager.page_up,

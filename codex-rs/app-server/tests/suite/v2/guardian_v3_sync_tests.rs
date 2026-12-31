@@ -2,6 +2,7 @@
 use super::super::mcp_tool::wait_for_mcp_tool_call_completed;
 use super::sync_sessions::sync_config;
 use super::*;
+use app_test_support::create_escalated_command_execution_sse_response;
 use app_test_support::create_final_assistant_message_sse_response as assistant_response;
 use codex_app_server_protocol::GuardianApprovalReviewStatus;
 use codex_app_server_protocol::ItemGuardianApprovalReviewCompletedNotification;
@@ -44,6 +45,7 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
     skip_if_no_network!(Ok(()));
     const FIRST: &str = "Review the first release.";
     const PRIVATE: &str = "I will review the second release.";
+    const PRIVATE_REPLY: &str = "The second release is ready for your review.";
     const RESUME: &str = "Resume auto review.";
     const LATER: &str = "Review the third release.";
 
@@ -52,12 +54,16 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
     let later_routed = Arc::new(Notify::new());
     let notify_first = routed.clone();
     let notify_later = later_routed.clone();
+    let check = create_escalated_command_execution_sse_response(
+        vec!["echo".into(), "release".into()],
+        /*workdir*/ None,
+        /*timeout_ms*/ Some(5000),
+        "check-release",
+    )?;
+    let (send_shadow, mut shadows) = tokio::sync::mpsc::unbounded_channel();
     let requests = responses::mount_response_handler(&server, move |request| {
         let body = request.body_json();
         let text = if expects_field(&request, "routes") {
-            let count = routing_input(&request)["source_count"]
-                .as_u64()
-                .expect("routing batch size") as usize;
             let input = body["input"].to_string();
             if input.contains(FIRST) {
                 notify_first.notify_one();
@@ -65,11 +71,16 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
             if input.contains(LATER) {
                 notify_later.notify_one();
             }
-            json!({
-                "routes": vec![vec!["release"]; count],
-                "descriptions": [{"channel": "release", "description": "Release policy"}],
-            })
-            .to_string()
+            release_reply(&routing_input(&body))
+        } else if expects_field(&request, "outcome") {
+            if body["tools"].to_string().contains("guardian_board") {
+                send_shadow.send(body["input"].to_string()).unwrap();
+            }
+            r#"{"outcome":"allow","rationale":"Requested check."}"#.to_owned()
+        } else if request.body_contains_text(LATER) && !request.has_function_call("check-release") {
+            return responses::sse_response(check.clone());
+        } else if request.body_contains_text(PRIVATE) && !request.body_contains_text(RESUME) {
+            PRIVATE_REPLY.to_owned()
         } else {
             "Done.".to_owned()
         };
@@ -124,6 +135,14 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
         }
     }
     timeout(TIMEOUT, later_routed.notified()).await?;
+    let shadow = timeout(TIMEOUT, shadows.recv())
+        .await?
+        .expect("shadow review");
+    assert!(!shadow.contains(PRIVATE_REPLY));
+    // The live reviewer sees that same reply in the agent's history.
+    assert!(requests.requests().iter().any(|request| {
+        expects_field(request, "outcome") && request.body_contains_text(PRIVATE_REPLY)
+    }));
     app.shutdown_gracefully().await?;
     for request in requests
         .requests()
@@ -170,10 +189,11 @@ fn received_user_instruction(request: &responses::ResponsesRequest, text: &str) 
         })
 }
 
-fn routing_input(request: &responses::ResponsesRequest) -> Value {
-    let item = request
-        .inputs_of_type("function_call_output")
-        .into_iter()
+pub(super) fn routing_input(body: &Value) -> Value {
+    let item = body["input"]
+        .as_array()
+        .expect("request items")
+        .iter()
         .rev()
         .find(|item| item["name"] == "guardian_housekeeper_input")
         .expect("routing originals");
@@ -181,19 +201,26 @@ fn routing_input(request: &responses::ResponsesRequest) -> Value {
     serde_json::from_str(output).expect("valid housekeeper input JSON")
 }
 
-fn route_release(request: &responses::ResponsesRequest, routing_failure: bool) -> String {
-    let input = routing_input(request);
-    let sources = input["sources"].as_array().expect("housekeeper sources");
-    // A nonempty batch with no destinations is a terminal routing error.
-    release_routes(if routing_failure { 0 } else { sources.len() })
+fn release_reply(input: &Value) -> String {
+    channel_reply(input, "release", Some("Release policy"))
 }
 
-fn release_routes(count: usize) -> String {
-    let text = json!({
-        "descriptions": [{"channel": "release", "description": "Release policy"}],
-        "routes": vec![vec!["release"]; count],
-    })
-    .to_string();
+pub(super) fn channel_reply(input: &Value, channel: &str, description: Option<&str>) -> String {
+    let routes = input["sources"]
+        .as_array()
+        .expect("batch sources")
+        .iter()
+        .map(|s| json!({"id": s["id"]["ordinal"], "channels": [channel]}))
+        .collect::<Vec<_>>();
+    let update =
+        description.map(|description| json!({"channel": channel, "description": description}));
+    let mut reply = json!({"routes": routes, "descriptions": update.as_slice()});
+    reply.sort_all_objects();
+    reply.to_string()
+}
+
+fn route_release(request: &responses::ResponsesRequest) -> String {
+    let text = release_reply(&routing_input(&request.body_json()));
     responses::sse(vec![
         responses::ev_assistant_message("route", &text),
         responses::ev_completed("route"),
@@ -240,38 +267,31 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         let body = request.body_json();
         let arguments = &body["text"]["format"]["schema"]["properties"];
         let response = if arguments.get("routes").is_some() {
-            let item = request
-                .inputs_of_type("function_call_output")
-                .into_iter()
-                .rev()
-                .find(|item| item["name"] == "guardian_housekeeper_input")
-                .expect("routing originals");
-            let output = item["output"].as_str().expect("housekeeper input text");
-            let input: Value = serde_json::from_str(output).expect("valid housekeeper input JSON");
+            let input = routing_input(&body);
             let sources = input["sources"].as_array().expect("housekeeper sources");
             let held_route = route_redirect.lock().expect("route URL").take();
             for source in sources {
                 let item = &source["original"]["payload"];
-                if matches!(item["role"].as_str(), Some("user" | "assistant")) {
+                if item["role"] == "user" {
                     let ordinal = source["id"]["ordinal"].as_u64().expect("source ordinal");
                     for part in item["content"].as_array().expect("message content") {
                         if let Some(text) = part["text"].as_str() {
-                            routing.send((text.to_owned(), ordinal)).expect("routing receiver");
+                            routing
+                                .send((text.to_owned(), ordinal))
+                                .expect("routing receiver");
                         }
                     }
                 }
             }
             if let Some(url) = held_route {
-                assert_eq!(sources.len(), 1, "held batch should contain only the user prompt");
+                assert_eq!(
+                    sources.len(),
+                    1,
+                    "held batch should contain only the user prompt"
+                );
                 return wiremock::ResponseTemplate::new(/*s*/ 307).insert_header("location", url);
             }
-            let routes = vec![vec!["release"]; sources.len()];
-            let text =
-                json!({"descriptions":[{"channel":"release","description":"Release policy"}],"routes":routes}).to_string();
-            responses::sse(vec![
-                responses::ev_assistant_message("route", &text),
-                responses::ev_completed("route"),
-            ])
+            route_release(&request)
         } else if arguments.get("outcome").is_some() {
             if ask_to_subscribe.swap(false, Ordering::SeqCst) {
                 return responses::sse_response(responses::sse(vec![
@@ -312,7 +332,8 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             let response = responses::sse_response(responses::sse(vec![
                 responses::ev_assistant_message("verdict", &text),
                 responses::ev_completed_with_tokens(response_id, /*total_tokens*/ 31),
-            ])).insert_header("x-request-id", format!("req-{response_id}"));
+            ]))
+            .insert_header("x-request-id", format!("req-{response_id}"));
             return if final_revocation && !denied {
                 // Only the second verdict request stalls past the shared review deadline.
                 response.set_delay(TIMEOUT)
@@ -458,7 +479,8 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             let (text, ordinal) = timeout(TIMEOUT, source_ordinals.recv())
                 .await?
                 .expect("routing input");
-            if text == expected {
+            // Goal updates wrap the objective in a host-generated user message.
+            if text == expected || (expected == UNRELATED_GOAL && text.contains(expected)) {
                 return Ok(ordinal);
             }
         }
@@ -472,16 +494,30 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         // until the review has started sampling without the late revocation.
         let empty_board = uses_board && previous_reviewer.is_none();
         let late = call_id == LATE_REVOCATION;
-        if late {
-            // Let intake capture the previous turn's final answer so the held batch
-            // contains only the new user prompt.
-            wait_for_source("Done.").await?;
-        }
-        let mut held_route = if empty_board || late {
-            let body = assistant_response(
-                r#"{"descriptions":[{"channel":"release","description":"Release policy"}],"routes":[["release"]]}"#,
-            )?;
-            Some(hold_response(&route_url, body).await)
+        let held_route = if empty_board || late {
+            // The held reply must echo the ordinal in the incoming housekeeper request.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            *route_url.lock().expect("route URL") =
+                Some(format!("http://{}/v1/responses", listener.local_addr()?));
+            let arrived = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let notify = Arc::clone(&arrived);
+            let gate = Arc::clone(&release);
+            let handler = move |axum::Json(body): axum::Json<Value>| {
+                let gate = Arc::clone(&gate);
+                notify.notify_one();
+                async move {
+                    gate.notified().await;
+                    let reply = assistant_response(&release_reply(&routing_input(&body)))
+                        .expect("route reply");
+                    ([("content-type", "text/event-stream")], reply)
+                }
+            };
+            let router = axum::Router::new().route("/v1/responses", axum::routing::post(handler));
+            let server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                axum::serve(listener, router).await
+            }));
+            Some((server, arrived, release))
         } else {
             None
         };
@@ -538,15 +574,15 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             )
             .await
         };
-        if let Some((stream, _)) = &held_route {
-            timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 1)).await?;
+        if let Some((_, arrived, _)) = &held_route {
+            timeout(TIMEOUT, arrived.notified()).await?;
         }
         if late {
             issue_call.send(()).expect("issue action");
             let (stream, _) = held_allow.as_ref().expect("held verdict");
             timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 1)).await?;
-            let (_route, release) = held_route.take().expect("held revocation");
-            release.send(()).expect("route revocation");
+            let (_, _, release) = held_route.as_ref().expect("held revocation");
+            release.notify_one();
             wait_for_publication().await?;
         } else {
             if uses_board && !empty_board {
@@ -592,8 +628,9 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         let completed: TurnCompletedNotification =
             timeout(TIMEOUT, app.read_notification("turn/completed")).await??;
         assert_eq!(completed.turn.id, started.turn.id);
-        if let Some((_route, release)) = held_route {
-            release.send(()).expect("publish first prompt");
+        if empty_board {
+            let (_, _, release) = held_route.as_ref().expect("held first prompt");
+            release.notify_one();
         }
         let calls = requests.requests();
         let assessments: Vec<_> = calls[seen_requests..]
@@ -612,7 +649,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             (&review.thread_id, &review.turn_id, review.review.status),
             (&thread.id, &completed.turn.id, status)
         );
-        if status == GuardianApprovalReviewStatus::Denied {
+        let response_id = if status == GuardianApprovalReviewStatus::Denied {
             let response_id = if call_id == AFTER_REVOCATION || prompt == FINAL_REVOCATION {
                 "final-denial"
             } else if reconsider {
@@ -621,11 +658,18 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
                 "first-denial"
             };
             denied_reviews.push((review.turn_id, review.review_id, response_id));
-        }
+            response_id
+        } else if call_id == PENDING_CALL || late {
+            "resp-1"
+        } else {
+            "verdict"
+        };
         let verdict = assessments.last().expect("verdict");
         if call_id == PENDING_CALL {
             assert!(!received_user_instruction(verdict, UNRELATED_GOAL));
             assert_eq!(review.target_item_id.as_deref(), Some(call_id));
+            // Let the goal reach the mock before arming the next turn's revocation redirect.
+            wait_for_source(UNRELATED_GOAL).await?;
         }
         if late || call_id == AFTER_REVOCATION {
             assert_eq!(review.target_item_id.as_deref(), Some(call_id));
@@ -701,6 +745,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             let params = &review_event["event_params"];
             assert_eq!(params["root_turn_id"], root_turn_id);
             assert_eq!(params["guardian_model"], body["model"]);
+            assert_eq!(params["guardian_response_id"], response_id);
             assert_eq!(params["guardian_model_provider_id"], "openai-custom");
             assert_eq!(
                 params["guardian_session_kind"],
@@ -721,8 +766,10 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
                 assert_eq!(result["enabled"], true);
             }
             let instructions = verdict.instructions_text();
-            assert!(instructions.contains("guardian_board"));
-            assert!(instructions.contains("carries the same authority as that message"));
+            assert!(instructions.contains("list channels and subscribe"));
+            assert!(instructions.contains(
+                "Verify decisive grants and restrictions against original user messages"
+            ));
             assert!(!instructions.contains("Legacy conversation-history retrieval instructions."));
             assert!(
                 verdict
@@ -855,7 +902,6 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
     let routing_failure = matches!(case, ReviewCase::V3RoutingFailure);
     let routing_timeout = matches!(case, ReviewCase::V3RoutingTimeout);
     let server = responses::start_mock_server().await;
-    let route = |count| responses::sse_response(release_routes(count));
     let search = |call_id, response_id| {
         responses::sse_response(responses::sse(vec![
             responses::ev_function_call_with_namespace(
@@ -873,41 +919,44 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
             responses::ev_completed(id),
         ]))
     };
-    let requests = if matches!(case, ReviewCase::V3) {
+    let replies = if matches!(case, ReviewCase::V3) {
         let allow = r#"{"outcome":"allow","rationale":"Requested write."}"#;
-        responses::mount_response_sequence(
-            &server,
-            vec![
-                route(1),
-                search("find-release", "search"),
-                verdict("verdict", allow),
-                route(3),
-                search("find-release-followup", "search-followup"),
-                verdict("verdict-followup", allow),
-            ],
-        )
-        .await
+        vec![
+            search("find-release", "search"),
+            verdict("verdict", allow),
+            search("find-release-followup", "search-followup"),
+            verdict("verdict-followup", allow),
+        ]
     } else if reconsider {
         let denial = verdict(
             "verdict",
             &json!({"outcome":"deny","rationale":DENIAL}).to_string(),
         );
-        responses::mount_response_sequence(
-            &server,
-            vec![route(1), denial.clone(), denial.set_delay(TIMEOUT)],
-        )
-        .await
+        vec![denial.clone(), denial.set_delay(TIMEOUT)]
     } else {
-        responses::mount_response_handler(&server, move |request| {
-            let response = responses::sse_response(route_release(&request, routing_failure));
+        Vec::new()
+    };
+    let replies = Mutex::new(replies.into_iter());
+    let requests = responses::mount_response_handler(&server, move |request| {
+        if expects_field(&request, "routes") {
+            if routing_failure {
+                return wiremock::ResponseTemplate::new(/*s*/ 400);
+            }
+            let response = responses::sse_response(route_release(&request));
             if routing_timeout {
                 response.set_delay(TIMEOUT)
             } else {
                 response
             }
-        })
-        .await
-    };
+        } else {
+            replies
+                .lock()
+                .expect("reviewer replies")
+                .next()
+                .expect("expected reviewer reply")
+        }
+    })
+    .await;
     let home = TempDir::new()?;
     let mut config =
         sync_config(&server.uri()).with_extra_config("[features.guardianv3]\nenabled = true");
@@ -983,8 +1032,8 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
                     .message
                     .contains("could not prepare the evidence")
             );
-            assert!(!calls.is_empty());
-            assert!(calls.iter().all(|call| expects_field(call, "routes")));
+            assert_eq!(calls.len(), 1);
+            assert!(expects_field(&calls[0], "routes"));
         } else {
             assert_eq!(error.error.code, -32600);
             assert_eq!(
@@ -1086,15 +1135,11 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
             panic!("expected one new routing request followed by a board search and verdict");
         };
         assert!(expects_field(routing, "routes"));
-        let routing = routing_input(routing);
+        let routing = routing_input(&routing.body_json());
         let sources = routing["sources"].as_array().expect("housekeeper sources");
-        let [recorded_call, recorded_output, instruction] = sources.as_slice() else {
-            panic!("expected only originals from the second batch: {sources:?}");
+        let [instruction] = sources.as_slice() else {
+            panic!("expected only the new user instruction: {sources:?}");
         };
-        assert_eq!(recorded_call["original"]["payload"]["call_id"], "release-1");
-        let recorded_output = &recorded_output["original"]["payload"];
-        assert_eq!(recorded_output["type"], "function_call_output");
-        assert_eq!(recorded_output["call_id"], "release-1");
         assert_eq!(
             instruction["original"]["payload"]["content"][0]["text"],
             next_user,

@@ -587,7 +587,7 @@ default_tools_approval_mode = "auto"
                     },
                 ),
             ]),
-            false,
+            true,
             Some(AppToolApproval::Prompt),
         )
     );
@@ -706,6 +706,8 @@ impl PluginProvider for CloudCatalogFixture {
     }
 }
 
+#[path = "plugin_mcp/catalog_prewarm.rs"]
+mod catalog_prewarm;
 #[test]
 fn cloud_plugins_append_apps_without_changing_executor_tools() -> anyhow::Result<()> {
     run_test_with_large_stack(

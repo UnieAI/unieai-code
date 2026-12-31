@@ -890,7 +890,7 @@ description = "Research role"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = """
-Research with UnieAI carefully."""
+Research with Codex carefully."""
 "#,
     )
     .expect("parse expected agent");

@@ -119,10 +119,10 @@ export function apply(ctx) {
     let hint = null;
     try {
       if (code === "UNKNOWN_TOOL") {
-        const names = ctx.tools.schemas(exec.agent).map((schema) => schema.name);
+        const names = ctx.tools.getAll(exec.agent).map((tool) => tool.name);
         hint = unknownToolHint(exec.name, names);
       } else if (code === "INVALID_ARGS") {
-        const tool = ctx.tools.get(exec.name, exec.agent);
+        const tool = ctx.tools.getRegistration(exec.name, exec.agent);
         if (tool && typeof exec.arguments === "string" && exec.arguments.trim()) hint = invalidJsonHint(tool.name, tool.parameters);
         else hint = tool ? parameterSummary(tool.name, tool.parameters) : null;
       }

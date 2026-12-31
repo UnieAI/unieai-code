@@ -55,6 +55,7 @@ pub enum BlockingMetricsDestination<'a> {
 impl BlockingHttpService<'_> {
     fn json_exporter(endpoint: &str) -> OtelExporter {
         OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: endpoint.to_string(),
             headers: HashMap::new(),
             protocol: OtelHttpProtocol::Json,
@@ -75,6 +76,7 @@ impl BlockingHttpService<'_> {
             trace_exporter: OtelExporter::None,
             metrics_exporter: OtelExporter::None,
             runtime_metrics: false,
+            resource_attributes: HashMap::new(),
             span_attributes: HashMap::new(),
             tracestate: BTreeMap::new(),
         }

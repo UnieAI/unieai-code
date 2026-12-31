@@ -10,6 +10,7 @@ pub use codex_protocol::turn_input::TurnAttribution;
 pub use compaction_resume_metadata::CompactionResumeMetadata;
 pub use compaction_resume_metadata::DynamicToolsSnapshot;
 pub use compaction_resume_metadata::PreviousTurnSettings;
+pub use compaction_resume_metadata::SpawnEnvironmentGrant;
 pub use compaction_resume_metadata::resume_multi_agent_version;
 
 mod compaction_checkpoint;
@@ -20,6 +21,8 @@ pub use initialization::HistoryInitialization;
 
 use std::borrow::Borrow;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::path::PathBuf;
@@ -102,9 +105,34 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_replay_sources: Vec<ImageReplaySource>,
 
+    /// Trusted prepared dimensions keyed by the upload result, local to this envelope.
+    /// Only used until server usage arrives. Replayed references without dimensions
+    /// retain the conservative estimate.
+    #[serde(skip)]
+    pub prepared_file_image_dimensions: BTreeMap<String, (u32, u32)>,
+
+    /// Completed file-audio transcripts keyed by the final upload file ID.
+    /// Persisted with the item and never model-visible.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_audio_transcripts: BTreeMap<String, Arc<str>>,
+
+    /// One slot per retained inline recording, in content order. A missing value
+    /// marks unsupported user audio, a storage omission or an optional standalone miss.
+    /// Never sent to the parent model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_audio_transcripts: Vec<Option<Arc<str>>>,
+
+    /// Tool audio file IDs whose completed speech did not fit the transcript budget.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub omitted_tool_audio_transcripts: BTreeSet<String>,
+
     /// Complete retained records actually delivered by this Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardian_sources: Vec<RetainedSource>,
+
+    /// Keep the sender role out of the original list so older readers can skip it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian_sender_source: Option<Box<RetainedSource>>,
 
     /// Completed sync reviews delivered by this complete Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -195,7 +223,8 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_output: bool,
 
-    /// Copied parent user/assistant context must not become child-local authorization.
+    /// Marks copied parent context so Guardian can distinguish it from the child's
+    /// own authorization evidence and hook output.
     /// The serialized field name is retained for compatibility with saved history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherited_user_message: bool,
@@ -203,6 +232,10 @@ pub struct CodexHarnessMetadata {
     /// Sender context captured by the host when this task message was accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_user_messages: Option<Box<SenderUserMessages>>,
+    /// Format of the original assistant text, before rendering.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub content_format: Option<codex_protocol::items::AgentMessageFormat>,
 }
 
 /// Facts that connect an ordinary accepted input to its originating realtime frames.
@@ -229,7 +262,7 @@ pub struct RealtimeSessionInputMetadata {
 pub struct ImageReplaySource {
     pub prepared_url_digest: Vec<u8>,
     pub detail: Option<codex_protocol::models::ImageDetail>,
-    pub original_data_url: Arc<String>,
+    pub original_data_url: Arc<str>,
 }
 
 impl std::fmt::Debug for ImageReplaySource {
@@ -251,9 +284,17 @@ impl CodexHarnessMetadata {
             .map(|text| (text, text.is_empty()))
     }
 
+    /// Host evidence carried by this reviewer message, including the saved sender snapshot.
+    pub fn guardian_delivery_sources(&self) -> impl Iterator<Item = &RetainedSource> + Clone {
+        self.guardian_sources
+            .iter()
+            .chain(self.guardian_sender_source.as_deref())
+    }
+
     /// Shortened messages no longer prove complete instruction or review delivery.
     pub fn mark_retained_sources_incomplete(&mut self) {
         self.guardian_review_ids.clear();
+        self.guardian_sender_source = None;
         self.guardian_source_order_guidance = false;
         self.guardian_retained_omissions = None;
         if let Some(source) = &mut self.retained_source {
@@ -529,9 +570,11 @@ impl RolloutItem {
     }
 }
 
-/// Host-only data saved with a rollout event to support recovery.
-#[derive(Debug, Clone)]
+/// Host-only data for rollout persistence and recovery.
+#[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// Write-time policy only. This flag is never serialized.
+    pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.
     pub rejected_audio_file_ids: Vec<String>,
 }
@@ -835,6 +878,35 @@ impl InitialHistory {
             } if event.thread_id == Some(resumed.conversation_id) => Some(&event.thread_settings),
             _ => None,
         })
+    }
+
+    /// Paginated history can end at a checkpoint before its settings record was written.
+    pub fn resumed_spawn_environment_ids(&self) -> Option<&[String]> {
+        let Self::Resumed(resumed) = self else {
+            return None;
+        };
+        for item in resumed.history.iter().rev() {
+            match item {
+                RolloutItem::EventMsg {
+                    event: EventMsg::ThreadSettingsApplied(event),
+                    ..
+                } if event.thread_id == Some(resumed.conversation_id) => {
+                    return event.thread_settings.spawn_environment_ids.as_deref();
+                }
+                RolloutItem::Compacted(compacted) => {
+                    if let Some(grant) = compacted
+                        .resume_metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.spawn_environment_grant.as_ref())
+                        && grant.thread_id == resumed.conversation_id
+                    {
+                        return Some(&grant.environment_ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn get_resumed_session_meta(&self) -> Option<&SessionMeta> {

@@ -1,3 +1,6 @@
+mod budget;
+
+pub(crate) use budget::AgentPluginSearchBudget;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -10,6 +13,7 @@ use codex_connectors::AppToolPolicyInput;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpBinding;
 use codex_mcp::McpServerExposure;
+use codex_mcp::ResolvedMcpCatalog;
 use codex_mcp::ToolInfo as McpToolInfo;
 use codex_mcp::tool_is_model_visible;
 use codex_tools::ToolExposure;
@@ -21,8 +25,11 @@ const MAX_AGENT_PLUGIN_MCP_SPEC_BYTES: usize = 8_000;
 const MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES: usize = 64_000;
 
 use crate::config::Config;
+use crate::search_mcp::check_web_run_policy;
+use crate::search_mcp::is_registered_web_run;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::McpHandlerDefinition;
+use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolRegistry;
 
 #[derive(Default)]
@@ -149,7 +156,7 @@ fn append_mcp_tools(
     // Keep regular MCP tools first; Apps tools also require connector and policy checks.
     let non_app_tools = filter_non_codex_apps_mcp_tools_only(all_mcp_tools);
     let app_tools = apps_enabled
-        .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config))
+        .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config, mcp_server_catalog))
         .into_iter()
         .flatten();
     let exposure = if search_tool_enabled {
@@ -209,28 +216,21 @@ fn append_mcp_tools(
             handler
         };
 
-        let fits_agent_budget = if agent_plugin {
-            handler.model_spec_bytes().is_ok_and(|bytes| {
-                if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES {
-                    return false;
-                }
-                let next = agent_plugin_bytes.saturating_add(bytes);
-                if next <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES {
-                    agent_plugin_bytes = next;
-                    true
-                } else {
-                    false
-                }
-            })
-        } else {
-            true
+        // Keep the original admission order for the eager Code Mode catalog.
+        // Overflow can still participate in native search, subject to policy.
+        let tool_exposure = match handler.agent_plugin_spec_bytes() {
+            None => exposure,
+            Some(bytes) if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES => ToolExposure::Hidden,
+            Some(bytes) if bytes <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES - agent_plugin_bytes => {
+                agent_plugin_bytes += bytes;
+                exposure
+            }
+            Some(_) if search_tool_enabled => ToolExposure::DeferredModelOnly,
+            Some(_) => ToolExposure::Hidden,
         };
-        let tool_exposure = if fits_agent_budget {
-            exposure
-        } else {
-            ToolExposure::Hidden
-        };
-        if registry.register_external_with_exposure(handler, tool_exposure) && fits_agent_budget {
+        if registry.register_external_with_exposure(handler, tool_exposure)
+            && tool_exposure != ToolExposure::Hidden
+        {
             registered_tools.insert(tool_name);
         }
     }
@@ -248,6 +248,7 @@ fn filter_non_codex_apps_mcp_tools_only(
 fn filter_codex_apps_mcp_tools<'a>(
     mcp_tools: &'a [McpToolInfo],
     config: &'a Config,
+    mcp_server_catalog: &'a ResolvedMcpCatalog,
 ) -> impl Iterator<Item = &'a McpToolInfo> + 'a {
     let app_tool_policy = AppToolPolicyEvaluator::new(&config.config_layer_stack);
 
@@ -261,6 +262,9 @@ fn filter_codex_apps_mcp_tools<'a>(
         let Some(connector_id) = tool.connector_id.as_deref() else {
             return false;
         };
+        if is_search_web_run(tool, mcp_server_catalog) && !should_expose_web_run(config) {
+            return false;
+        }
         let annotations = tool.tool.annotations.as_ref();
         app_tool_policy
             .policy(AppToolPolicyInput {
@@ -273,6 +277,19 @@ fn filter_codex_apps_mcp_tools<'a>(
             })
             .enabled
     })
+}
+
+pub(crate) fn is_search_web_run(tool: &McpToolInfo, catalog: &ResolvedMcpCatalog) -> bool {
+    is_registered_web_run(tool)
+        && catalog.server(tool.server_key()).is_some_and(|server| {
+            server
+                .source()
+                .is_host_owned_apps(server.name(), server.config())
+        })
+}
+
+fn should_expose_web_run(config: &Config) -> bool {
+    check_web_run_policy(config).is_ok()
 }
 
 #[cfg(test)]

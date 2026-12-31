@@ -81,8 +81,8 @@ use super::onboarding_screen::StepState;
 mod headless_chatgpt_login;
 mod unieai_self_hosted;
 
-use unieai_self_hosted::SelfHostedState;
 pub(super) use headless_chatgpt_login::render_device_code_prompt;
+use unieai_self_hosted::SelfHostedState;
 
 #[derive(Clone)]
 pub(crate) enum SignInState {
@@ -144,7 +144,10 @@ impl SignInOption {
     fn is_alternative(self) -> bool {
         // The UnieAI options are top-level picker entries, not part of the
         // upstream "sign in another way" submenu.
-        matches!(self, Self::ApiKey | Self::Bedrock | Self::Gcp | Self::Gateway)
+        matches!(
+            self,
+            Self::ApiKey | Self::Bedrock | Self::Gcp | Self::Gateway
+        )
     }
 }
 

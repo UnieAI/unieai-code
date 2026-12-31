@@ -129,7 +129,6 @@ use codex_app_server_protocol::MockExperimentalMethodParams;
 use codex_app_server_protocol::MockExperimentalMethodResponse;
 use codex_app_server_protocol::ModelListParams;
 use codex_app_server_protocol::ModelListResponse;
-use codex_app_server_protocol::ModelProviderError;
 use codex_app_server_protocol::PermissionProfileListParams;
 use codex_app_server_protocol::PermissionProfileListResponse;
 use codex_app_server_protocol::PermissionProfileSummary;
@@ -542,6 +541,7 @@ mod diagnostics;
 mod environment_processor;
 mod feedback_doctor_report;
 mod feedback_processor;
+mod feedback_rollout_attachment;
 mod feedback_rollout_history;
 mod feedback_thread_index;
 mod fs_processor;
@@ -612,6 +612,13 @@ use crate::thread_state::ThreadStateManager;
 use token_usage_replay::restored_token_usage_turn_id;
 use token_usage_replay::send_thread_token_usage_update_to_connection;
 
+fn is_chatgpt_mobile_client(name: &str) -> bool {
+    matches!(
+        name,
+        "codex_chatgpt_android_remote" | "codex_chatgpt_ios_remote"
+    )
+}
+
 pub(crate) fn apply_live_thread_settings(
     thread: &mut Thread,
     loaded_thread: &CodexThread,
@@ -638,7 +645,7 @@ fn apply_thread_view_settings(
     environments: Vec<ThreadEnvironment>,
 ) {
     thread.daybreak_program_propagation_enrolled =
-        Some(loaded_thread.daybreak_program_propagation_enrolled());
+        Some(loaded_thread.enabled(Feature::DaybreakProgramPropagation));
     thread.model = Some(model);
     thread.reasoning_effort = reasoning_effort;
     thread.environments = Some(environments);
@@ -706,23 +713,16 @@ fn resolve_turn_environment_requests(
     Ok(Some(requests))
 }
 
-/// Project-local layers cannot define providers, so explicit selectors can use the startup map.
-fn config_for_provider(
-    startup: &Arc<Config>,
-    provider_id: &str,
+/// Named catalog and OAuth requests must see providers approved since startup.
+async fn config_for_provider(
+    manager: &ConfigManager,
+    provider_id: Option<&str>,
 ) -> Result<Arc<Config>, JSONRPCErrorError> {
-    if startup.model_provider_id == provider_id {
-        return Ok(Arc::clone(startup));
-    }
-    let provider = startup.model_providers.get(provider_id).ok_or_else(|| {
-        model_provider_error(&ModelProviderError::ModelProviderNotConfigured {
-            model_provider: provider_id.to_owned(),
-        })
-    })?;
-    let mut config = startup.as_ref().clone();
-    config.model_provider_id = provider_id.to_owned();
-    config.model_provider = provider.clone();
-    Ok(Arc::new(config))
+    manager
+        .load_non_project_config_with_provider(provider_id)
+        .await
+        .map(Arc::new)
+        .map_err(|err| config_load_error(&err))
 }
 
 fn resolve_runtime_workspace_roots(workspace_roots: Vec<AbsolutePathBuf>) -> Vec<AbsolutePathBuf> {
@@ -751,7 +751,7 @@ use self::thread_resume_redaction::*;
 use self::thread_summary::*;
 
 pub(crate) use self::thread_lifecycle::populate_thread_turns_from_history;
-pub(crate) use self::thread_summary::thread_settings_from_config_snapshot;
+pub(crate) use self::thread_summary::thread_settings_updated_notification;
 
 pub(crate) fn build_legacy_api_turns_from_rollout_items(items: &[RolloutItem]) -> Vec<Turn> {
     let mut builder = ThreadHistoryBuilder::new();

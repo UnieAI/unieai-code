@@ -5,6 +5,7 @@
 use crate::CodexThread;
 use crate::ConfigRefreshOutcome;
 use crate::config::Config;
+use codex_async_utils::pending_completion;
 use codex_config::CloudConfigBundleBinding;
 use codex_config::CloudConfigBundleBindingStatus;
 use codex_config::GuardianPolicySnapshot;
@@ -53,14 +54,21 @@ impl ThreadRegistryState {
     }
 
     pub(super) fn pending_guardian_refresh(&self) -> Option<watch::Receiver<()>> {
-        self.guardian_refresh
-            .as_ref()
-            .filter(|confirmation| confirmation.has_changed().is_ok())
-            .cloned()
+        pending_completion(self.guardian_refresh.as_ref()).cloned()
     }
 }
 
 impl ThreadRegistry {
+    /// Release capacity while removal is still exclusive. A replacement can
+    /// register under the same ID as soon as the caller drops the write lock.
+    pub(super) fn remove(threads: &mut LiveThreads, id: &ThreadId) -> Option<Arc<CodexThread>> {
+        threads.remove(id).inspect(|thread| {
+            let services = &thread.session.services;
+            services.local_agent_runtime.forget_v2_residency(*id);
+            services.mcp_runtime.revoke_ema();
+        })
+    }
+
     pub(crate) async fn read(&self) -> RwLockReadGuard<'_, LiveThreads> {
         RwLockReadGuard::map(self.state.read().await, |state| &state.threads)
     }

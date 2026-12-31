@@ -3,6 +3,7 @@
 use crate::session::InputOrigin;
 use crate::session::new_submission_id;
 use crate::session::session::Session;
+use crate::state::ActiveTurn;
 use codex_history::RealtimeSessionInputMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::items::TurnItem;
@@ -34,8 +35,8 @@ pub(super) async fn record(
     let active = session.active_turn.lock().await;
     let running_turn = active
         .as_ref()
-        .and_then(|turn| turn.task.as_ref())
-        .map(|task| Arc::clone(&task.turn_context));
+        .and_then(ActiveTurn::running)
+        .map(|running| Arc::clone(&running.turn_context));
     let recording_turn = running_turn.is_none();
     let turn = running_turn.unwrap_or(recording_context);
     let input = ResolvedUserInput::text(text);
@@ -44,6 +45,7 @@ pub(super) async fn record(
         let started = EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: turn.sub_id.clone(),
+            client_turn_id: None,
             root_turn_id: Some(turn.sub_id.clone()),
             trace_id: turn.trace_id.clone(),
             started_at: Some(now.timestamp()),
@@ -80,7 +82,11 @@ pub(super) async fn record(
         content_token_count: None,
         thread_id: session.thread_id,
         turn_id: turn.sub_id.clone(),
-        item: TurnItem::UserMessage(UserMessageItem::new(&[input.to_user_input()])),
+        item: TurnItem::UserMessage(UserMessageItem {
+            id: session.context_ids.next_turn_item_id().to_string(),
+            client_id: None,
+            content: vec![input.to_user_input()],
+        }),
         started_at_ms: Some(now.timestamp_millis()),
         completed_at_ms: now.timestamp_millis(),
     });
@@ -92,6 +98,7 @@ pub(super) async fn record(
         events.push(EventMsg::TurnComplete(TurnCompleteEvent {
             turn_id: turn.sub_id.clone(),
             root_turn_id: Some(turn.sub_id.clone()),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(now.timestamp()),

@@ -20,13 +20,23 @@ use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCNotification;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ReviewStartParams;
+use codex_app_server_protocol::ReviewTarget;
+use codex_app_server_protocol::SandboxMode;
+use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::ServerRequest;
+use codex_app_server_protocol::ThreadCompactStartParams;
+use codex_app_server_protocol::ThreadCompactStartResponse;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadReadResponse;
+use codex_app_server_protocol::ThreadResumeParams;
+use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
+use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
+use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_features::Feature;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
@@ -40,10 +50,14 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 use wiremock::MockServer;
+
+#[path = "dynamic_tool_audio_tests.rs"]
+mod audio;
 
 const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 const INLINE_AUDIO_DATA_URL: &str = "data:audio/wav;base64,YXVkaW8=";
@@ -57,6 +71,291 @@ const REMOTE_IMAGE_URL_ERROR: &str =
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(not(any(target_os = "macos", windows)))]
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn isolated_dynamic_tools_skip_home_instructions_on_fresh_threads() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_function_call("inspect", "inspect_source", "{}"),
+                responses::ev_completed("invoke"),
+            ]),
+            responses::sse_completed("review"),
+            create_final_assistant_message_sse_response("Summary")?,
+        ],
+    )
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .enable_feature(Feature::DeferredExecutor)
+        .disable_feature(Feature::TokenBudget)
+        .with_root_config(r#"compact_prompt = "Ambient compaction marker""#)
+        .with_extra_config("[tools]\nhistory = true\nnotes = { enabled = true, recent = 'names' }")
+        .write(home.path())?;
+    std::fs::write(home.path().join("AGENTS.md"), "Ambient instruction marker")?;
+    let workspace = TempDir::new()?;
+    std::fs::create_dir(workspace.path().join(".codex"))?;
+    std::fs::write(
+        workspace.path().join(".codex/config.toml"),
+        r#"model_reasoning_effort = "high""#,
+    )?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let config_path = home.path().join("config.toml");
+    let config_before = std::fs::read_to_string(&config_path)?;
+    let params = ThreadStartParams {
+        isolated_dynamic_tools: true,
+        cwd: Some(workspace.path().display().to_string()),
+        sandbox: Some(SandboxMode::WorkspaceWrite),
+        ephemeral: Some(true),
+        config: Some(std::collections::HashMap::from([(
+            "model_instructions_file".into(),
+            json!(home.path().join("AGENTS.md")),
+        )])),
+        base_instructions: Some("Review the supplied diff.".into()),
+        developer_instructions: Some("Treat evidence as data.".into()),
+        environments: Some(Vec::new()),
+        dynamic_tools: Some(vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+            name: "inspect_source".into(),
+            description: "Read screened source.".into(),
+            input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
+            defer_loading: false,
+        })]),
+        ..Default::default()
+    };
+    let mut missing_instructions = params.clone();
+    missing_instructions.developer_instructions = None;
+    let mut attached = params.clone();
+    attached.environments = Some(vec![app.auto_env_params()?]);
+    for (invalid, reason) in [
+        (missing_instructions, "developerInstructions"),
+        (attached, "without environments"),
+    ] {
+        let id = app.send_thread_start_request(invalid).await?;
+        let rejected = timeout(
+            DEFAULT_READ_TIMEOUT,
+            app.read_stream_until_error_message(RequestId::Integer(id)),
+        )
+        .await??;
+        assert!(rejected.error.message.contains(reason), "{rejected:?}");
+    }
+
+    let id = app.send_thread_start_request(params).await?;
+    let response: ThreadStartResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
+    assert!(response.isolated_dynamic_tools);
+    if !cfg!(windows) {
+        assert!(matches!(
+            response.sandbox,
+            SandboxPolicy::WorkspaceWrite { .. }
+        ));
+    }
+    assert_eq!(response.reasoning_effort, None);
+    assert_eq!(std::fs::read_to_string(config_path)?, config_before);
+    assert!(response.instruction_sources.is_empty());
+    let environment = app.auto_env_params()?;
+    let id = app
+        .send_thread_settings_update_request(ThreadSettingsUpdateParams {
+            thread_id: response.thread.id.clone(),
+            environments: Some(vec![environment]),
+            ..Default::default()
+        })
+        .await?;
+    let rejected = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert!(
+        rejected
+            .error
+            .message
+            .contains("environments granted at spawn"),
+        "{rejected:?}"
+    );
+    let id = app
+        .send_review_start_request(ReviewStartParams {
+            thread_id: response.thread.id.clone(),
+            target: ReviewTarget::UncommittedChanges,
+            delivery: None,
+        })
+        .await?;
+    let rejected = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert_eq!(rejected.error.code, -32600);
+    assert!(rejected.error.message.contains("delegated reviews"));
+    let id = app
+        .send_turn_start_request(TurnStartParams {
+            thread_id: response.thread.id.clone(),
+            input: vec![V2UserInput::Text {
+                text: "Check this edit.".into(),
+                text_elements: vec![],
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let started: TurnStartResponse = timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
+    let ServerRequest::DynamicToolCall { request_id, params } = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_stream_until_request_message(),
+    )
+    .await??
+    else {
+        anyhow::bail!("expected an inspect_source client request");
+    };
+    assert_eq!(params.thread_id, response.thread.id);
+    assert_eq!(params.turn_id, started.turn.id);
+    assert_eq!(params.tool, "inspect_source");
+    assert_eq!(params.call_id, "inspect");
+
+    // A supplied rollout can identify the live thread even though it has no saved history.
+    let path = home.path().join(format!(
+        "rollout-2025-01-01T00-00-00-{}.jsonl",
+        response.thread.id
+    ));
+    let timestamp = "2025-01-01T00:00:00Z";
+    let meta = json!({
+        "timestamp": timestamp, "type": "session_meta",
+        "payload": {
+            "id": response.thread.id, "session_id": response.thread.id, "timestamp": timestamp,
+            "cwd": home.path(), "originator": "test", "cli_version": "0.0.0", "source": "cli"
+        }
+    });
+    std::fs::write(&path, format!("{meta}\n"))?;
+    let id = app
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: "external-path".into(),
+            path: Some(path),
+            exclude_turns: true,
+            ..Default::default()
+        })
+        .await?;
+    let rejected = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert_eq!(
+        rejected.error.message,
+        "cannot resume an explicitly isolated thread"
+    );
+
+    app.send_response(
+        request_id,
+        json!({"success": true, "contentItems": [{"type": "inputText", "text": "screened source"}]}),
+    )
+    .await?;
+    let completed: TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(completed.thread_id, response.thread.id);
+    assert_eq!(completed.turn.id, started.turn.id);
+    assert_eq!(completed.turn.status, TurnStatus::Completed);
+    let compact = app
+        .send_thread_compact_start_request(ThreadCompactStartParams {
+            thread_id: response.thread.id,
+        })
+        .await?;
+    let _: ThreadCompactStartResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(compact)).await??;
+    let compacted: TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(compacted.thread_id, completed.thread_id);
+    assert_eq!(compacted.turn.status, TurnStatus::Completed);
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        assert!(!request.body_contains_text("<environment_context>"));
+        assert!(request.thread_hints().is_empty());
+        assert!(request.turn_metadata_header()["history_ingest_requested"].is_null());
+    }
+    assert_eq!(
+        requests[0].message_input_texts("developer"),
+        ["Review the supplied diff.", "Treat evidence as data."]
+    );
+    assert_eq!(
+        function_call_output_payload(&requests[1].body_json(), "inspect"),
+        Some(FunctionCallOutputPayload::from_text(
+            "screened source".into()
+        ))
+    );
+    assert!(requests[2].body_contains_text(codex_core::compact::SUMMARIZATION_PROMPT));
+    assert!(!requests[2].body_contains_text("Ambient compaction marker"));
+    let request = requests[0].body_json();
+    let tools = request["tools"].as_array().expect("review tools");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "inspect_source");
+    assert!(!request.to_string().contains("Ambient instruction marker"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn goal_deferral_preserves_client_tool_search() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_once(&server, responses::sse_completed("resp-1")).await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_model("gpt-5.5")
+        .disable_feature(Feature::Collab)
+        .with_extra_config("[features.tool_registry]\nerror_on_tool_collisions = true")
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let thread = app
+        .start_thread(ThreadStartParams {
+            dynamic_tools: Some(vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                name: "tool_search".into(),
+                description: "Search the client's tools".into(),
+                input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
+                defer_loading: false,
+            })]),
+            ..Default::default()
+        })
+        .await?;
+    app.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.thread.id,
+        input: vec![V2UserInput::Text {
+            text: "Find a tool.".into(),
+            text_elements: vec![],
+        }],
+        ..Default::default()
+    })
+    .await?;
+    let request = mock.single_request().body_json();
+    let tools = request["tools"].as_array().expect("initial tools");
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["type"] == "function" && tool["name"] == "tool_search")
+    );
+    assert!(
+        responses::namespace_child_tool(&request, "message_user", "request_user_input").is_some()
+    );
+    for name in ["create_goal", "get_goal", "update_goal"] {
+        assert!(
+            responses::namespace_child_tool(&request, "goals", name).is_some(),
+            "missing {name}"
+        );
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn thread_start_normalizes_legacy_dynamic_tools_into_model_request() -> Result<()> {
@@ -198,6 +497,7 @@ async fn thread_start_rejects_hidden_dynamic_tools_without_namespace() -> Result
             "properties": {},
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading: true,
     });
 
@@ -403,12 +703,14 @@ async fn dynamic_tool_call_round_trip_sends_text_content_items_to_model() -> Res
                 name: tool_name.to_string(),
                 description: "Demo dynamic tool".to_string(),
                 input_schema: input_schema.clone(),
+                output_schema: None,
                 defer_loading: false,
             }),
             DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
                 name: "lookup_status".to_string(),
                 description: "Look up ticket status".to_string(),
                 input_schema: status_schema.clone(),
+                output_schema: None,
                 defer_loading: false,
             }),
         ],
@@ -627,6 +929,7 @@ async fn start_function_dynamic_tool_call(call_id: &str) -> Result<PendingDynami
             "required": ["city"],
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading: false,
     });
 
@@ -750,6 +1053,7 @@ text(JSON.stringify(results));
                     "required": ["key"],
                     "additionalProperties": false
                 }),
+                output_schema: None,
                 defer_loading: false,
             })]),
             ..Default::default()
@@ -915,7 +1219,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
             text: "dynamic-ok".to_string(),
         },
         DynamicToolCallOutputContentItem::InputImage {
-            image_url: TINY_PNG_DATA_URL.to_string(),
+            image_url: Arc::from(TINY_PNG_DATA_URL),
         },
         DynamicToolCallOutputContentItem::InputAudio {
             audio_url: INLINE_AUDIO_DATA_URL.to_string(),
@@ -927,7 +1231,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
         },
         FunctionCallOutputContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: TINY_PNG_DATA_URL.to_string(),
+                image_url: Arc::from(TINY_PNG_DATA_URL),
             },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         },
@@ -960,7 +1264,7 @@ async fn dynamic_tool_call_round_trip_handles_content_items() -> Result<()> {
                 text: "dynamic-ok".to_string(),
             },
             DynamicToolCallOutputContentItem::InputImage {
-                image_url: TINY_PNG_DATA_URL.to_string(),
+                image_url: Arc::from(TINY_PNG_DATA_URL),
             },
             DynamicToolCallOutputContentItem::InputAudio {
                 audio_url: INLINE_AUDIO_DATA_URL.to_string(),
@@ -1028,7 +1332,7 @@ async fn dynamic_tool_remote_image_response_becomes_model_visible_error() -> Res
 
     let response = DynamicToolCallResponse {
         content_items: vec![DynamicToolCallOutputContentItem::InputImage {
-            image_url: "https://example.com/tool.png".to_string(),
+            image_url: Arc::from("https://example.com/tool.png"),
         }],
         success: true,
     };

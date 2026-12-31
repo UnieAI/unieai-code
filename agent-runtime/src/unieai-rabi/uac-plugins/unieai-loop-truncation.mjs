@@ -11,7 +11,7 @@
  * Strategy 1 (clean retry): an `llm/stream` wrapper sees an agent-loop
  * attempt finish with `max-tokens` after a tool-call block started, and
  * rewrites that finish into a retryable error (`UNIEAI_OUTPUT_TRUNCATED`).
- * `agent/request-error` answers it with `retry`, and `agent/request` raises
+ * `agent/request-finish` answers it with `retry`, and `agent/request` raises
  * `maxTokens` for the retried attempt of that same step (×growth, bounded by
  * the model's context window minus the observed input, and by a ceiling). At
  * most `maxRetries` such retries per step; the failed attempt is recorded
@@ -203,8 +203,8 @@ export function apply(ctx, rawConfig = {}) {
     return base;
   });
 
-  ctx.on("agent/request-error", (payload, next) => {
-    if (payload.failure?.code !== TRUNCATED_CODE) return next();
+  ctx.on("agent/request-finish", (payload, next) => {
+    if (payload.reason?.failure?.code !== TRUNCATED_CODE) return next();
     return Promise.resolve({ kind: "retry" });
   });
 

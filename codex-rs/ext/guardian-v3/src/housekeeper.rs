@@ -1,18 +1,20 @@
 //! Serial routing and description updates over the existing board operations.
 //! Batches keep whole originals within the configured batch limit and model context window.
-//! Progress is process-local. Any error stops the pass; partial writes are not repaired.
+//! Unusable replies consume only the originals in that request. Progress is process-local.
 
 use crate::EvidenceCursor;
 use crate::EvidenceSnapshot;
 use crate::OriginalEvidence;
 use crate::TRUNCATION_MARKER;
 use crate::housekeeper_sampler::HousekeeperSampler;
+use crate::housekeeper_sampler::SampleOutcome;
 use crate::inbox::LiveDelivery;
 use crate::sampling::context_input;
 use anyhow::ensure;
 use codex_core::CodexThread;
 use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
+use codex_guardian_reviewer::GuardianReviewSessionOutcome;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::run_before_review_deadline;
 use codex_message_board::AgentMessageBoard;
@@ -33,11 +35,16 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+pub(super) const NEW_CHANNEL_NAME_GUIDANCE: &str = "For a new channel, choose a concise name that identifies the topic and its project or target. Aim for 256 UTF-8 bytes or fewer.";
+pub(super) const SUMMARY_LENGTH_GUIDANCE: &str =
+    "Use brief clauses and aim for 800 UTF-8 bytes or fewer (roughly 130 English words).";
 
 #[derive(Serialize)]
 struct RoutingInput<'a> {
@@ -49,8 +56,15 @@ struct RoutingInput<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RoutingOutput {
-    pub(super) routes: Vec<Vec<String>>,
+    routes: Vec<Route>,
     descriptions: Vec<DescriptionUpdate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    id: u64,
+    channels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -159,9 +173,7 @@ impl Housekeeper {
                 );
                 let page = run_before_review_deadline(deadline, Some(cancellation), listing)
                     .await
-                    .map_err(|reason| {
-                        anyhow::anyhow!("listing housekeeper channels: {reason:?}")
-                    })??;
+                    .map_err(BatchInterruption::during("listing housekeeper channels"))??;
                 for channel in page.channels.results {
                     catalog.insert(channel.channel_name, channel.description);
                 }
@@ -213,7 +225,7 @@ impl Housekeeper {
                 !texts.is_empty(),
                 "housekeeper catalog and original exceed the routing input budget of {input_budget} bytes"
             );
-            let (source_count, output, batch) = run_before_review_deadline(
+            let (source_count, outcome) = run_before_review_deadline(
                 deadline,
                 Some(cancellation),
                 self.sampler.sample(texts.len(), |count| {
@@ -222,14 +234,43 @@ impl Housekeeper {
                         catalog: &catalog,
                         sources: &pending[..count],
                     };
-                    let item = context_input("guardian_housekeeper_input", &input, policy)?;
-                    Ok((item, routing_schema()))
+                    context_input("guardian_housekeeper_input", &input, policy)
                 }),
             )
             .await
-            .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
+            .map_err(BatchInterruption::during("housekeeper sampling"))??;
+            let (output, batch) = match outcome {
+                SampleOutcome::Reply(output, batch) => (output, batch),
+                SampleOutcome::Skipped(reason) => {
+                    check_active(deadline, cancellation)?;
+                    self.delivery.acknowledge(snapshot, source_count)?;
+                    self.sampler.record_skipped(reason, source_count);
+                    tracing::warn!(reason, source_count, "Guardian housekeeper skipped batch");
+                    return Ok(source_count);
+                }
+            };
+            // Measure each generated description before filtering, deduplication or truncation.
+            self.sampler.record_description_bytes(
+                output
+                    .descriptions
+                    .iter()
+                    .map(|update| update.description.len()),
+            );
             let sources = &pending[..source_count];
-            let destinations: BTreeSet<_> = output.routes.iter().flatten().collect();
+            let mut missing: BTreeSet<_> = sources.iter().map(|source| source.id.ordinal).collect();
+            let mut assignments = BTreeMap::new();
+            for route in output.routes {
+                if missing.remove(&route.id) {
+                    assignments.insert(route.id, route.channels);
+                } else {
+                    self.sampler.record_output_violation("unexpected_route_id");
+                }
+            }
+            let mut routes: Vec<_> = sources
+                .iter()
+                .map(|source| assignments.remove(&source.id.ordinal).unwrap_or_default())
+                .collect();
+            let destinations: BTreeSet<_> = routes.iter().flatten().collect();
             let mut descriptions = BTreeMap::new();
             for update in output.descriptions {
                 if destinations.contains(&update.channel) {
@@ -244,13 +285,24 @@ impl Housekeeper {
                     self.sampler.record_output_violation("unrouted_description");
                 }
             }
-            let valid = destinations
-                .into_iter()
-                .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
-            ensure!(
-                valid,
-                "housekeeper returned invalid source routes or descriptions"
-            );
+            let mut invalid = BTreeSet::new();
+            for name in destinations {
+                let reason = if codex_message_board::validate_channel(name).is_err() {
+                    "invalid_channel"
+                } else if !catalog.contains_key(name) && !descriptions.contains_key(name) {
+                    "missing_description"
+                } else {
+                    continue;
+                };
+                self.sampler.record_output_violation(reason);
+                descriptions.remove(name);
+                invalid.insert(name.clone());
+            }
+            if !invalid.is_empty() {
+                for route in &mut routes {
+                    route.retain(|name| !invalid.contains(name));
+                }
+            }
             let next_size = self
                 .shadow_size
                 .map(|size| {
@@ -258,7 +310,7 @@ impl Housekeeper {
                         .keys()
                         .filter(|name| !catalog.contains_key(*name))
                         .count();
-                    size.with_batch(catalog.len() + added, &output.routes, &texts)
+                    size.with_batch(catalog.len() + added, &routes, &texts)
                 })
                 .transpose()?;
             for (channel_name, mut description) in descriptions {
@@ -286,11 +338,9 @@ impl Housekeeper {
                 );
                 run_before_review_deadline(deadline, Some(cancellation), upsert)
                     .await
-                    .map_err(|reason| {
-                        anyhow::anyhow!("upserting housekeeper channel: {reason:?}")
-                    })??;
+                    .map_err(BatchInterruption::during("upserting housekeeper channel"))??;
             }
-            for ((source, destinations), mut text) in sources.iter().zip(output.routes).zip(texts) {
+            for ((source, destinations), mut text) in sources.iter().zip(routes).zip(texts) {
                 // Drain this original on graceful unload. Account changes and the batch
                 // deadline still apply to each destination.
                 check_active(deadline, cancellation)?;
@@ -300,7 +350,7 @@ impl Housekeeper {
                         continue;
                     }
                     let request = AppendRequest {
-                        request_id: source.id.request_id(channel)?,
+                        request_id: source.id.request_id(channel),
                         destination: PostDestination::Channel(channel.clone()),
                         // Multiple destinations need copies; the last one can take ownership.
                         text: if remaining.is_empty() {
@@ -321,7 +371,13 @@ impl Housekeeper {
                 }
                 self.delivery.acknowledge(snapshot, /*count*/ 1)?;
                 if destinations.is_empty() {
-                    self.sampler.record_output_violation("empty_route");
+                    let reason = if missing.contains(&source.id.ordinal) {
+                        "missing_route"
+                    } else {
+                        "empty_route"
+                    };
+                    self.sampler.record_output_violation(reason);
+                    self.sampler.record_skipped(reason, /*count*/ 1);
                 }
             }
             self.shadow_size = next_size;
@@ -346,29 +402,64 @@ impl Housekeeper {
     }
 }
 
-fn routing_schema() -> serde_json::Value {
+pub(super) fn routing_schema() -> serde_json::Value {
     json!({
         "type":"object","additionalProperties":false,"required":["routes","descriptions"],
         "properties":{
             "routes":{"type":"array",
-                "items":{"type":"array","description":"One or more distinct destinations for this original.",
-                    "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}},
+                "items":{"type":"object","additionalProperties":false,"required":["id","channels"],
+                    "properties":{"id":{"type":"integer","minimum":0,"description":"Copy id.ordinal from the original."},
+                        "channels":{"type":"array","description":"One or more distinct destinations for this original.",
+                            "items":{"type":"string","description":format!("Stable channel name without edge whitespace or control characters. {NEW_CHANNEL_NAME_GUIDANCE}")}}}}},
             "descriptions":{"type":"array","description":"New or changed cumulative summaries for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
                     "properties":{"channel":{"type":"string"},
-                        "description":{"type":"string","description":"Cumulative summary of user intent, authorization, scope and relevant activity. At most 250 UTF-8 bytes and 40 words. Use brief clauses."}}}}
+                        "description":{"type":"string","description":format!("Cumulative summary of the user's request, authorizations and restrictions. {SUMMARY_LENGTH_GUIDANCE}")}}}}
         }
     })
 }
+
+#[derive(Debug)]
+pub(super) enum BatchInterruption {
+    Timeout,
+    Cancelled,
+}
+
+impl BatchInterruption {
+    pub(super) fn during(
+        operation: &'static str,
+    ) -> impl FnOnce(GuardianReviewSessionOutcome) -> anyhow::Error {
+        move |outcome| {
+            let message = format!("{operation}: {outcome:?}");
+            let failure = match outcome {
+                GuardianReviewSessionOutcome::TimedOut => Self::Timeout,
+                GuardianReviewSessionOutcome::Aborted => Self::Cancelled,
+                _ => return anyhow::Error::msg(message),
+            };
+            anyhow::Error::new(failure).context(message)
+        }
+    }
+}
+
+impl fmt::Display for BatchInterruption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Timeout => "housekeeping deadline expired",
+            Self::Cancelled => "housekeeping cancelled",
+        })
+    }
+}
+
+impl std::error::Error for BatchInterruption {}
 
 pub(super) fn check_active(
     deadline: ReviewDeadline,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
-    ensure!(!cancellation.is_cancelled(), "housekeeping cancelled");
+    ensure!(!cancellation.is_cancelled(), BatchInterruption::Cancelled);
     ensure!(
         !matches!(deadline, ReviewDeadline::At(at) if Instant::now() >= at),
-        "housekeeping deadline expired"
+        BatchInterruption::Timeout
     );
     Ok(())
 }

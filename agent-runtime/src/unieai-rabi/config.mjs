@@ -16,7 +16,6 @@ import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadCredentials, unieaiHome } from "../config.mjs";
-import { HOME_NAME, migrateLegacyHome } from "./rabi-legacy.mjs";
 import { DEFAULT_ATTRIBUTION, buildPersona } from "./unieai-persona.mjs";
 import { renderPatchParts, selectPlugins as selectCatalogPlugins } from "./uac-plugins/unieai-catalog.mjs";
 import { toolSearchConfig } from "./unieai-tool-search.mjs";
@@ -90,7 +89,7 @@ export function rabiCommand(env = process.env, { patch = null } = {}) {
 }
 
 export function rabiHome(env = process.env) {
-  return env.RABI_HOME || join(unieaiHome(), "uac", HOME_NAME);
+  return env.RABI_HOME || join(unieaiHome(), "uac", "rabi-home");
 }
 
 /**
@@ -521,10 +520,8 @@ const MINIMAL_DISABLED = [
   "tool-subagent-control",
   "tool-subagent",
   "tool-subagent-fork",
-  "tool-workflow",
   "tool-todo",
   "tool-goal",
-  "tool-ralph",
   "tool-web",
   "tool-plugin-manager",
   // rabi 0.2.2's team task board (off until a session turns Team mode on).
@@ -546,6 +543,7 @@ export const DEEPSEEK_ROWS_OFF = Object.freeze([
   "llm-deepseek",
   "llm-deepseek-account",
   "deepseek-account",
+  "deepseek-auth",
   "deepseek-llm-api-extensions",
   "session-log-deepseek",
   "plugin-package-inventory-deepseek",
@@ -564,13 +562,10 @@ export function modePatch(mode) {
   const disable = (id) => [`- id: ${id}`, "  disabled: true"];
   switch (mode) {
     case "ptc":
-      // rabi 0.2.2 made the presentation a deployment executor (the `tools`
-      // row's `mode` key is gone): swap the native executor for the PTC one,
-      // both rows of the base composition. run_code is PTC mode's composition
-      // surface; a second model-authored orchestration tool beside it is what
-      // the preset turns off.
+      // Swap the native root tool registry for the PTC one, both rows of the
+      // base composition.
       return {
-        rows: [...disable("tool-executor-native"), "- id: tool-executor-ptc", "  disabled: false", ...disable("tool-workflow")],
+        rows: [...disable("tool-registry-native"), "- id: tool-registry-ptc", "  disabled: false"],
         inserts: [],
       };
     case "cordis":
@@ -662,9 +657,9 @@ export function renderPatch({
   plugins = pluginsForMode(plugins, mode);
   artifacts = artifacts && mode !== "minimal";
   const execTools = plugins.some((plugin) => plugin.execTools);
-  // The shell goes to WSL when WSL works, or when it is required (it then
-  // refuses to run). Only unieai-exec knows how to get there.
-  const wsl = execTools && (windowsSandbox?.available || windowsSandbox?.required) ? windowsSandbox : null;
+  // The shell goes to WSL (and refuses to run when WSL does not work). Only
+  // unieai-exec knows how to get there.
+  const wsl = execTools ? windowsSandbox : null;
   const lines = [];
   if (acp) {
     lines.push("- id: acp", "  config:", `    provider: ${defaultProvider}`, `    model: ${q(defaultModel)}`);
@@ -705,9 +700,13 @@ export function renderPatch({
     "  config:",
     "    thresholdRatio: 0.75",
     "    headroomTokens: 8192",
+    // Keep the newest messages as they were, not only quoted in the summary.
+    "    retainTail: true",
     "    retainRatio: 0.15",
     "    maxTokens: 16384",
-    "    compactionRetries: 2",
+    // The least room a summary needs. At rabi's 16384 a 32k window never has
+    // it, and compaction would be off for that model.
+    "    minSummaryTokens: 4096",
     "    maxOverflowRetries: 2",
     // Codex keeps ~10k tokens of a tool result. The spill preview keeps head
     // and tail and the full text stays readable. rabi's key is
@@ -725,6 +724,16 @@ export function renderPatch({
     "- id: tool-fs",
     "  config:",
     "    readMaxBytes: 65536",
+    // unieai-apply-patch is the `apply_patch` tool; two of one name keep
+    // every file tool from loading.
+    "    applyPatch: false",
+    // Titles and other helper requests run on the conversation's own model:
+    // the harness would otherwise look for a DeepSeek one first.
+    ...["session-title", "timeline-report", "translation"].flatMap((slot) => [
+      `- id: auxiliary-model-${slot}`,
+      "  config:",
+      "    model: primary",
+    ]),
     "- id: tool-jobs",
     "  config:",
     "    waitTimeoutMs: 60000",
@@ -742,15 +751,13 @@ export function renderPatch({
     "    maxDepth: 1",
     "    maxActiveSubagents: 8",
   );
-  // Full-text search over earlier sessions of this workspace. rabi-base mounts
-  // the sqlite query index with `openAt: never` (the web sidebar then matches
-  // titles only) and the ACP profile ships no model-facing session tools.
-  // `first-search` builds a throwaway index from the persisted sessions when
-  // the agent first asks, so nothing extra has to be kept tidy on disk.
+  // Search over earlier sessions: rabi-base mounts the index without filling
+  // it, and the ACP profile ships no model-facing session tools (inserted
+  // below).
   if (mode !== "minimal") {
-    // A patch row replaces the whole config object, so restate `path` (the
-    // row's only required key).
-    lines.push("- id: session-query-sqlite", "  config:", "    path: ':memory:'", "    openAt: first-search");
+    // Index past sessions soon after start, and let a search wait for it: the
+    // model asks once and takes "no matches" for the answer.
+    lines.push("- id: session-search-sqlite", "  config:", "    warmup: true", "    queryWaitMs: 10000");
   }
   // rabi's web_search needs a DeepSeek key uac does not have. unieai-web-search
   // replaces it (and owns this row); without that plugin, just turn it off.
@@ -832,20 +839,10 @@ export function renderPatch({
     inserts.push("    - id: unieai-artifacts", `      name: ${q(artifactsUrl)}`, "      config:", `        home: ${q(home)}`);
   }
   // Reading earlier sessions: what `rabi-experimental-session-search` bundles,
-  // spelled out so it shares the index opened above instead of mounting a
-  // second one in an isolated scope.
+  // spelled out since the ACP profile
+  // has no bundle of its own for it.
   if (mode !== "minimal") {
     inserts.push("    - id: tool-session-query", "      name: '@unieai/rabi-tool-session-query'");
-    // A loop the user asks for explicitly, one fresh agent per round. The
-    // bundle also mounts its own workflow engine; the ACP profile already has
-    // one over the same `spawn` provider, so only the tool is added.
-    inserts.push(
-      "    - id: tool-ralph",
-      "      name: '@unieai/rabi-tool-ralph'",
-      "      config:",
-      "        subagentProvider: spawn",
-      "        maxRounds: 64",
-    );
   }
   inserts.push(...parts.inserts, ...modeRows.inserts);
   // Last, so no row above can turn one back on.
@@ -955,11 +952,6 @@ export function writeRabiAccount({ env = process.env, localProviders = [], provi
     throw new Error("unieai-agent-core needs a UnieAI sign-in or a self-hosted model server; run `unieai login` (or `unieai login --api <PRESET|URL>`) first");
   }
   const home = rabiHome(env);
-  // An install from before the Rabi rename keeps its sessions.
-  if (!env.RABI_HOME) {
-    const socketDirs = env.UNIEAI_APP_SERVER_SOCKET ? [dirname(env.UNIEAI_APP_SERVER_SOCKET)] : [];
-    migrateLegacyHome(dirname(home), { socketDirs, log: (line) => process.stderr.write(`${line}\n`) });
-  }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const gatewayCatalog = gateway ? credentials.models.filter((m) => m?.id) : [];
   const selfHostedCatalog = selfHosted.flatMap((server) =>
@@ -1026,17 +1018,6 @@ export function pickVisionRoute({ catalog, defaultModel, selfHosted = [], gatewa
 let windowsSandbox = null;
 
 /**
- * What to tell a Windows user whose commands are not in WSL, or null. Without
- * WSL they run under rabi's weaker Windows runner (or, required, not at all).
- */
-export function windowsSandboxWarning(sandbox) {
-  if (!sandbox || sandbox.available) return null;
-  return sandbox.required
-    ? `Commands cannot run: UNIEAI_WINDOWS_SANDBOX=wsl and ${sandbox.reason}.`
-    : `Commands are not in the WSL sandbox: ${sandbox.reason}. Until then they use the weaker Windows sandbox (UNIEAI_WINDOWS_SANDBOX=native hides this message).`;
-}
-
-/**
  * Write rabi's home for the account and return the child environment and command.
  * Throws when the user is not signed in: without a gateway rabi has no model.
  */
@@ -1084,7 +1065,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   // launch, so a key there would pin rabi to it across a Studio key rotation.
   delete childEnv[GATEWAY_KEY_ENV];
   for (const name of Object.keys(childEnv)) if (/^UNIEAI_SELF_HOSTED_.*_API_KEY$/.test(name)) delete childEnv[name];
-  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), warning: windowsSandboxWarning(windowsSandbox.found), ...rabiCommand(childEnv, { patch: patchPath }) };
+  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), windowsSandbox: windowsSandbox.found, ...rabiCommand(childEnv, { patch: patchPath }) };
 }
 
 /** The app-server protocol's sandbox names -> rabi's permission modes. */

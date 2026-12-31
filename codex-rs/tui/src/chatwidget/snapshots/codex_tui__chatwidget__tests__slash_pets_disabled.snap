@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: "normalize_snapshot_paths(render_bottom_popup(&chat, 80))"
+---
+› /permissions  choose what UnieAI Code is allowed to do
+  /persistent   enable persistent mode
+  /peers        browse other UnieAI Code sessions on this machine
+  /peer         message another session on this machine
+
+› /pe
+
+  GPT-5.6-Sol default · /tmp/project

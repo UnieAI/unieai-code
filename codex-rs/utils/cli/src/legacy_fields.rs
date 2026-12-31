@@ -124,7 +124,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             hooks image_detail_original image_generation
             image_generation_animation image_resize_notice imagegenext in_app_browser in_app_chat
             in_app_dictation in_app_local_automation in_app_updates in_app_voice incremental_exec_tools
-            incremental_tools incremental_tools_legacy incremental_tools_legacy_gcp instant_interrupt
+            incremental_tools incremental_tools_legacy instant_interrupt
             interrupt_on_cancel item_ids js_repl js_repl_tools_only local_thread_store_compression
             local_thread_store_shared_compression login_shell_package_path mcp_2026_07_28 mcp_connection_sharing
             mcp_lazy_stdio_startup mcp_oauth_refresh_coordination mcp_shared_repl_cwd mcp_tool_list_changed
@@ -146,7 +146,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             subagent_default_context_limits subagent_thread_environments suppress_model_change_announcements
             system_proxy_fallback telepathy terminal_resize_reflow terminal_visualization_instructions
             token_budget tool_call_mcp_elicitation tool_registry tool_search tool_search_always_defer_mcp_tools
-            tool_suggest transcript_v2 tui_app_server tui_extensions_statusline tui_multi_backend tui_workspace
+            tool_suggest transcript_v2 tui_app_server tui_dots tui_extensions_statusline tui_multi_backend tui_workspace
             ultrafast_mode unavailable_dummy_tools unbounded_connection_retries undo unified_exec
             unified_exec_tty unified_exec_zsh_fork unified_image_budget untrusted_as_tool_output
             use_agent_identity use_legacy_landlock use_linux_sandbox_bwrap use_xaa utc_environment_date

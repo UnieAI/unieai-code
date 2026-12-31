@@ -15,14 +15,14 @@
   ],
   "per_task": {
    "terminal-bench/financial-document-processor": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 6,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 2428070,
      "median_tokens": 397204.0
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 6,
      "trials_valid": 6,
      "trials_all": 6,
@@ -31,14 +31,14 @@
     }
    },
    "terminal-bench/portfolio-optimization": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 6,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 2407782,
      "median_tokens": 358968.5
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 6,
      "trials_valid": 6,
      "trials_all": 6,
@@ -122,22 +122,22 @@
    "p_one_base_gt_fix": 1.0
   },
   "arm_total_tokens": {
-   "dsh-unieai": 4835852,
-   "dsh-unieai-fix": 5157878
+   "rabi-unieai": 4835852,
+   "rabi-unieai-fix": 5157878
   },
   "arm_median_tokens": {
-   "dsh-unieai": 361813.5,
-   "dsh-unieai-fix": 368463.5
+   "rabi-unieai": 361813.5,
+   "rabi-unieai-fix": 368463.5
   },
   "overall": {
-   "dsh-unieai": {
+   "rabi-unieai": {
     "passed": 12,
     "valid": 12,
     "all": 12,
     "pass_valid": 1.0,
     "pass_all": 1.0
    },
-   "dsh-unieai-fix": {
+   "rabi-unieai-fix": {
     "passed": 12,
     "valid": 12,
     "all": 12,
@@ -164,14 +164,14 @@
   ],
   "per_task": {
    "terminal-bench/dna-assembly": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 2,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 17674745,
      "median_tokens": 3142332.5
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 2,
      "trials_valid": 6,
      "trials_all": 6,
@@ -180,14 +180,14 @@
     }
    },
    "terminal-bench/dna-insert": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 0,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 10940325,
      "median_tokens": 1766145.5
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 2,
      "trials_valid": 6,
      "trials_all": 6,
@@ -196,14 +196,14 @@
     }
    },
    "terminal-bench/protein-assembly": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 1,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 16600443,
      "median_tokens": 2669442.0
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 1,
      "trials_valid": 6,
      "trials_all": 6,
@@ -212,14 +212,14 @@
     }
    },
    "terminal-bench/sam-cell-seg": {
-    "dsh-unieai": {
+    "rabi-unieai": {
      "pass": 4,
      "trials_valid": 6,
      "trials_all": 6,
      "sum_tokens": 14534396,
      "median_tokens": 2307256.5
     },
-    "dsh-unieai-fix": {
+    "rabi-unieai-fix": {
      "pass": 5,
      "trials_valid": 6,
      "trials_all": 6,
@@ -413,22 +413,22 @@
    "p_one_base_gt_fix": 0.25390625
   },
   "arm_total_tokens": {
-   "dsh-unieai": 59749909,
-   "dsh-unieai-fix": 63149666
+   "rabi-unieai": 59749909,
+   "rabi-unieai-fix": 63149666
   },
   "arm_median_tokens": {
-   "dsh-unieai": 2307256.5,
-   "dsh-unieai-fix": 2434798.0
+   "rabi-unieai": 2307256.5,
+   "rabi-unieai-fix": 2434798.0
   },
   "overall": {
-   "dsh-unieai": {
+   "rabi-unieai": {
     "passed": 7,
     "valid": 24,
     "all": 24,
     "pass_valid": 0.2916666666666667,
     "pass_all": 0.2916666666666667
    },
-   "dsh-unieai-fix": {
+   "rabi-unieai-fix": {
     "passed": 10,
     "valid": 24,
     "all": 24,

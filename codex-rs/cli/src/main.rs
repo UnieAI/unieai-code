@@ -37,7 +37,6 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::ProfileV2Name;
 use codex_utils_cli::SharedCliOptions;
-use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::PathBuf;
@@ -198,6 +197,9 @@ enum Subcommand {
     Completion(CompletionCommand),
 
     /// Update UnieAI to the latest version.
+    ///
+    /// If automatic updates are enabled, this also updates the managed background
+    /// server. Restarting the server may interrupt active or queued work.
     Update,
 
     /// Diagnose local UnieAI installation, config, auth, and runtime health.
@@ -337,6 +339,9 @@ struct DebugModelsCommand {
 
 #[derive(Debug, Parser)]
 struct ReviewCommand {
+    #[clap(flatten)]
+    conversation: codex_exec::ConversationOptions,
+
     /// Error out when config.toml contains fields that are not recognized by this version of UnieAI.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
@@ -383,6 +388,7 @@ struct AgentsCommand {
 }
 
 #[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
 struct ResumeCommand {
     /// Session id (UUID) or session name. UUIDs take precedence if it parses.
     /// If omitted, use --last to pick the most recent recorded session.
@@ -409,6 +415,7 @@ struct ResumeCommand {
 }
 
 #[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
 struct SessionArchiveCommand {
     /// Session id (UUID) or session name. UUIDs take precedence if it parses.
     #[arg(value_name = "SESSION")]
@@ -677,6 +684,9 @@ struct LogoutCommand {
 
 #[derive(Debug, Parser)]
 struct AppServerCommand {
+    #[command(flatten)]
+    server_startup: codex_utils_cli::ServerStartupOptions,
+
     #[command(flatten)]
     startup_config: codex_app_server::StartupConfigArgs,
 
@@ -1073,9 +1083,10 @@ fn resolve_windows_update_command_from_path(
         .ok_or_else(|| anyhow::anyhow!("could not find update command `{command}` on PATH"))
 }
 
-fn run_update_command() -> anyhow::Result<()> {
+async fn run_update_command(root_config_overrides: &CliConfigOverrides) -> anyhow::Result<()> {
     #[cfg(debug_assertions)]
     {
+        let _ = root_config_overrides;
         anyhow::bail!(
             "`unieai update` is not available in debug builds. Install a release build of UnieAI to use this command."
         );
@@ -1088,10 +1099,57 @@ fn run_update_command() -> anyhow::Result<()> {
                 "Could not detect the UnieAI installation method. Please update manually."
             );
         };
-        run_update_action(action, /*cli_executable*/ None)?;
+        update_cli_and_daemon(action, root_config_overrides).await?;
         println!("Start UnieAI again to use the new version.");
         Ok(())
     }
+}
+
+#[cfg(any(not(debug_assertions), all(test, unix)))]
+async fn update_cli_and_daemon(
+    action: UpdateAction,
+    root_config_overrides: &CliConfigOverrides,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    // A replacement server would inherit this invocation's executor and credentials.
+    let pending = if codex_login::is_workload_identity_selected() {
+        eprintln!(
+            "Skipping the background server update because this shell uses workload identity."
+        );
+        Ok(None)
+    } else if codex_login::read_codex_access_token_from_env().is_some() {
+        eprintln!("Skipping the background server update because CODEX_ACCESS_TOKEN is set.");
+        Ok(None)
+    } else if std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some() {
+        eprintln!("Skipping the background server update because CODEX_EXEC_SERVER_URL is set.");
+        Ok(None)
+    } else {
+        // A standalone CLI update can replace a legacy daemon's pin marker.
+        codex_app_server_daemon::CliUpdate::pending().await
+    };
+    run_update_action(action, /*cli_executable*/ None)?;
+    async {
+        let Some(update) = pending? else {
+            return Ok::<_, anyhow::Error>(());
+        };
+        eprintln!("Updating the background server...");
+        let cli_overrides = root_config_overrides
+            .parse_overrides()
+            .map_err(anyhow::Error::msg)?;
+        let config = ConfigBuilder::default()
+            .without_project_context()
+            .cli_overrides(cli_overrides)
+            .build()
+            .await?;
+        let factory = updater_http_client_factory(Ok(config))?;
+        if let Some(output) = update.run(factory).await? {
+            println!("{}", output.message);
+        }
+        Ok(())
+    }
+    .await
+    .context("CLI update succeeded, but the background server update failed. Run `unieai app-server daemon update` or use `/daemon` in UnieAI Code to retry. If the server failed to restart, run `unieai app-server daemon start`.")
 }
 
 fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
@@ -1234,6 +1292,8 @@ fn stage_str(stage: Stage) -> &'static str {
 
 fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
+    // arg0_dispatch strips the credential before any helpers or threads start.
+    let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1248,7 +1308,8 @@ fn main() -> anyhow::Result<()> {
                 .await;
         }
         // Finish polling the large subcommand dispatcher before polling interactive TUI events.
-        if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
+        let dispatch = dispatch_cli(arg0_paths, remote_control_disabled, resume_token);
+        if let Some(tui) = Box::pin(dispatch).await? {
             tui.await?;
         }
         Ok(())
@@ -1270,29 +1331,32 @@ fn ssh_stdout() -> anyhow::Result<tokio::fs::File> {
 async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
+    resume_token: Option<String>,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
     let mut cli = config_override_args::try_parse_from(std::env::args_os())
         .unwrap_or_else(|error| error.exit());
     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
         && !matches!(
             cli.subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_) | Subcommand::Exec(_))
+            None | Some(
+                Subcommand::Agents(_)
+                    | Subcommand::Resume(_)
+                    | Subcommand::Fork(_)
+                    | Subcommand::Exec(_)
+            )
         )
     {
-        anyhow::bail!("--cloud supports interactive sessions, agents, resume, and exec");
-    }
-    if let Some(Subcommand::Fork(command)) = &cli.subcommand
-        && (command.config_overrides.0.cloud.enabled
-            || command.config_overrides.0.cloud.environment.is_some())
-    {
-        anyhow::bail!("Cloud does not support fork");
+        anyhow::bail!("--cloud supports interactive sessions, agents, resume, fork, and exec");
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
-    if !matches!(&cli.subcommand, Some(Subcommand::AppServer(_))) {
+    let server_validation = if let Some(Subcommand::AppServer(server)) = &cli.subcommand {
+        config_override_args::validate_server_overrides(server, &cli.config_overrides)
+    } else {
         cli.interactive.shared.override_usage =
             codex_utils_cli::OverrideUsage::capture(&cli.config_overrides)
                 .map_err(anyhow::Error::msg)?;
-    }
+        Ok(())
+    };
     config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
@@ -1346,7 +1410,8 @@ async fn dispatch_cli(
         profile_v2_for_subcommand(&interactive, subcommand)?;
     }
 
-    let launch_tui = move |interactive, remote, auth_token_env, arg0_paths| async move {
+    let launch_tui = move |mut interactive: TuiCli, remote, auth_token_env, arg0_paths| async move {
+        interactive.configure_terminal_resume(resume_token);
         let exit_info =
             run_interactive_tui(interactive, remote, auth_token_env, arg0_paths).await?;
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
@@ -1448,7 +1513,7 @@ async fn dispatch_cli(
                 && let Some(exec_endpoint) = &exec_cli.remote
                 && root_endpoint != exec_endpoint
             {
-                anyhow::bail!("`codex exec` received conflicting remote server endpoints");
+                anyhow::bail!("`unieai exec` received conflicting remote server endpoints");
             }
             exec_cli.remote = exec_cli.remote.or(root_remote);
             exec_cli.remote_auth_token_env = exec_cli
@@ -1463,9 +1528,14 @@ async fn dispatch_cli(
                 root_config_overrides.clone(),
             );
             // Keep the exec future out of the shared dispatcher's stack frame.
-            Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await?;
+            if let Err(err) = Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await {
+                // Dropping the runtime can wait forever for a timed-out filesystem read.
+                let _ = writeln!(std::io::stderr(), "Error: {err:?}");
+                std::process::exit(1);
+            }
         }
         Some(Subcommand::Review(ReviewCommand {
+            conversation,
             strict_config,
             trust,
             args: review_args,
@@ -1480,6 +1550,7 @@ async fn dispatch_cli(
                 .shared
                 .inherit_exec_root_options(&interactive.shared);
             exec_cli.command = Some(ExecCommand::Review(review_args));
+            exec_cli.conversation = conversation;
             exec_cli.trust = trust;
             exec_cli.strict_config = strict_config || root_strict_config;
             prepend_config_flags(
@@ -1529,6 +1600,7 @@ async fn dispatch_cli(
         }
         Some(Subcommand::AppServer(app_server_cli)) => {
             let AppServerCommand {
+                server_startup,
                 startup_config,
                 cloud_skills_snapshot,
                 subcommand,
@@ -1542,13 +1614,22 @@ async fn dispatch_cli(
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
+            let log_dir_requested = server_startup.log_dir_requested();
             let strict_config = app_server_strict_config || root_strict_config;
+            if subcommand.is_some() {
+                anyhow::ensure!(
+                    server_startup == codex_utils_cli::ServerStartupOptions::default(),
+                    "server startup flags require a direct `unieai app-server` launch. For a managed daemon, set these options in config.toml."
+                );
+            }
+            let legacy_option_warnings = server_startup.apply(&mut root_config_overrides);
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
             reject_remote_mode_for_app_server_subcommand(
                 root_remote.as_deref(),
                 root_remote_auth_token_env.as_deref(),
                 subcommand.as_ref(),
             )?;
+            let loader_overrides = LoaderOverrides::default();
             if startup_config.print_startup_config || startup_config.startup_oauth {
                 anyhow::ensure!(
                     subcommand.is_none(),
@@ -1556,14 +1637,15 @@ async fn dispatch_cli(
                 );
                 codex_app_server::print_startup_config(
                     arg0_paths,
-                    root_config_overrides,
-                    LoaderOverrides::default(),
+                    server_validation.map(|()| root_config_overrides),
+                    loader_overrides,
                     strict_config,
                     startup_config,
                 )
                 .await?;
                 return Ok(None);
             }
+            server_validation.map_err(anyhow::Error::msg)?;
             match subcommand {
                 None => {
                     let transport = if stdio {
@@ -1581,6 +1663,8 @@ async fn dispatch_cli(
                         let _ = codex_app_server_daemon::maintain_stderr_log();
                     }
                     let runtime_options = codex_app_server::AppServerRuntimeOptions {
+                        log_dir_requested,
+                        legacy_option_warnings,
                         cloud_skills_snapshot,
                         code_mode_host_transport: code_mode_host.into(),
                         managed_daemon,
@@ -1602,7 +1686,7 @@ async fn dispatch_cli(
                     let exit = codex_app_server::run_main_with_transport_options(
                         arg0_paths.clone(),
                         root_config_overrides,
-                        LoaderOverrides::default(),
+                        loader_overrides,
                         strict_config,
                         analytics_default_enabled,
                         transport,
@@ -2059,7 +2143,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "update",
             )?;
-            run_update_command()?;
+            run_update_command(&root_config_overrides).await?;
         }
         Some(Subcommand::Doctor(doctor_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2274,7 +2358,11 @@ async fn dispatch_cli(
                 let mut rows = Vec::with_capacity(FEATURES.len());
                 let mut name_width = 0;
                 let mut stage_width = 0;
+                let policy = config.features.feature_policy();
                 for def in FEATURES {
+                    if !policy.allows_audience(def.audience) {
+                        continue;
+                    }
                     let name = def.key;
                     let stage = stage_str(def.stage);
                     let enabled = config.features.enabled(def.id);
@@ -2342,6 +2430,11 @@ fn profile_v2_for_subcommand<'a>(
 
 async fn enable_feature_in_config(feature: &str) -> anyhow::Result<()> {
     FeatureToggles::validate_feature(feature)?;
+    if let Some(id) = codex_features::feature_for_key(feature)
+        && !codex_features::FeaturePolicy::default().allows(id)
+    {
+        anyhow::bail!("Cannot enable `features.{feature}` under the current feature policy.");
+    }
     let codex_home = find_codex_home()?;
     ConfigEditsBuilder::new(&codex_home)
         .set_feature_enabled(feature, /*enabled*/ true)
@@ -2503,6 +2596,7 @@ async fn run_debug_prompt_input_command(
     codex_skills_extension::install(&mut extensions, |config: &Config| {
         codex_skills_extension::SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
+            catalog_layout: config.skill_catalog_layout,
             catalog_deltas_enabled: config
                 .features
                 .enabled(codex_features::Feature::SkillCatalogDeltas),
@@ -2654,12 +2748,12 @@ fn reject_unsupported_worktree_for_subcommand(
         None => Ok(()),
         Some(Subcommand::Fork(command)) if command.session_id.is_some() && !command.last => Ok(()),
         Some(Subcommand::Fork(_)) => {
-            anyhow::bail!("`codex fork --worktree` requires an explicit session ID")
+            anyhow::bail!("`unieai fork --worktree` requires an explicit session ID")
         }
         Some(Subcommand::Exec(command)) => match &command.command {
             None | Some(ExecCommand::Fork(_)) => Ok(()),
             Some(ExecCommand::Resume(_)) => anyhow::bail!(
-                "`--worktree` cannot resume an existing session; use `codex exec fork --worktree`"
+                "`--worktree` cannot resume an existing session; use `unieai exec fork --worktree`"
             ),
             Some(ExecCommand::Review(_)) => {
                 anyhow::bail!("`--worktree` is not supported for code review")
@@ -2667,7 +2761,7 @@ fn reject_unsupported_worktree_for_subcommand(
         },
         _ => {
             anyhow::bail!(
-                "`--worktree` supports new interactive sessions, `codex fork`, `codex exec`, and `codex exec fork`"
+                "`--worktree` supports new interactive sessions, `unieai fork`, `unieai exec`, and `unieai exec fork`"
             )
         }
     }
@@ -2850,7 +2944,9 @@ async fn run_interactive_tui(
             )));
         }
 
-        eprintln!("WARNING: {reason}. UnieAI Code's interactive TUI may not work in this terminal.");
+        eprintln!(
+            "WARNING: {reason}. UnieAI Code's interactive TUI may not work in this terminal."
+        );
         if !confirm("Continue anyway? [y/N]: ")? {
             return Ok(AppExitInfo::fatal(format!(
                 "Refusing to start the interactive TUI because {reason}. Run in a supported terminal or unset TERM."
@@ -2873,68 +2969,43 @@ async fn run_interactive_tui(
             return Ok(AppExitInfo::fatal("stdout is not a terminal"));
         }
     }
-    let start_tui = || {
-        codex_tui::run_main(
-            interactive.clone(),
-            arg0_paths.clone(),
-            codex_config::LoaderOverrides::default(),
-            remote_endpoint.clone(),
-        )
-    };
-    run_tui_with_recovery(start_tui, remote_auth_token_env.as_deref()).await
+    // Keep the large TUI future out of the CLI dispatcher's stack frame.
+    let result = Box::pin(codex_tui::run_main(
+        interactive,
+        arg0_paths,
+        codex_config::LoaderOverrides::default(),
+        remote_endpoint,
+    ))
+    .await;
+    finish_tui(result, remote_auth_token_env.as_deref())
 }
 
-async fn run_tui_with_recovery<F, Fut>(
-    mut start_tui: F,
+fn finish_tui(
+    result: std::io::Result<AppExitInfo>,
     remote_auth_token_env: Option<&str>,
-) -> std::io::Result<AppExitInfo>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<AppExitInfo>>,
-{
-    let mut attempted_backups = HashSet::new();
-    loop {
-        // Keep the large TUI future out of the CLI dispatcher's stack frame.
-        let err = match Box::pin(start_tui()).await {
-            Ok(mut exit_info) => {
-                if let Some(disconnect) = &mut exit_info.disconnect_info
-                    && let Some(env_var) = remote_auth_token_env
-                {
-                    disconnect
-                        .command
-                        .extend(["--remote-auth-token-env".to_string(), env_var.to_string()]);
-                }
-                return Ok(exit_info);
-            }
-            Err(err) => err,
-        };
-        let Some(startup_error) = local_state_db::startup_error(&err) else {
-            return Err(err);
-        };
-        if local_state_db::is_locked(startup_error.detail()) {
-            local_state_db::print_locked_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-        if !local_state_db::is_auto_backup_recoverable(startup_error) {
-            local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-        if !attempted_backups.insert(startup_error.database_path().to_path_buf()) {
-            local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
-        }
-
-        local_state_db::print_auto_backup_start(startup_error);
-        match local_state_db::backup_files_for_fresh_start(startup_error).await {
-            Ok(backups) => local_state_db::confirm_fresh_start_rebuild(startup_error, &backups)?,
-            Err(backup_err) => {
+) -> std::io::Result<AppExitInfo> {
+    let mut exit_info = match result {
+        Ok(exit_info) => exit_info,
+        Err(err) => {
+            let Some(startup_error) = local_state_db::startup_error(&err) else {
+                return Err(err);
+            };
+            if local_state_db::is_locked(startup_error.detail()) {
+                local_state_db::print_locked_guidance(startup_error);
+            } else {
                 local_state_db::print_diagnostic_guidance(startup_error);
-                return Ok(AppExitInfo::fatal(format!(
-                    "failed to move damaged UnieAI local database files into a backup folder automatically: {backup_err}"
-                )));
             }
+            return Ok(AppExitInfo::fatal(startup_error.to_string()));
         }
+    };
+    if let Some(disconnect) = &mut exit_info.disconnect_info
+        && let Some(env_var) = remote_auth_token_env
+    {
+        disconnect
+            .command
+            .extend(["--remote-auth-token-env".to_string(), env_var.to_string()]);
     }
+    Ok(exit_info)
 }
 
 fn is_remote_auth_usage_error(err: &std::io::Error) -> bool {
@@ -4224,28 +4295,21 @@ enabled = true
         assert!(lines.is_empty());
     }
 
-    #[tokio::test]
-    async fn format_exit_messages_preserves_auth_env_through_tui_runner() {
-        let exit_info = run_tui_with_recovery(
-            || async {
-                let mut exit_info = sample_exit_info(
-                    Some("123e4567-e89b-12d3-a456-426614174000"),
-                    /*thread_name*/ None,
-                );
-                exit_info.disconnect_info = Some(codex_tui::DisconnectInfo {
-                    command: vec![
-                        "codex".to_string(),
-                        "--remote".to_string(),
-                        "wss://example.com:443/".to_string(),
-                    ],
-                    stop_hint: "press ctrl + x".to_string(),
-                });
-                Ok(exit_info)
-            },
-            Some("CODEX_REMOTE_TOKEN"),
-        )
-        .await
-        .unwrap();
+    #[test]
+    fn format_exit_messages_preserves_auth_env_through_tui_runner() {
+        let mut exit_info = sample_exit_info(
+            Some("123e4567-e89b-12d3-a456-426614174000"),
+            /*thread_name*/ None,
+        );
+        exit_info.disconnect_info = Some(codex_tui::DisconnectInfo {
+            command: vec![
+                "codex".to_string(),
+                "--remote".to_string(),
+                "wss://example.com:443/".to_string(),
+            ],
+            stop_hint: Some("press ctrl + x".to_string()),
+        });
+        let exit_info = finish_tui(Ok(exit_info), Some("CODEX_REMOTE_TOKEN")).unwrap();
         assert_eq!(
             exit_info.format_exit_messages(/*color_enabled*/ false),
             vec![
@@ -4346,7 +4410,7 @@ enabled = true
         Token usage: total=2 input=0 output=2
         To continue this session, run:
           unieai resume 123e4567-e89b-12d3-a456-426614174000
-        Or run unieai resume and select my-thread.
+        Or run unieai resume --all and select my-thread.
         ");
     }
 
@@ -4360,12 +4424,10 @@ enabled = true
         assert_eq!(
             lines,
             vec![
-                "Token usage: total=2 input=0 output=2".to_string(),
-                "To continue this session, run:".to_string(),
-                "  \u{1b}[36munieai resume 123e4567-e89b-12d3-a456-426614174000\u{1b}[39m"
-                    .to_string(),
-                "Or run \u{1b}[36munieai resume\u{1b}[39m and select \u{1b}[36mmy-thread\u{1b}[39m."
-                    .to_string(),
+                "Token usage: total=2 input=0 output=2",
+                "To continue this session, run:",
+                "  \u{1b}[36munieai resume 123e4567-e89b-12d3-a456-426614174000\u{1b}[39m",
+                "Or run \u{1b}[36munieai resume --all\u{1b}[39m and select \u{1b}[36mmy-thread\u{1b}[39m.",
             ]
         );
     }

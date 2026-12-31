@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderPatch, selectPlugins, windowsSandboxWarning } from "./config.mjs";
+import { renderPatch, selectPlugins } from "./config.mjs";
 import { turn } from "./unieai-wsl-turn.testkit.mjs";
 import {
   BOOTSTRAP,
@@ -135,26 +135,21 @@ test("Windows uses WSL unless told otherwise; other systems never ask", () => {
   const on = (value, platform = "win32") => resolveWindowsSandbox({ env: { UNIEAI_WINDOWS_SANDBOX: value }, platform, probe });
   assert.equal(on(undefined, "linux"), null);
   assert.equal(on("native"), null);
-  assert.deepEqual(on(undefined), { available: false, reason: "no WSL", required: false });
-  assert.equal(on("wsl").required, true);
+  assert.deepEqual(on(undefined), { available: false, reason: "no WSL" });
 
   const plugins = selectPlugins({ UNIEAI_RABI_PLUGINS: "unieai-exec" });
   const patch = (windowsSandbox) => renderPatch({ defaultModel: "A", plugins, windowsSandbox });
-  assert.equal(patch(on(undefined)), patch(null), "without WSL the Windows composition is what it was");
-  for (const sandbox of [{ ...facts, required: false }, on("wsl")]) {
+  assert.equal(patch(on("native")), patch(null), "native keeps rabi's own Windows composition");
+  for (const sandbox of [facts, on(undefined)]) {
     assert.match(patch(sandbox), /- id: sandbox\n {2}disabled: true\n- id: tool-pwsh\n {2}disabled: true/);
     assert.match(patch(sandbox), /- id: unieai-wsl-sandbox\n/);
     assert.match(patch(sandbox), /shellNote: "Where commands run/);
   }
-  assert.equal(windowsSandboxWarning(null), null);
-  assert.equal(windowsSandboxWarning(facts), null);
-  assert.match(windowsSandboxWarning(on(undefined)), /weaker Windows sandbox/);
-  assert.match(windowsSandboxWarning(on("wsl")), /Commands cannot run/);
 });
 
 test("a Rabi turn runs its commands through WSL and its sandbox", { skip, timeout: 120_000 }, async () => {
   const out = await turn({
-    sandbox: { ...facts, required: false },
+    sandbox: facts,
     calls: [
       { cmd: 'echo hi > in.txt && pwd && echo "token=${UNIEAI_EXEC_TOKEN:+set}"' },
       { cmd: "echo no > ../out.txt" },
@@ -170,13 +165,13 @@ test("a Rabi turn runs its commands through WSL and its sandbox", { skip, timeou
 });
 
 test("with full access commands still run in WSL, without the sandbox", { skip, timeout: 120_000 }, async () => {
-  const out = await turn({ sandbox: { ...facts, required: false }, mode: "danger-full-access", calls: [{ cmd: 'echo x > ../out.txt; echo "token=${UNIEAI_EXEC_TOKEN:+set}"' }] });
+  const out = await turn({ sandbox: facts, mode: "danger-full-access", calls: [{ cmd: 'echo x > ../out.txt; echo "token=${UNIEAI_EXEC_TOKEN:+set}"' }] });
   assert.match(out.results[0], /token=set/);
   assert.equal(out.outside, true);
 });
 
-test("when WSL is required and missing, no command runs", { timeout: 120_000 }, async () => {
-  const out = await turn({ sandbox: { available: false, reason: "WSL is not installed", required: true }, calls: [{ cmd: "echo x > in.txt" }] });
+test("when WSL is missing, no command runs", { timeout: 120_000 }, async () => {
+  const out = await turn({ sandbox: { available: false, reason: "WSL is not installed" }, calls: [{ cmd: "echo x > in.txt" }] });
   assert.match(out.results[0], /WSL is not installed/);
   assert.equal(out.written, null);
 });

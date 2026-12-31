@@ -12,12 +12,12 @@ async fn app_with_running_agent(thread_id: ThreadId) -> Result<Box<App>> {
     let mut app = Box::pin(make_test_app()).await;
     // The resident panel is opt-in; these tests cover it.
     app.config.tui_agent_tree = true;
-    app.primary_thread_id = Some(thread_id);
+    app.configure_test_thread(thread_id);
+    app.bind_task_root(thread_id);
     app.threads
         .thread_event_channels
         .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 8));
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .upsert(thread_id, None, None, /*is_closed*/ false);
     Box::pin(
         app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-1")),
@@ -26,8 +26,7 @@ async fn app_with_running_agent(thread_id: ThreadId) -> Result<Box<App>> {
     app.agent_activity
         .insert(thread_id, "$ echo one".to_string());
     assert!(
-        app.threads
-            .agent_navigation
+        app.agents()
             .get(&thread_id)
             .is_some_and(|entry| entry.is_running)
     );
@@ -46,8 +45,7 @@ async fn turn_completion_returns_the_agent_row_to_idle() -> Result<()> {
     .await?;
 
     assert!(
-        app.threads
-            .agent_navigation
+        app.agents()
             .get(&thread_id)
             .is_some_and(|entry| !entry.is_running)
     );
@@ -70,8 +68,7 @@ async fn idle_status_stops_the_agent_row_without_turn_completion() -> Result<()>
     .await?;
 
     assert!(
-        app.threads
-            .agent_navigation
+        app.agents()
             .get(&thread_id)
             .is_some_and(|entry| !entry.is_running)
     );
@@ -85,17 +82,16 @@ async fn app_with_running_subagent(main: ThreadId, child: ThreadId) -> Result<Bo
     let mut app = Box::pin(make_test_app()).await;
     // The resident panel is opt-in; these tests cover it.
     app.config.tui_agent_tree = true;
-    app.primary_thread_id = Some(main);
-    app.active_thread_id = Some(main);
+    app.configure_test_thread(main);
+    app.bind_task_root(main);
     for thread_id in [main, child] {
         app.threads
             .thread_event_channels
             .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 8));
     }
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .upsert(main, None, None, /*is_closed*/ false);
-    app.threads.agent_navigation.upsert(
+    app.agents_mut().upsert(
         child,
         Some("date_check".to_string()),
         None,
@@ -240,13 +236,12 @@ async fn a_lone_main_row_is_not_shown() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     // The resident panel is opt-in; these tests cover it.
     app.config.tui_agent_tree = true;
-    app.primary_thread_id = Some(main);
-    app.active_thread_id = Some(main);
+    app.configure_test_thread(main);
+    app.bind_task_root(main);
     app.threads
         .thread_event_channels
         .insert(main, ThreadEventChannel::new(/*capacity*/ 8));
-    app.threads
-        .agent_navigation
+    app.agents_mut()
         .upsert(main, None, None, /*is_closed*/ false);
     Box::pin(app.enqueue_thread_notification(main, turn_started_notification(main, "turn-1")))
         .await?;

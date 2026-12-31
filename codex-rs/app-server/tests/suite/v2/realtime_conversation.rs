@@ -57,7 +57,6 @@ use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::ThreadTimelineListParams;
 use codex_app_server_protocol::ThreadTimelineListResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
@@ -66,6 +65,7 @@ use codex_app_server_protocol::TurnStartedNotification;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnSteerParams;
 use codex_app_server_protocol::TurnSteerResponse;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_login::default_client::RESIDENCY_HEADER_NAME;
 use codex_protocol::protocol::CodexResponseHandoffMode;
@@ -123,6 +123,8 @@ const RESPONSE_ITEM_PREFIX: &str =
 #[path = "realtime_transcript_tests.rs"]
 mod transcript_tests;
 
+#[path = "realtime_voice_backend_tests.rs"]
+mod voice_backend_tests;
 #[derive(Debug, Clone, Copy)]
 enum StartupContextConfig<'a> {
     Generated,
@@ -1680,15 +1682,12 @@ async fn realtime_text_output_modality_requests_text_output_and_final_transcript
             text: "hello world".to_string(),
         }
     );
-    assert!(
-        timeout(
-            Duration::from_millis(200),
-            mcp.read_stream_until_notification_message("thread/realtime/transcript/done"),
-        )
-        .await
-        .is_err(),
-        "should not emit duplicate transcript done from audio transcript done"
-    );
+    // The audio transcript must not emit a second completion.
+    mcp.assert_no_notification(
+        "thread/realtime/transcript/done",
+        Duration::from_millis(200),
+    )
+    .await?;
 
     realtime_server.shutdown().await;
     Ok(())
@@ -1885,6 +1884,7 @@ async fn realtime_conversation_stop_emits_closed_notification(
         let request = mcp
             .send_thread_items_list_request(ThreadItemsListParams {
                 thread_id: started.thread_id.clone(),
+                defer_images: false,
                 turn_id: None,
                 cursor: None,
                 limit: None,
@@ -1951,14 +1951,14 @@ async fn realtime_conversation_stop_emits_closed_notification(
         let request = mcp
             .send_thread_turns_list_request(ThreadTurnsListParams {
                 thread_id: started.thread_id.clone(),
+                defer_images: false,
                 cursor: None,
                 limit: None,
                 sort_direction: None,
                 items_view: None,
             })
             .await?;
-        let turns: ThreadTurnsListResponse =
-            timeout(DEFAULT_TIMEOUT, mcp.read_response(request)).await??;
+        let turns: TurnsPage = timeout(DEFAULT_TIMEOUT, mcp.read_response(request)).await??;
         turns.data
     } else {
         let request = mcp
@@ -2568,6 +2568,7 @@ async fn existing_call_attaches_without_reinitializing_the_client_session(
             voice_session_id: Some(voice_session_id.to_string()),
             transport: Some(ThreadRealtimeStartTransport::ExistingCall {
                 call_id: "rtc_existing".to_string(),
+                use_voice_backend_observer: false,
             }),
             version,
         })
@@ -2664,6 +2665,7 @@ async fn existing_call_rejects_client_owned_session_configuration(option: &str) 
         voice_session_id: None,
         transport: Some(ThreadRealtimeStartTransport::ExistingCall {
             call_id: "rtc_existing".to_string(),
+            use_voice_backend_observer: false,
         }),
         version: Some(RealtimeConversationVersion::V3),
     };
@@ -4753,6 +4755,7 @@ async fn realtime_requests_use_runtime_auth(transport: &str, mode: &str) -> Resu
                         }),
                         "existing_call" => Some(ThreadRealtimeStartTransport::ExistingCall {
                             call_id: "rtc_existing".into(),
+                            use_voice_backend_observer: false,
                         }),
                         _ => None,
                     },

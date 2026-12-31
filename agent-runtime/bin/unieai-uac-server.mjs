@@ -23,8 +23,6 @@
  *   UNIEAI_UAC_MODE    rabi mode for new threads (default: $CODEX_HOME/uac/mode,
  *                      then standard): standard | ptc | cordis | minimal
  *
- * The names from before the Rabi rename still work (src/unieai-rabi/rabi-legacy.mjs).
- *
  * Each rabi mode runs in its own rabi process, started when a thread first
  * needs it; a thread keeps the mode it started in.
  */
@@ -55,12 +53,10 @@ import { loadCredentials } from "../src/config.mjs";
 import { acpMcpServers, applyMcpOverrides, attachOAuthTokens, sessionMcpServers, storedOAuthAccessToken, studioMcpServer, withBrowserThread } from "../src/unieai-rabi/unieai-mcp-servers.mjs";
 import { codexTokenSource, createMcpAuthProxy } from "../src/unieai-rabi/unieai-mcp-auth-proxy.mjs";
 import { agentFailureReason } from "../src/unieai-rabi/acp-client.mjs";
+import { createSandboxCheck } from "../src/unieai-rabi/unieai-setup-check.mjs";
 import { createOneShotEngine, createOneShotModel } from "../src/unieai-rabi/unieai-oneshot.mjs";
 import { claimServer, controlSocketPid } from "../src/unieai-rabi/unieai-server-lock.mjs";
 import { IS_WINDOWS, nodeSocketEndpoint } from "../src/app-server/unieai-local-endpoint.mjs";
-import { adoptLegacyEnv } from "../src/unieai-rabi/rabi-legacy.mjs";
-
-adoptLegacyEnv(process.env);
 
 // A thread on a self-hosted model titles itself on that server: no UnieAI
 // sign-in is needed, and nothing about it reaches the gateway.
@@ -85,11 +81,13 @@ const { version } = require("../package.json");
 // The installed UnieAI Code package (agent-runtime/bin/ is two levels below it).
 const INSTALL_ROOT = join(dirname(new URL(import.meta.url).pathname), "..", "..");
 
-// rabi-harness uses Node 22 APIs (Promise.withResolvers, …); say so plainly
-// instead of failing inside rabi. The TUI falls back to codex and names this log.
-const nodeMajor = Number(process.versions.node.split(".")[0]);
-if (nodeMajor < 22) {
-  log(`uac needs Node.js 22 or newer; this is ${process.version}. Set UNIEAI_NODE to a newer node.`);
+// The versions rabi-harness supports; say so plainly instead of failing inside
+// rabi. The `unieai` launcher checks the same (codex-cli/bin/codex.js).
+const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split(".").map((part) => Number.parseInt(part, 10));
+const atLeast = (minor, patch) => nodeMinor > minor || (nodeMinor === minor && nodePatch >= patch);
+const NODE_OK = nodeMajor > 26 || (nodeMajor === 26 && atLeast(13, 1)) || (nodeMajor === 24 && atLeast(22, 3));
+if (!NODE_OK) {
+  log(`uac needs Node.js 24.22.3 or newer (24.x), or 26.13.1 or newer; this is ${process.version}. Set UNIEAI_NODE to a supported node.`);
   process.exit(1);
 }
 
@@ -145,7 +143,7 @@ function removeStaleControlSockets(dir, socket) {
 // Fail at startup, where the TUI reports it, rather than on the first turn.
 const rabi = prepareRabi({ sandboxMode, controlSocket: controlSocketFor("standard") });
 log(`rabi: command = ${rabi.command} ${rabi.args.join(" ")} (home ${rabi.env.RABI_HOME}, model ${rabi.defaultModel})`);
-if (rabi.warning) log(`rabi: ${rabi.warning}`);
+const sandboxProblem = createSandboxCheck({ windowsSandbox: rabi.windowsSandbox });
 
 /**
  * One auth proxy for this server process, made on first use. It refreshes
@@ -311,7 +309,7 @@ await launchAppServer({
   threadStore: createThreadStore(join(codexHome, "uac", "threads.json")),
   defaultModel: rabi.defaultModel,
   threadMode,
-  startupWarning: rabi.warning,
+  sandboxProblem,
   // Handing the socket to another release's server hands it the lock too.
   onHandOver: claimed.release,
   onShutdown: async () => {

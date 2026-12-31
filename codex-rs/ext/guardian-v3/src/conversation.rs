@@ -1,59 +1,62 @@
-//! A retained verdict conversation binds one actor’s live board tools to an isolated reviewer thread.
+//! Each retained or forked conversation binds its own board tools to an isolated reviewer thread.
 use std::sync::Arc;
 
 use crate::LiveRetrievalBinding;
 use crate::inbox::ActorInbox;
+use crate::persistent::PersistentEvidence;
+use crate::persistent::Replies;
 use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_core::guardian_review::GuardianReviewSession;
+use codex_core::guardian_review::OptionalReviewInputs;
 use codex_core::guardian_review::PreparedGuardianContext;
+use codex_core::guardian_review::ShadowEvidenceSource;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::IsolatedSessionExtensions;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
-use codex_guardian_reviewer::ReviewerTasks;
+use codex_guardian_context::effective_input_token_limit;
+use codex_guardian_reviewer::GuardianReviewForkSnapshot;
 use codex_message_board::AgentMessageBoard;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::TruncationPolicy;
-use tokio_util::sync::CancellationToken;
 use tokio_util::sync::DropGuard;
 
 pub(super) struct Conversation {
     // A prewarmed thread is still new until its first reusable review.
     pub(super) kind: GuardianReviewSessionKind,
     pub(super) thread: Arc<CodexThread>,
-    _stop: DropGuard,
+    // In-flight persistent reviews retain the old thread if configuration changes.
+    pub(super) stop: Arc<DropGuard>,
     pub(super) inbox: Arc<ActorInbox>,
-    delivered: usize,
+    pub(super) delivered: usize,
     policy: TruncationPolicy,
-    pub(super) runtime: GuardianReviewSession,
+    window: usize,
+    pub(super) runtime: Arc<GuardianReviewSession>,
 }
 
 impl Conversation {
-    /// Record only the prefix observed when this drain began. Later arrivals can wait for the next drain.
-    pub(super) async fn deliver(
-        &mut self,
+    pub(super) async fn read_inbox(
+        &self,
         actor: ThreadId,
         board: &dyn AgentMessageBoard,
-    ) -> anyhow::Result<()> {
-        let through = self.inbox.len();
+        through: usize,
+    ) -> anyhow::Result<OptionalReviewInputs> {
         if self.delivered >= through {
-            return Ok(());
+            return Ok(OptionalReviewInputs::default());
         }
-        let thread = &self.thread;
         self.inbox
-            .deliver(
+            .read_posts(
                 actor,
                 board,
-                &mut self.delivered,
-                through,
-                self.policy,
-                |items| async move { Ok(thread.inject_response_items(items).await?) },
+                self.delivered..through,
+                self.window,
+                |post, text| post.evidence(text, self.policy),
             )
             .await
     }
@@ -61,31 +64,47 @@ impl Conversation {
     pub(super) async fn start(
         manager: &Arc<ThreadManager>,
         prepared: &PreparedGuardianContext,
-        owner: &ReviewerTasks,
+        owner: &crate::ActorReviewer,
         binding: LiveRetrievalBinding,
-        stop: CancellationToken,
         shadow: bool,
+        kind: GuardianReviewSessionKind,
+        snapshot: Option<GuardianReviewForkSnapshot>,
     ) -> anyhow::Result<Self> {
         let key = prepared.reuse_key(/*previous*/ None);
-        let (mut options, state) = prepared
-            .thread_options(GuardianReviewSessionKind::TrunkNew, /*snapshot*/ None)
-            .await;
-        if shadow {
+        let stop = owner.lifetime.cancellation.child_token();
+        let (mut options, state) = prepared.thread_options(kind, snapshot).await;
+        if shadow || matches!(kind, GuardianReviewSessionKind::EphemeralForked) {
             options.config.ephemeral = true;
+        }
+        if shadow {
             options.config.feedback_enabled = false;
             options
                 .thread_extension_init
                 .insert(codex_core::guardian_review::ShadowReviewSession);
         }
-        options.initial_history = codex_history::InitialHistory::New;
         let mut registry = ExtensionRegistryBuilder::<Config>::default();
         crate::install_retrieval_tools(&mut registry);
+        let persistent = owner.is_persistent();
+        if persistent {
+            // Native mail retains the recipient's settings, including its environments.
+            for environment in options.environments.iter_mut().flatten() {
+                codex_guardian_reviewer::restrict_reviewer_environment(&mut environment.config);
+            }
+            options
+                .config
+                .features
+                .enable(codex_features::Feature::DeferMailboxPreemption)?;
+            options
+                .thread_extension_init
+                .insert(Replies::new(&binding.path, stop.clone())?);
+        }
         options
             .thread_extension_init
             .insert(IsolatedSessionExtensions(Arc::new(registry.build())));
-        // Code Mode dispatches nested calls through this same board-only registry.
+        // Code Mode dispatches nested calls through the same reviewer tool policy.
         let allowed = LiveRetrievalBinding::tool_names()
-            .chain(["exec", "wait"].map(ToolName::plain))
+            .chain(persistent.then(Replies::name))
+            .chain(["exec", "wait", "environment_info"].map(ToolName::plain))
             .collect();
         options.thread_source = Some(codex_protocol::protocol::ThreadSource::GuardianReview);
         options.client_mcp_extensions = Default::default();
@@ -94,19 +113,15 @@ impl Conversation {
             .thread_extension_init
             .insert(SessionIsolation::Isolated);
         let inbox = Arc::clone(&binding.inbox);
-        options.thread_extension_init.insert(binding);
+        options.thread_extension_init.insert(binding.clone());
         options.thread_extension_init.insert(ToolPolicy {
             allowed_tools: Some(allowed),
             ..Default::default()
         });
-        options
-            .thread_extension_init
-            .insert(codex_core::guardian_review::reviewer_headers(
-                &options.config,
-            ));
         let stop_guard = stop.clone().drop_guard();
         let until = stop.clone();
         let reset = prepared.history_reset.clone();
+        let settings = options.config.to_models_manager_config();
         let spawned = manager
             .start_thread_until(
                 options,
@@ -116,26 +131,39 @@ impl Conversation {
                         _ = reset.cancelled() => until.cancel(),
                     }
                 },
-                &owner.tasks,
+                &owner.lifetime.tasks,
             )
             .await?;
-        let policy = spawned
+        let model = spawned
             .thread
-            .selected_model_info()
-            .await
-            .truncation_policy
-            .into();
+            .model_info(&spawned.session_configured.model, &settings)
+            .await;
+        let window = effective_input_token_limit(&model, settings.model_context_window);
+        let policy = crate::delivery::post_policy(model.truncation_policy.into(), window);
         let runtime = prepared
             .bind_thread(&spawned.thread, key, state, stop)
             .await;
+        let data = spawned.thread.thread_extension_data();
+        if let Some(replies) = data.get::<Replies>() {
+            data.insert::<Arc<dyn ShadowEvidenceSource>>(Arc::new(PersistentEvidence {
+                replies: Arc::clone(&replies),
+                binding,
+                policy,
+            }));
+            owner
+                .lifetime
+                .tasks
+                .spawn(replies.observe(spawned.thread.clone()));
+        }
         Ok(Self {
-            kind: GuardianReviewSessionKind::TrunkNew,
+            kind,
             thread: spawned.thread,
-            _stop: stop_guard,
+            stop: Arc::new(stop_guard),
             delivered: 0,
             inbox,
             policy,
-            runtime,
+            window,
+            runtime: Arc::new(runtime),
         })
     }
 }

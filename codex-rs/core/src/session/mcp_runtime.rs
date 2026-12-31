@@ -20,6 +20,7 @@ use codex_mcp::ToolInfo;
 use codex_otel::auth_storage::AuthStorageOriginator;
 
 pub(super) struct McpDesiredState {
+    model: String,
     pub(super) config: Arc<Config>,
     pub(super) auth: Option<CodexAuth>,
     pub(super) submit_id: String,
@@ -89,9 +90,11 @@ impl Session {
         };
         let config =
             Self::build_per_turn_config(&session_configuration, environments.local_selection());
+        let settings = &session_configuration.step_settings;
         let local_process_cwd = config.cwd.to_path_buf();
 
         McpDesiredState {
+            model: settings.collaboration_mode.model().to_owned(),
             config: Arc::new(config),
             auth,
             submit_id: self.next_internal_sub_id(),
@@ -114,8 +117,10 @@ impl Session {
             session_configuration,
             resolved_environments.local_selection(),
         );
+        let settings = &session_configuration.step_settings;
         let local_process_cwd = config.cwd.to_path_buf();
         let desired = McpDesiredState {
+            model: settings.collaboration_mode.model().to_owned(),
             config: Arc::new(config),
             auth,
             submit_id: INITIAL_SUBMIT_ID.to_owned(),
@@ -146,7 +151,7 @@ impl Session {
         environments: &'a TurnEnvironmentSnapshot,
         projection_future: BoxFuture<'a, McpRuntimeProjection>,
     ) -> BoxFuture<'a, McpRuntimeProjection> {
-        if self.isolation == codex_extension_api::SessionIsolation::Isolated
+        if self.isolation != codex_extension_api::SessionIsolation::Inherit
             || self
                 .services
                 .mcp_thread_init
@@ -258,7 +263,11 @@ impl Session {
             }
             let environment_id = selected.selection.environment_id.as_str();
             let discovery = environment
-                .discover_http_mcp_servers(selected.cwd().clone(), timeout_start.clone())
+                .discover_http_mcp_servers(
+                    selected.cwd().clone(),
+                    self.enabled(Feature::ReuseExecutorConfigForMcp),
+                    timeout_start.clone(),
+                )
                 .await;
             let outcome = if discovery.is_ok() {
                 "success"
@@ -332,10 +341,17 @@ impl Session {
                 )
             })
             .collect();
-        config
-            .environment_cwds
-            .entry(codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string())
-            .or_insert_with(|| PathUri::from_abs_path(&config.host_cwd));
+        // The ambient host cwd would make an unavailable local target appear ready.
+        let local = codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
+        if environments
+            .get(local)
+            .is_none_or(|s| !s.inherited_offline())
+        {
+            config
+                .environment_cwds
+                .entry(local.to_owned())
+                .or_insert_with(|| PathUri::from_abs_path(&config.host_cwd));
+        }
         config.environment_use_mxc = environments
             .turn_environments()
             .map(|environment| {
@@ -392,8 +408,11 @@ impl Session {
             auth.as_ref(),
         );
         let mcp_config = Arc::new(config);
-        let runtime_context =
+        let mut runtime_context =
             self.mcp_runtime_context(&desired.environments, &desired.local_process_cwd);
+        if desired.config.use_search_mcp == Some(true) {
+            runtime_context.apps_discovery_model = Some(desired.model.clone());
+        }
         McpRuntimeInput {
             network_policy_metadata: None,
             runtime_auth: desired

@@ -44,7 +44,7 @@ function boot({ fork = true, definitions = [] } = {}) {
   const logger = { info() {}, warn() {} };
   const ctx = {
     logger,
-    tools: { get: (toolName) => global.get(toolName), schemas: () => [...global.values()].map(({ name }) => ({ name })) },
+    tools: { getRegistration: (toolName) => global.get(toolName), getAll: () => [...global.values()] },
     on: (event, fn) => listeners.set(event, fn),
   };
   plugin.apply(ctx, { home, claude: false });
@@ -58,7 +58,7 @@ function boot({ fork = true, definitions = [] } = {}) {
       logger,
       tools: {
         register: (tool) => scoped.set(tool.name, tool),
-        get: (toolName) => scoped.get(toolName) ?? global.get(toolName),
+        getRegistration: (toolName) => scoped.get(toolName) ?? global.get(toolName),
       },
       systemPrompt: {
         getSectionOrder: (slot) => (slot === "TOOL_SUBAGENT" ? 2800 : 0),
@@ -138,7 +138,7 @@ test("a delegated child gets neither the shadow nor the line", () => {
   const listeners = new Map();
   const registered = [];
   plugin.apply(
-    { logger: { info() {}, warn() {} }, tools: { get: () => rabiSubagentTool([]), schemas: () => [] }, on: (event, fn) => listeners.set(event, fn) },
+    { logger: { info() {}, warn() {} }, tools: { getRegistration: () => rabiSubagentTool([]), getAll: () => [] }, on: (event, fn) => listeners.set(event, fn) },
     { home: repo, claude: false },
   );
   const child = {

@@ -56,8 +56,7 @@ pub(crate) fn relay_configured(codex_home: &Path) -> bool {
             .unwrap_or(false)
 }
 
-pub(crate) const ONLY_UAC: &str =
-    "Remote Control works on the Rabi Harness engine only.";
+pub(crate) const ONLY_UAC: &str = "Remote Control works on the Rabi Harness engine only.";
 
 /// The bridge's state, as `unieai/remote/start` and `/status` report it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

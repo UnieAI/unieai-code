@@ -52,6 +52,7 @@ const PROACTIVE_MULTI_AGENT_MODE_TEXT: &str = "Proactive multi-agent delegation 
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMultiAgentMessages<'a> {
     pub role_version: MultiAgentVersion,
+    pub tools_in_code_mode: Option<bool>,
     pub root: ResolvedMessage<'a>,
     pub subagent: ResolvedMessage<'a>,
     pub explicit: ResolvedMessage<'a>,
@@ -69,7 +70,10 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
             })
             .and_then(|model| model.model_messages.as_ref())
             .and_then(|messages| messages.multi_agent.as_ref());
-        Self::new(messages, version)
+        Self {
+            tools_in_code_mode: model.and_then(|model| model.multi_agent_tools_in_code_mode),
+            ..Self::new(messages, version)
+        }
     }
 
     pub(crate) fn new(
@@ -80,8 +84,8 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
         let mode = messages.and_then(|messages| messages.mode.as_ref());
         let (root, subagent) = if role_version == MultiAgentVersion::V3 {
             (
-                "You are `/root`. Use `spawn_agent` to delegate work. Use `send_message` to give a worker more input, including after it stops. Workers report results through messages. Use `stop_agent` to stop a worker when its work is no longer needed.",
-                "You are a worker. Use `send_message` to communicate with your parent or other workers. Your parent does not automatically receive your final answer. Send your result to your parent with `send_message`. Call `stop_agent` with your own canonical path when done to release your slot. A later message resumes your conversation.",
+                "You are `/root`. Use `spawn_agent` to delegate work. If using a shared channel, tell workers where to report results. Use `stop_agent` to stop a worker when its work is no longer needed.",
+                "You are a worker. Your parent does not automatically receive your final answer. Report your result to your parent, then call `stop_agent` with your own canonical path to release your slot.",
             )
         } else {
             (
@@ -91,6 +95,7 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
         };
         Self {
             role_version,
+            tools_in_code_mode: None,
             root: ResolvedMessage::new(role.and_then(|role| role.root.as_deref()), root),
             subagent: ResolvedMessage::new(
                 role.and_then(|role| role.subagent.as_deref()),

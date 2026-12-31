@@ -88,6 +88,7 @@ pub(crate) use enforcement::Retention;
 mod budget;
 mod composition;
 mod cursor;
+mod developer;
 pub use budget::DEFAULT_MAX_INPUT_TOKENS;
 pub use budget::ElasticBudgetConfig;
 pub use budget::ElasticSection;
@@ -205,7 +206,7 @@ pub struct SectionInput<'a> {
     pub history: &'a dyn SectionHistory,
     /// Evidence sources and request-time entry limits.
     pub transcript: &'a ConversationTranscriptConfig,
-    /// Supplied by the sync host when selected exec results have a configured budget.
+    /// Supplied by the host when selected exec results have a configured budget.
     pub is_selected_exec_output: Option<&'a SelectedExecOutputPredicate<'a>>,
     /// Bounded root evidence resolved by the host; empty when not applicable.
     pub root_conversation: &'a [GuardianRootMessage],
@@ -229,22 +230,41 @@ pub struct SectionInput<'a> {
     pub node_repl: Option<&'a NodeReplContext<'a>>,
 }
 
+/// Selects evidence by its source, independently of the review target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryScope {
+    Conversation,
+    /// Actor evidence and its pending action. User authorization comes from the board.
+    Actor,
+    /// The action arrives separately. Exclude opaque messages that could look like new mail.
+    ShadowMail,
+}
+
+/// One response item with its retained provenance and host-owned metadata.
+pub type SectionHistoryItem<'a> = (
+    &'a ResponseItem,
+    Option<&'a codex_history::RetainedSource>,
+    Option<&'a codex_history::CodexHarnessMetadata>,
+);
+
 /// Supplies repeatable, zero-copy access to a host-owned conversation snapshot.
 ///
 /// Implementations return a fresh iterator for every call so independently
 /// registered contributors can inspect the same history without cloning its
 /// response items or taking ownership away from the host.
 pub trait SectionHistory: Send + Sync {
+    /// Limits which sections and records may supply evidence from this snapshot.
+    fn scope(&self) -> HistoryScope {
+        HistoryScope::Conversation
+    }
+
     /// Returns borrowed response items in their original conversation order.
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_>;
 
     /// Original source metadata stays attached to the exact unshortened history item.
     /// Legacy providers cannot establish completeness from a message ID alone.
-    fn items_with_sources(
-        &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
-        Box::new(self.items().map(|item| (item, None)))
+    fn items_with_sources(&self) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
+        Box::new(self.items().map(|item| (item, None, None)))
     }
 
     /// Returns an item's completed audio transcripts in recording order. The host makes
@@ -253,6 +273,7 @@ pub trait SectionHistory: Send + Sync {
     fn audio_transcripts_for<'a>(
         &'a self,
         _item: &'a ResponseItem,
+        _metadata: Option<&'a codex_history::CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
         Box::new(std::iter::empty())
     }
@@ -321,8 +342,8 @@ pub trait SectionContributor: Send + Sync {
 pub enum SectionError {
     /// One native message or tool-call ID identifies different evidence.
     ConflictingNativeMessage,
-    /// Configured reservations must neither overcommit nor underfill the nominal budget.
-    SectionMinimumTotalMismatch { total: u128 },
+    /// Configured reservations exceed the nominal budget.
+    SectionMinimumTotalExceeded { total: u128 },
     /// Evidence required by this contributor for the current input is missing.
     MissingRequiredEvidence { section: &'static str },
     /// A section cannot be delivered by the requested consumer.
@@ -334,9 +355,9 @@ pub enum SectionError {
 impl std::fmt::Display for SectionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SectionMinimumTotalMismatch { total } => write!(
+            Self::SectionMinimumTotalExceeded { total } => write!(
                 formatter,
-                "elastic section minimums must sum to DEFAULT_MAX_INPUT_TOKENS ({DEFAULT_MAX_INPUT_TOKENS}), got {total}"
+                "elastic section minimums total {total} tokens, exceeding the limit of {DEFAULT_MAX_INPUT_TOKENS}"
             ),
             Self::ConflictingNativeMessage => {
                 formatter.write_str("conflicting native messages or tool calls share an ID")
@@ -359,7 +380,7 @@ impl std::error::Error for SectionError {}
 /// Ordered collection of independently scoped Guardian section contributors.
 #[derive(Clone, Default)]
 pub struct SectionRegistry {
-    contributors: Vec<Arc<dyn SectionContributor>>,
+    contributors: Vec<(&'static [HistoryScope], Arc<dyn SectionContributor>)>,
 }
 
 /// Shared, process-lifetime registry of built-in Guardian sections.
@@ -369,36 +390,54 @@ pub struct SectionRegistry {
 /// can reuse this registry across threads, model changes, and review targets.
 pub fn default_registry() -> &'static SectionRegistry {
     static REGISTRY: LazyLock<SectionRegistry> = LazyLock::new(|| {
+        use HistoryScope::Actor;
+        use HistoryScope::Conversation;
+        use HistoryScope::ShadowMail;
+        let history = &[Conversation, Actor, ShadowMail];
+        let request = &[Conversation, Actor];
         let mut registry = SectionRegistry::default();
         registry.register(reviews::PreviousReviewsSection);
         registry.register(trusted_tool::TrustedToolSection);
         registry.register(trusted_skills::TrustedSkillsSection);
-        registry.register(RootConversationSection);
+        registry.register_for(history, RootConversationSection);
         registry.register(SenderUserMessagesSection);
-        registry.register(RetainedUserInstructionsSection);
+        registry.register_for(history, RetainedUserInstructionsSection);
         registry.register(TrustedUserAnswersSection);
-        registry.register(ConversationTranscriptSection);
+        registry.register_for(history, ConversationTranscriptSection);
         registry.register(images::TranscriptImagesSection);
         registry.register(node_repl::NodeReplEvidenceSection);
-        registry.register(permissions::PermissionContextSection);
-        registry.register(action::PlannedActionSection(SectionScope::Shared));
-        registry.register(action::PlannedActionSection(SectionScope::SyncOnly));
+        registry.register_for(request, permissions::PermissionContextSection);
+        registry.register_for(request, action::PlannedActionSection(SectionScope::Shared));
+        registry.register_for(
+            request,
+            action::PlannedActionSection(SectionScope::SyncOnly),
+        );
         registry
     });
     &REGISTRY
 }
 
 impl SectionRegistry {
-    /// Adds a contributor to the end of the section collection order.
+    /// Appends a contributor for conversation history.
     pub fn register(&mut self, contributor: impl SectionContributor + 'static) {
-        self.contributors.push(Arc::new(contributor));
+        self.register_for(&[HistoryScope::Conversation], contributor);
+    }
+
+    fn register_for(
+        &mut self,
+        sources: &'static [HistoryScope],
+        contributor: impl SectionContributor + 'static,
+    ) {
+        self.contributors.push((sources, Arc::new(contributor)));
     }
 
     /// Collects evidence for host transcript selection and shared composition.
     pub fn prepare(&self, input: &SectionInput<'_>) -> Result<CollectedContext, SectionError> {
-        Ok(CollectedContext {
-            sections: self.collect(input)?,
-        })
+        let mut sections = self.collect(input)?;
+        if input.history.scope() == HistoryScope::Actor && input.planned_action.is_some() {
+            sections.insert(/*index*/ 0, ContextSection::PendingActionIntro);
+        }
+        Ok(CollectedContext { sections })
     }
 
     /// Collects applicable sections in their original registration order.
@@ -406,10 +445,13 @@ impl SectionRegistry {
     /// Stops at the first error without returning any partial context. The host
     /// decides whether to fall back to synchronous review or deny approval.
     pub fn collect(&self, input: &SectionInput<'_>) -> Result<Vec<ContextSection>, SectionError> {
+        let source = input.history.scope();
         self.contributors
             .iter()
-            .filter(|contributor| contributor.scope().includes(input.target))
-            .filter_map(|contributor| contributor.contribute(input).transpose())
+            .filter(|(sources, contributor)| {
+                sources.contains(&source) && contributor.scope().includes(input.target)
+            })
+            .filter_map(|(_, contributor)| contributor.contribute(input).transpose())
             .collect()
     }
 }

@@ -238,10 +238,16 @@ export function createHandlers({
   // for another account names models this one does not have, and the client
   // would otherwise show a model no turn runs on.
   resolveModel = (model) => model,
-  // Something about this machine the user should know (a missing sandbox),
-  // shown when a session starts.
-  startupWarning = null,
+  // `(fullAccess) => message | null`: what the user still has to set up before
+  // commands can run here (a missing sandbox). Refused rather than worked around.
+  sandboxProblem = () => null,
 }) {
+  const requireSandbox = (params, thread = null) => {
+    const sandbox = requestedPermissions(params).sandbox ?? thread?.permissions?.sandbox ?? SANDBOX_NAMES[sandboxMode];
+    const problem = sandboxProblem(sandbox === "danger-full-access");
+    // On its own lines: clients put their own words before and after it.
+    if (problem) throw new RpcError(RPC.INVALID_REQUEST, `\n\n${problem}\n`);
+  };
   // Thread state lives here, not in the Rust process: its ThreadStateManager
   // keeps threads in an in-process HashMap, so a thread created there is not
   // reachable from here. One owner is the only coherent choice.
@@ -1161,6 +1167,8 @@ export function createHandlers({
     },
 
     async "thread/start"(params, ctx) {
+      // The client's own one-shot requests (titles) run no command.
+      if (!(params?.ephemeral && Array.isArray(params.environments) && params.environments.length === 0)) requireSandbox(params);
       const thread = newThread({
         cwd: params?.cwd || process.cwd(),
         model: await resolveModel(params?.model ?? defaultModel, params?.modelProvider ?? defaultProvider),
@@ -1204,7 +1212,6 @@ export function createHandlers({
       // The TUI expects the notification as well as the response; without it the
       // session list and header stay empty.
       ctx?.emit?.("thread/started", { thread: response.thread });
-      if (startupWarning && !thread.ephemeral) ctx?.emit?.("warning", { threadId: thread.id, message: startupWarning });
       return response;
     },
 
@@ -1292,6 +1299,7 @@ export function createHandlers({
     async "turn/start"(params, ctx) {
       const thread = getThread(params?.threadId);
       requireIdle(thread, "start a turn");
+      if (!thread.oneShot) requireSandbox(params, thread);
       const text = textOf(params?.input);
       if (!thread.preview) thread.preview = text.slice(0, 120);
       // The client the user is typing in drives the thread from now on: its
@@ -1489,6 +1497,7 @@ export function createHandlers({
       const child = subagentThread(params?.threadId);
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
+      requireSandbox(params, thread);
       await resumeWith(thread, params);
       if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
@@ -1682,26 +1691,41 @@ export function createHandlers({
     if (cwds && !cwds.includes(t.cwd)) return false;
     const term = String(params?.searchTerm ?? "").trim().toLowerCase();
     if (term && !`${t.name ?? ""} ${t.preview ?? ""}`.toLowerCase().includes(term)) return false;
-    return true;
+    if (params?.includedThreadIds?.length && !params.includedThreadIds.includes(t.id)) return false;
+    if (params?.excludedThreadIds?.includes(t.id)) return false;
+    // Subagents are not in the store: a listing of only their kinds has none
+    // of these threads.
+    const kinds = params?.sourceKinds ?? [];
+    return !kinds.length || kinds.some((kind) => !String(kind).startsWith("subAgent"));
+  };
+  const page = (sorted, params) => {
+    const offset = Number.parseInt(params?.cursor ?? "0", 10) || 0;
+    const limit = Math.max(1, Math.min(Number(params?.limit) || 25, 200));
+    return {
+      data: sorted.slice(offset, offset + limit).map((t) => threadShape(t)),
+      nextCursor: offset + limit < sorted.length ? String(offset + limit) : null,
+      backwardsCursor: null,
+    };
   };
 
   Object.assign(handlers, {
     async "thread/list"(params) {
       const key = params?.sortKey === "created_at" || params?.sortKey === "createdAt" ? "createdAtEpoch" : "updatedAtEpoch";
-      const sorted = threadStore
-        .list()
-        .map((stored) => threads.get(stored.id) ?? { ...newThread(stored), ...stored, engine: null })
-        .filter((t) => listed(t, params))
-        .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0));
+      // The client asks for one conversation's agents this way. Answering with
+      // every stored thread made other conversations show up as its subagents.
+      const agentsOf = params?.ancestorThreadId ?? params?.parentThreadId;
+      let found;
+      if (params?.attachedToThreadId != null) found = []; // rabi attaches none
+      else if (agentsOf != null)
+        found = params.archived ? [] : subagents.under(agentsOf, { direct: params.ancestorThreadId == null });
+      else
+        found = threadStore
+          .list()
+          .map((stored) => threads.get(stored.id) ?? { ...newThread(stored), ...stored, engine: null })
+          .filter((t) => listed(t, params));
+      const sorted = found.sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0));
       if (params?.sortDirection === "asc") sorted.reverse();
-      const offset = Number.parseInt(params?.cursor ?? "0", 10) || 0;
-      const limit = Math.max(1, Math.min(Number(params?.limit) || 25, 200));
-      const page = sorted.slice(offset, offset + limit);
-      return {
-        data: page.map((t) => threadShape(t)),
-        nextCursor: offset + limit < sorted.length ? String(offset + limit) : null,
-        backwardsCursor: null,
-      };
+      return page(sorted, params);
     },
 
     async "thread/loaded/list"() {
@@ -1798,8 +1822,8 @@ export function textOf(input) {
  * — useful in tests, wrong in production, where the platform surface has to
  * reach the Rust app-server.
  */
-export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, startupWarning = null, forward = null, onError = () => {}, onTrace = null, onIdle = null, onRemoteStopped = () => {}, loopback = false, authToken = null }) {
-  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, startupWarning });
+export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, sandboxProblem, forward = null, onError = () => {}, onTrace = null, onIdle = null, onRemoteStopped = () => {}, loopback = false, authToken = null }) {
+  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, sandboxProblem });
   // Ours are unknown to the Rust side: a thread id it would look up is dropped.
   const forwardPlatform = forward
     ? (method, params, ...context) => {

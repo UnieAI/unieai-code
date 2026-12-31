@@ -214,11 +214,7 @@ export function apply(ctx, rawConfig = {}, { now = () => Date.now(), env = proce
     const step = state.step + 1;
     state.graceStep = step;
     try {
-      const restrictable = ctx.tools.view?.(agent)?.restrictableNames;
-      const names = ctx.tools
-        .schemas(agent)
-        .map((schema) => schema.name)
-        .filter((toolName) => (restrictable ? restrictable.has(toolName) : true));
+      const names = [...(ctx.tools.names?.(agent)?.restrictable ?? ctx.tools.getAll(agent).map((tool) => tool.name))];
       if (names.length > 0) state.landingDisposers.push(agent.ctx.tools.restrict({ deny: names }));
     } catch (error) {
       ctx.logger.warn(`${name}: could not strip tools for the grace step: ${error?.message ?? error}`);
@@ -357,13 +353,16 @@ export function apply(ctx, rawConfig = {}, { now = () => Date.now(), env = proce
 
   if (config.deadlineMs) {
     ctx.on(
-      "agent/request-error",
+      "agent/request-finish",
       (payload, next) => {
+        // Every attempt ends here; only a failed one can be retried.
+        const failure = payload.reason?.failure;
+        if (!failure) return next();
         const clock = clocks.get(payload.agent);
         if (!clock || clock.turn !== payload.turn) return next();
         const remaining = config.deadlineMs - (now() - clock.startedAt);
         if (remaining > config.minRetryWindowMs) return next();
-        ctx.logger.warn(`${name}: not retrying ${payload.failure?.code ?? "a failed request"}; ${Math.max(0, remaining)}ms of the turn budget left`);
+        ctx.logger.warn(`${name}: not retrying ${failure.code ?? "a failed request"}; ${Math.max(0, remaining)}ms of the turn budget left`);
         return Promise.resolve(undefined);
       },
       { prepend: true },

@@ -17,9 +17,6 @@ use codex_app_server_client::unieai_uac::codex_unavailable_for_provider;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ExecEngine {
     pub(crate) engine: EngineKind,
-    /// Why codex cannot serve this account and provider, when it cannot:
-    /// then a uac that fails to start is an error, not a fall back.
-    pub(crate) codex_unavailable: Option<String>,
     /// Said on stderr when the configured uac was passed over for codex.
     pub(crate) note: Option<String>,
 }
@@ -46,19 +43,16 @@ pub(crate) fn choose_exec_engine(
         return Ok(match (requested, uac_unsupported) {
             (EngineKind::Uac, Some(option)) if on_unieai => ExecEngine {
                 engine: EngineKind::Codex,
-                codex_unavailable: None,
                 note: Some(format!(
                     "{uac} does not support {option}; this run uses the codex engine."
                 )),
             },
             (EngineKind::Uac, None) if on_unieai => ExecEngine {
                 engine: EngineKind::Uac,
-                codex_unavailable: None,
                 note: None,
             },
             _ => ExecEngine {
                 engine: EngineKind::Codex,
-                codex_unavailable: None,
                 note: None,
             },
         });
@@ -72,7 +66,6 @@ pub(crate) fn choose_exec_engine(
     }
     Ok(ExecEngine {
         engine: EngineKind::Uac,
-        codex_unavailable: Some(reason),
         note: None,
     })
 }

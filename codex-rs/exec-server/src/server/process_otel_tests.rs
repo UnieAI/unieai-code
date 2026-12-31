@@ -618,6 +618,7 @@ fn exported_logs(
             .mount(&collector),
     );
     let exporter = OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: format!("{}/v1/logs", collector.uri()),
         headers: HashMap::new(),
         protocol: OtelHttpProtocol::Json,
@@ -634,6 +635,7 @@ fn exported_logs(
         exporter,
         trace_exporter: if export_traces {
             OtelExporter::OtlpHttp {
+                auth: None,
                 endpoint: format!("{}/v1/traces", collector.uri()),
                 headers: HashMap::new(),
                 protocol: OtelHttpProtocol::Json,
@@ -644,6 +646,7 @@ fn exported_logs(
         },
         metrics_exporter: OtelExporter::None,
         runtime_metrics: false,
+        resource_attributes: Default::default(),
         span_attributes: HashMap::new(),
         tracestate: BTreeMap::new(),
     })
@@ -694,7 +697,7 @@ impl TestServer {
         let (outgoing, notifications) = mpsc::channel(/*buffer*/ 128);
         Self {
             sessions: SessionRegistry::new(ExecServerTelemetry::default()),
-            router: build_router(),
+            router: build_router(/*account_plugin_access*/ false),
             outgoing,
             _notifications: notifications,
         }

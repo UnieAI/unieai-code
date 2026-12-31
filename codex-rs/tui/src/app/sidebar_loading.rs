@@ -8,6 +8,8 @@ use super::thread_attachment::Prepared;
 use super::*;
 use crate::app_server_session::SideChatStorage;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
+use crate::bottom_pane::TranscriptFocus;
 use crate::bottom_pane::TranscriptFooter;
 use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
@@ -28,19 +30,25 @@ struct Flight {
 }
 
 pub(super) struct Openings {
-    active: HashMap<(BackendId, ThreadId), Flight>,
+    active: HashMap<ThreadKey, Flight>,
     // Background completions survive app event channel rotation on reconnect.
     pub(super) tx: AppEventSender,
     completions: mpsc::UnboundedReceiver<AppEvent>,
+    // Resume may need to acknowledge a reset while normal completions are paused.
+    pub(super) voice_tx: AppEventSender,
+    pub(super) voice_rx: mpsc::UnboundedReceiver<AppEvent>,
 }
 
 impl Default for Openings {
     fn default() -> Self {
         let (tx, completions) = mpsc::unbounded_channel();
+        let (voice_tx, voice_rx) = mpsc::unbounded_channel();
         Self {
             active: HashMap::new(),
             tx: AppEventSender::new(tx),
             completions,
+            voice_tx: AppEventSender::new(voice_tx),
+            voice_rx,
         }
     }
 }
@@ -53,6 +61,7 @@ impl Openings {
         tokio::select! {
             event = events.recv() => event,
             event = self.completions.recv() => event,
+            event = self.voice_rx.recv() => event,
         }
     }
 
@@ -60,10 +69,19 @@ impl Openings {
         channel.is_some_and(|channel| {
             channel
                 .backend_id
-                .and_then(|owner| self.active.get(&(owner, child)))
+                .and_then(|owner| self.active.get(&owner.thread(child)))
                 .and_then(|flight| flight.incoming.as_ref())
                 .is_some_and(|incoming| incoming.uses_channel(channel))
         })
+    }
+
+    /// A new buffer defaults to Live before its resume completes. An existing
+    /// live channel still owns its subscription while we fill a history gap.
+    pub(super) fn created_channel(&self, key: ThreadKey, channel: &ThreadEventChannel) -> bool {
+        self.active
+            .get(&key)
+            .and_then(|flight| flight.incoming.as_ref())
+            .is_some_and(|incoming| incoming.created_channel && incoming.uses_channel(channel))
     }
 
     pub(super) fn abandon(&mut self) {
@@ -82,7 +100,7 @@ impl Openings {
     ) -> bool {
         let Some(updates) = self
             .active
-            .get_mut(&(owner, child))
+            .get_mut(&owner.thread(child))
             .filter(|flight| !flight.retired)
             .and_then(|flight| flight.incoming.as_mut())
             .filter(|incoming| incoming.owns_channel(channel, owner))
@@ -145,7 +163,7 @@ impl App {
                 text: HintFocus::Active
                     .render_lines(hints, width, /*max_rows*/ 2)
                     .into(),
-                is_interactive: true,
+                focus: TranscriptFocus::Keyboard,
                 cursor_column: None,
             }
         })
@@ -161,9 +179,7 @@ impl App {
             return false;
         };
         if opening.target != target
-            || self
-                .app_server_backend_id
-                .is_some_and(|id| id != target.backend_id)
+            || self.selected_backend_id() != target.backend_id
             || matches!(opening.state, OpenState::Failed(_))
         {
             return false;
@@ -185,6 +201,13 @@ impl App {
         server: &mut AppServerSession,
         target: Target,
     ) -> Result<()> {
+        if server.backend_id() != target.backend_id {
+            return Ok(());
+        }
+        if let Err(error) = self.claim_thread_owner(target.key()) {
+            self.add_agents_overview_error(error.to_string());
+            return Ok(());
+        }
         if !self.can_select_thread()
             || (self.scrollback_side_chats_enabled()
                 && (self.overlay.is_some() || !self.sidebar_chooser_available()))
@@ -193,6 +216,7 @@ impl App {
         }
         let pane = self.sidebar_mut();
         pane.agents.pending_link = None;
+        pane.desktop_click = None;
         pane.focus_document_request = None;
         let child = target.child;
         if self

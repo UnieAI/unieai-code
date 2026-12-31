@@ -101,7 +101,13 @@ impl SessionState {
 
 fn safe_id(id: &str) -> String {
     id.chars()
-        .map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -135,7 +141,12 @@ mod tests {
     #[test]
     fn a_new_turn_resets_only_the_turn_half() {
         let mut s = SessionState {
-            turn: TurnState { id: "t1".into(), nudges: 3, gates_ran: true, ..Default::default() },
+            turn: TurnState {
+                id: "t1".into(),
+                nudges: 3,
+                gates_ran: true,
+                ..Default::default()
+            },
             consecutive_not_achieved: 2,
             last_gap_fingerprint: Some("gap".into()),
         };
@@ -151,12 +162,20 @@ mod tests {
     #[test]
     fn re_entering_the_same_turn_keeps_its_state() {
         let mut s = SessionState {
-            turn: TurnState { id: "t1".into(), nudges: 2, skeptic_ran: true, ..Default::default() },
+            turn: TurnState {
+                id: "t1".into(),
+                nudges: 2,
+                skeptic_ran: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         s.enter_turn("t1");
         assert_eq!(s.turn.nudges, 2);
-        assert!(s.turn.skeptic_ran, "the once-per-turn skeptic would run twice");
+        assert!(
+            s.turn.skeptic_ran,
+            "the once-per-turn skeptic would run twice"
+        );
     }
 
     #[test]
@@ -179,6 +198,9 @@ mod tests {
 
     #[test]
     fn a_missing_or_corrupt_state_file_is_not_an_error() {
-        assert_eq!(load(Path::new("/nonexistent/nope.json")).consecutive_not_achieved, 0);
+        assert_eq!(
+            load(Path::new("/nonexistent/nope.json")).consecutive_not_achieved,
+            0
+        );
     }
 }

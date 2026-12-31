@@ -73,6 +73,7 @@ use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
+use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
 use core_test_support::PathExt;
 use core_test_support::managed_network_requirements_loader;
@@ -472,14 +473,14 @@ async fn strict_auto_review_routes_network_approval_to_guardian_when_user_review
     };
     assert_eq!(request.call_id, permission_call_id);
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permission_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     wait_for_completion_without_network_prompt(&test).await;
 
@@ -1141,14 +1142,14 @@ async fn background_network_approval_uses_current_review_settings_and_original_e
         );
     }
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permission_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     let assessment = wait_for_event(&test.codex, |event| {
         matches!(
@@ -1676,7 +1677,7 @@ async fn allowing_network_policy_amendment_persists_context_and_bypasses_prompt(
         &server,
         "resp-network-amendment-1",
         "network-amendment-1",
-        network_fetch_args(LOCAL_ENVIRONMENT_ID),
+        network_amendment_fetch_args(),
     )
     .await?;
     submit_managed_network_turn(
@@ -1729,7 +1730,7 @@ async fn allowing_network_policy_amendment_persists_context_and_bypasses_prompt(
         &server,
         "resp-network-amendment-2",
         "network-amendment-2",
-        network_fetch_args(LOCAL_ENVIRONMENT_ID),
+        network_amendment_fetch_args(),
     )
     .await?;
     submit_managed_network_turn(
@@ -1829,7 +1830,7 @@ async fn failed_network_policy_amendment_denies_request_and_does_not_approve_hos
         &server,
         "resp-network-failed-amendment-1",
         "network-failed-amendment-1",
-        network_fetch_args(LOCAL_ENVIRONMENT_ID),
+        network_amendment_fetch_args(),
     )
     .await?;
     submit_managed_network_turn(
@@ -1865,7 +1866,7 @@ async fn failed_network_policy_amendment_denies_request_and_does_not_approve_hos
         &server,
         "resp-network-failed-amendment-2",
         "network-failed-amendment-2",
-        network_fetch_args(LOCAL_ENVIRONMENT_ID),
+        network_amendment_fetch_args(),
     )
     .await?;
     submit_managed_network_turn(
@@ -3469,6 +3470,7 @@ pub(super) fn guardian_parent_catalog() -> ModelsResponse {
                     .as_mut()
                     .expect("model messages")
                     .auto_review = Some(AutoReviewMessages {
+                    deny_threshold_basis_points: None,
                     policy: Some("captured policy".into()),
                     policy_template: Some("captured template: {{ tenant_policy_config }}".into()),
                     node_repl_policy: None,
@@ -3634,6 +3636,14 @@ async fn mount_exec_network_turn(
         ]),
     ];
     Ok(mount_sse_sequence(server, responses).await)
+}
+
+fn network_amendment_fetch_args() -> Value {
+    // These turns finish after a single exec response, with no write_stdin
+    // poll. Give a cold Python process time to reach the approval proxy.
+    let mut args = network_fetch_args(LOCAL_ENVIRONMENT_ID);
+    args["yield_time_ms"] = json!(5_000);
+    args
 }
 
 fn network_fetch_args(environment_id: &str) -> Value {

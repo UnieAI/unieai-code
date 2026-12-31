@@ -630,8 +630,8 @@ fn an_old_node_gets_install_advice() {
     assert_eq!(
         node_missing_message(&err),
         "`unieai browser` needs Node.js 22 or newer; the node on PATH is Node 20. Install \
-         Node.js 22 (for example `nvm install 22` or `brew install node@22`) and run it again; \
-         if Node 22 is installed somewhere unusual, set UNIEAI_NODE to its path."
+         Node.js 24 (for example `nvm install 24` or `brew install node@24`) and run it again; \
+         if Node 24 is installed somewhere unusual, set UNIEAI_NODE to its path."
     );
 }
 

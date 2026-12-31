@@ -110,27 +110,39 @@ pub fn configured_engine(codex_home: &Path) -> EngineKind {
         .unwrap_or(EngineKind::Uac)
 }
 
-/// The startup warning for a uac engine that did not start: the reason, the
-/// last line of the server log (where node / rabi report what broke), and
-/// where to look.
-pub fn uac_unavailable_warning(codex_home: &Path, error: &std::io::Error) -> String {
-    // The one cause users can fix themselves: say exactly how.
-    if error.to_string().starts_with(NODE_TOO_OLD) {
-        return format!(
-            "{}, the default engine, {error}, so this session runs on {}. \
-             Install Node.js {AGENT_RUNTIME_MIN_NODE_MAJOR} (for example `nvm install {AGENT_RUNTIME_MIN_NODE_MAJOR}` \
-             or `brew install node@{AGENT_RUNTIME_MIN_NODE_MAJOR}`) and restart UnieAI Code; if Node \
-             {AGENT_RUNTIME_MIN_NODE_MAJOR} is installed somewhere unusual, set UNIEAI_NODE to its path.",
-            EngineKind::Uac.display_name(),
+/// What to say when the uac engine, the one this session is set to use, did
+/// not start: the reason and how to fix it. The session does not start; another
+/// engine is only ever the user's own choice.
+pub fn uac_start_refusal(codex_home: &Path, error: &std::io::Error) -> String {
+    let uac = EngineKind::Uac.display_name();
+    let mut message = if error.to_string().starts_with(NODE_TOO_OLD) {
+        // The one cause users can fix themselves: say exactly how.
+        format!(
+            "UnieAI Code did not start: {uac} {error}.\n\
+             UnieAI Code 無法啟動：Node.js 版本不符。\n\n  \
+             nvm:       nvm install {AGENT_RUNTIME_NODE_MAJOR} && nvm alias default {AGENT_RUNTIME_NODE_MAJOR}\n  \
+             Homebrew:  brew install node@{AGENT_RUNTIME_NODE_MAJOR}\n  \
+             Download:  https://nodejs.org/\n\n\
+             If it is installed somewhere unusual, set UNIEAI_NODE to its path. / \
+             裝在其他位置時，把 UNIEAI_NODE 設成它的路徑。"
+        )
+    } else {
+        format!(
+            "UnieAI Code did not start: {uac} failed to start. {}\n\
+             UnieAI Code 無法啟動：{uac} 啟動失敗。\n\n\
+             Reinstall, then start it again: / 請重新安裝後再啟動：\n  \
+             npm install -g @unieai/code",
+            uac_failure_details(codex_home, error)
+        )
+    };
+    if engine_unavailable_reason(codex_home, EngineKind::Codex).is_none() {
+        message.push_str(&format!(
+            "\n\nTo use the {} engine instead: / 要改用 {} 引擎：\n  {ENGINE_ENV_VAR}=codex unieai",
+            EngineKind::Codex.display_name(),
             EngineKind::Codex.display_name()
-        );
+        ));
     }
-    format!(
-        "{} did not start, so this session runs on {}: {}",
-        EngineKind::Uac.display_name(),
-        EngineKind::Codex.display_name(),
-        uac_failure_details(codex_home, error)
-    )
+    message
 }
 
 /// Why the uac server did not start, with the last line of its log and the
@@ -626,26 +638,35 @@ pub async fn ensure_uac_server(codex_home: &Path) -> std::io::Result<AbsolutePat
     }
 }
 
-/// The oldest Node.js major the agent runtime runs on: uac (rabi-harness)
-/// and the other scripts under `agent-runtime/bin/`.
-pub const AGENT_RUNTIME_MIN_NODE_MAJOR: u64 = 22;
+/// The Node.js line to install for the agent runtime: uac (rabi-harness) and
+/// the other scripts under `agent-runtime/bin/`.
+pub const AGENT_RUNTIME_NODE_MAJOR: u64 = 24;
+
+/// `node --version` as (major, minor, patch).
+type NodeVersion = (u64, u64, u64);
+
+/// Whether rabi-harness supports this Node.js: 24.22.3 or newer in 24.x, or
+/// 26.13.1 or newer. The npm launcher (codex-cli/bin/codex.js) checks the same.
+fn agent_runtime_node_ok(version: NodeVersion) -> bool {
+    (version.0 == 24 && version >= (24, 22, 3)) || version >= (26, 13, 1)
+}
 
 /// The node to run agent-runtime scripts (the uac server, `unieai browser`)
-/// with: `UNIEAI_NODE`, else `node` on PATH when it is new enough, else the
-/// newest 22+ install in the usual version managers' directories. Many
-/// machines default to an older node (nvm with 20 as the default) while a 22
+/// with: `UNIEAI_NODE`, else `node` on PATH when it is supported, else the
+/// newest supported install in the usual version managers' directories. Many
+/// machines default to an older node (nvm with 22 as the default) while a 24
 /// sits beside it; without this the session silently fell back to codex.
 /// Without a usable node the error says which one was found, so the caller
 /// can tell the user what to install.
 pub fn agent_runtime_node() -> std::io::Result<std::ffi::OsString> {
     if let Some(node) = std::env::var_os("UNIEAI_NODE") {
-        return match node_major(Path::new(&node)) {
-            Some(major) if major >= AGENT_RUNTIME_MIN_NODE_MAJOR => Ok(node),
+        return match node_version(Path::new(&node)) {
+            Some(version) if agent_runtime_node_ok(version) => Ok(node),
             found => Err(node_too_old(found, Some(&node))),
         };
     }
-    let on_path = node_major(Path::new("node"));
-    if on_path.is_some_and(|major| major >= AGENT_RUNTIME_MIN_NODE_MAJOR) {
+    let on_path = node_version(Path::new("node"));
+    if on_path.is_some_and(agent_runtime_node_ok) {
         return Ok("node".into());
     }
     let home = dirs::home_dir();
@@ -654,21 +675,26 @@ pub fn agent_runtime_node() -> std::io::Result<std::ffi::OsString> {
         .ok_or_else(|| node_too_old(on_path, /*unieai_node*/ None))
 }
 
-/// Marks the error that `uac_unavailable_warning` turns into install advice.
+/// Marks the error that `uac_start_refusal` turns into install advice.
 const NODE_TOO_OLD: &str = "needs Node.js";
 
-fn node_too_old(found: Option<u64>, unieai_node: Option<&std::ffi::OsStr>) -> std::io::Error {
+fn node_too_old(
+    found: Option<NodeVersion>,
+    unieai_node: Option<&std::ffi::OsStr>,
+) -> std::io::Error {
     let found = match (found, unieai_node) {
-        (Some(major), Some(node)) => format!(
-            "UNIEAI_NODE ({}) is Node {major}",
+        (Some((major, minor, patch)), Some(node)) => format!(
+            "UNIEAI_NODE ({}) is Node {major}.{minor}.{patch}",
             Path::new(node).display()
         ),
         (None, Some(node)) => format!("UNIEAI_NODE ({}) does not run", Path::new(node).display()),
-        (Some(major), None) => format!("the node on PATH is Node {major}"),
+        (Some((major, minor, patch)), None) => {
+            format!("the node on PATH is Node {major}.{minor}.{patch}")
+        }
         (None, None) => "no node was found".to_string(),
     };
     std::io::Error::other(format!(
-        "{NODE_TOO_OLD} {AGENT_RUNTIME_MIN_NODE_MAJOR} or newer; {found}"
+        "{NODE_TOO_OLD} 24.22.3 or newer (24.x), or 26.13.1 or newer; {found}"
     ))
 }
 
@@ -701,10 +727,10 @@ fn node_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     }
     for fixed in [
         "/opt/homebrew/bin/node",
-        "/opt/homebrew/opt/node@22/bin/node",
         "/opt/homebrew/opt/node@24/bin/node",
+        "/opt/homebrew/opt/node@26/bin/node",
         "/usr/local/bin/node",
-        "/usr/local/opt/node@22/bin/node",
+        "/usr/local/opt/node@24/bin/node",
         "/usr/bin/node",
     ] {
         found.push(PathBuf::from(fixed));
@@ -712,36 +738,35 @@ fn node_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     found
 }
 
-/// The candidate with the highest major version at or above the minimum.
+/// The newest supported candidate.
 fn newest_node(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates
         .iter()
         .filter(|path| path.is_file())
-        .filter_map(|path| node_major(path).map(|major| (major, path)))
-        .filter(|(major, _)| *major >= AGENT_RUNTIME_MIN_NODE_MAJOR)
-        .max_by_key(|(major, _)| *major)
+        .filter_map(|path| node_version(path).map(|version| (version, path)))
+        .filter(|(version, _)| agent_runtime_node_ok(*version))
+        .max_by_key(|(version, _)| *version)
         .map(|(_, path)| path.clone())
 }
 
-/// `node --version`'s major number (`v22.21.1` -> 22).
-fn node_major(node: &Path) -> Option<u64> {
+/// What `node --version` prints (`v24.22.3` -> (24, 22, 3)).
+fn node_version(node: &Path) -> Option<NodeVersion> {
     let output = std::process::Command::new(node)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    parse_node_major(&String::from_utf8_lossy(&output.stdout))
+    parse_node_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn parse_node_major(version: &str) -> Option<u64> {
-    version
-        .trim()
-        .trim_start_matches('v')
-        .split('.')
-        .next()?
-        .parse()
-        .ok()
+fn parse_node_version(version: &str) -> Option<NodeVersion> {
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    // A prerelease (`27.0.0-nightly…`) counts as its release.
+    let patch = parts.next()?.split(['-', '+']).next()?.parse().ok()?;
+    Some((major, minor, patch))
 }
 
 #[cfg(test)]

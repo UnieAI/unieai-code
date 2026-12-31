@@ -60,7 +60,12 @@ fn tasks_view(rows: Vec<TaskRow>) -> (TasksView, UnboundedReceiver<AppEvent>) {
     let (tx, rx) = unbounded_channel();
     let keymap = crate::keymap::RuntimeKeymap::defaults();
     (
-        TasksView::new(rows, AppEventSender::new(tx), keymap.list, keymap.agents),
+        TasksView::new(
+            rows,
+            AppEventSender::new(tx),
+            keymap.list.clone(),
+            keymap.agents.clone(),
+        ),
         rx,
     )
 }

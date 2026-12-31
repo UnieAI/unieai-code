@@ -1,8 +1,8 @@
 use super::parse_dynamic_tool;
 use crate::JsonSchema;
 use crate::ToolDefinition;
+use crate::json_schema::CodeModeSchemaHint;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
-use jsonptr::PointerBuf;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 
@@ -18,6 +18,7 @@ fn parse_dynamic_tool_sanitizes_input_schema() {
                 }
             }
         }),
+        output_schema: None,
         defer_loading: false,
     };
 
@@ -27,7 +28,10 @@ fn parse_dynamic_tool_sanitizes_input_schema() {
             name: "lookup_ticket".to_string(),
             description: "Fetch a ticket".to_string(),
             input_schema: JsonSchema {
-                inferred_type_paths: Box::new([PointerBuf::new()]),
+                code_mode_hints: Box::new([CodeModeSchemaHint {
+                    inferred_type: true,
+                    ..Default::default()
+                }]),
                 ..JsonSchema::object(
                     BTreeMap::from([("id".to_string(), JsonSchema::default())]),
                     /*required*/ None,
@@ -49,6 +53,7 @@ fn parse_dynamic_tool_preserves_defer_loading() {
             "type": "object",
             "properties": {}
         }),
+        output_schema: None,
         defer_loading: true,
     };
 

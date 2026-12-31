@@ -10,7 +10,7 @@ TASKS = [
     "vf2-speedup-networkx",
     "math-eval-grader",
 ]
-ARMS = ["dsh-unieai", "openai-codex"]
+ARMS = ["rabi-unieai", "openai-codex"]
 BASE = "runs/tb4-winsub-ab/records"
 START = time.time()
 LIMIT = 4.5 * 3600

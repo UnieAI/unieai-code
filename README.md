@@ -32,6 +32,11 @@ also used by UnieAI Studio.
 
 ## What's new
 
+**0.0.50** (2026-12-31) — on Windows, Rabi Harness runs shell commands in a WSL 2 sandbox;
+Remote Control reconnects after an outage and keeps running when the terminal closes;
+`unieai exec` runs on the same engine as the TUI, so a Rabi account works; commands that do
+not work yet are hidden; and upstream Codex is merged through 2026-12-28.
+
 **0.0.49** (2026-12-04) — `/new` stays on the UnieAI provider and the folded thinking line
 is back in the fullscreen transcript (both broke in 0.0.48), Rabi approval cards show the
 command instead of the tool name, and upstream Codex is merged through 2026-12-04
@@ -122,7 +127,7 @@ edits that survive whitespace drift, and open-model resilience (empty-response r
 
 ### Install the CLI
 
-**macOS / Linux / Windows** (needs Node.js 22+):
+**macOS / Linux / Windows** (needs Node.js 24.22.3+, or 26.13.1+):
 
 ```shell
 npm install -g @unieai/code
@@ -142,10 +147,9 @@ wsl --install                                   # then restart Windows
 wsl -u root apt-get install -y bubblewrap       # Ubuntu / Debian
 ```
 
-Install the tools your project needs (node, python, …) in WSL too. Without WSL,
-UnieAI Code says so at the start of a session and uses the weaker native Windows
-sandbox. `UNIEAI_WINDOWS_SANDBOX=wsl` refuses to run commands without WSL, `native`
-never uses it, and `UNIEAI_WSL_DISTRO` picks a distribution other than the default.
+Install the tools your project needs (node, python, …) in WSL too. Without a working
+WSL, UnieAI Code does not start a session and says what to install.
+`UNIEAI_WINDOWS_SANDBOX=native` uses the weaker native Windows sandbox instead, and `UNIEAI_WSL_DISTRO` picks a distribution other than the default.
 The codex engine keeps its own Windows sandbox.
 
 ### Run

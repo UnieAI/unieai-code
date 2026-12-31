@@ -47,6 +47,7 @@ async fn completed_replay_preserves_messages_and_draft_across_reconstruction() {
 async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
     let deliver = |chat: &mut ChatWidget, turn: &str, id: &str, text: &str, from_replay| {
         let item = AgentMessageItem {
+            file_environment: None,
             id: id.into(),
             content: vec![AgentMessageContent::Text { text: text.into() }],
             moderation: None,
@@ -54,6 +55,8 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            content_format: None,
+            rendering: None,
         };
         chat.on_agent_message_item_completed(item, turn, from_replay);
     };
@@ -77,6 +80,7 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
     turn.items
         .push(codex_app_server_protocol::ThreadItem::untimed(
             AppServerThreadItemPayload::AgentMessage {
+                file_environment: None,
                 id: "legacy".into(),
                 text: "Legacy answer".into(),
                 moderation: None,
@@ -84,6 +88,7 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                intelligent_ui: None,
             },
         ));
     local.replay_backend_thread_turns(
@@ -213,4 +218,45 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
         assert_eq!(chat.last_agent_markdown_text(), Some(expected));
         assert_eq!(notification(&mut chat), expected);
     }
+}
+
+#[tokio::test]
+async fn cloud_turn_start_separates_replies_when_completion_was_intercepted() {
+    let (mut chat, _, mut events, _) = make_chatwidget_manual_with_sender().await;
+    chat.transcript.replayed_cloud_text = Some(Default::default());
+    for (turn, item, delta) in [("restored", "first", "Partial"), ("new", "second", "Next")] {
+        handle_turn_started(&mut chat, turn);
+        chat.handle_server_notification(
+            ServerNotification::AgentMessageDelta(
+                codex_app_server_protocol::AgentMessageDeltaNotification {
+                    thread_id: chat.thread_id.map(|id| id.to_string()).unwrap_or_default(),
+                    turn_id: turn.into(),
+                    item_id: item.into(),
+                    delta: delta.into(),
+                    delta_encoded: None,
+                },
+            ),
+            /*replay_kind*/ None,
+        );
+    }
+    assert_eq!(
+        chat.streamed_answers()["second"],
+        ("new".into(), "Next".into())
+    );
+    assert_eq!(
+        chat.flushed_cloud_replies().collect::<Vec<_>>(),
+        [("restored", "first", "Partial")]
+    );
+    chat.flush_answer_stream_with_separator();
+    let rendered = drain_insert_history_transcript(&mut events)
+        .iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(rendered, @"
+    • Partial
+
+    • Next
+    ");
 }

@@ -24,18 +24,52 @@ const ARCHIVE_SIGNING_ALGORITHM: &str = "RSA_PKCS1_SHA256";
 const MAX_SIGNATURE_BASE64_BYTES: usize = 2048;
 const MAX_KEY_ID_BYTES: usize = 512;
 pub(super) const ARCHIVE_VERIFICATION_EVENT: &str = "codex.plugins.archive_verification";
+pub(super) const ARCHIVE_DOWNLOAD_FAILED_EVENT: &str = "codex.plugins.archive_download_failed";
 
 /// A service-generated Plugin Service release ID that identifies an exact plugin release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct PluginReleaseId(String);
 
+/// A diagnostic for a missing archive URL, never an input to verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleDownloadError {
+    UnsignedBlocked,
+    SignatureRejected,
+    InvalidMetadata,
+    UrlUnavailable,
+}
+
+impl BundleDownloadError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsignedBlocked => "unsigned_blocked",
+            Self::SignatureRejected => "signature_rejected",
+            Self::InvalidMetadata => "invalid_metadata",
+            Self::UrlUnavailable => "url_unavailable",
+        }
+    }
+}
+
 /// Download metadata supplied with an authorized Plugin Service archive URL.
 /// Verification metadata is deliberately omitted when catalog responses are persisted.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RemotePluginArchiveDownload {
     #[serde(default)]
     pub bundle_download_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "deserialize_bundle_size"
+    )]
+    pub bundle_size_bytes: Option<u64>,
+    #[serde(
+        flatten,
+        deserialize_with = "deserialize_download_error",
+        skip_serializing
+    )]
+    pub bundle_download_error: Option<BundleDownloadError>,
     #[serde(
         default,
         rename = "id",
@@ -47,7 +81,40 @@ pub struct RemotePluginArchiveDownload {
     signing: ArchiveVerification,
 }
 
+fn deserialize_bundle_size<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    Ok(Value::deserialize(deserializer)?
+        .as_u64()
+        .filter(|size| *size > 0))
+}
+
+// The download URL can contain credentials. Keep it out of nested catalog debug output.
+impl fmt::Debug for RemotePluginArchiveDownload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RemotePluginArchiveDownload")
+            .field("release_id", &self.release_id)
+            .field("signing", &self.signing)
+            .finish_non_exhaustive()
+    }
+}
+
 // Malformed or missing telemetry metadata must not affect verification.
+fn deserialize_download_error<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BundleDownloadError>, D::Error> {
+    // Isolate duplicate-field errors to this diagnostic. Only string codes are valid.
+    #[derive(Deserialize)]
+    struct Diagnostic {
+        bundle_download_error: Option<String>,
+    }
+    Ok(Diagnostic::deserialize(deserializer)
+        .ok()
+        .and_then(|diagnostic| diagnostic.bundle_download_error)
+        .and_then(|reason| serde_json::from_value(Value::String(reason)).ok()))
+}
+
 fn deserialize_release_id<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<PluginReleaseId>, D::Error> {
@@ -218,11 +285,37 @@ impl RemotePluginArchiveDownload {
         self.release_id.as_ref()
     }
 
+    /// Remote installs that stop before verification have no verifier outcome.
+    pub fn record_download_failure(
+        &self,
+        plugin_scope: &'static str,
+        failure_reason: &'static str,
+    ) {
+        if let Some(metrics) = codex_otel::global() {
+            let tags = [
+                ("plugin_scope", plugin_scope),
+                ("failure_reason", failure_reason),
+            ];
+            let _ = metrics.counter(ARCHIVE_DOWNLOAD_FAILED_EVENT, /*inc*/ 1, &tags);
+        }
+        tracing::event!(
+            name: ARCHIVE_DOWNLOAD_FAILED_EVENT,
+            target: "codex_otel.log_only",
+            tracing::Level::INFO,
+            event.name = ARCHIVE_DOWNLOAD_FAILED_EVENT,
+            plugin_scope,
+            failure_reason,
+            plugin_release_id = self.release_id().map(|id| id.0.as_str()),
+        );
+    }
+
     /// Checks the downloaded bytes before they can be extracted. The key request must
     /// use the authorized Plugin Service route and return its resolved authentication headers.
+    /// The catalog scope labels telemetry only; it never selects trusted keys.
     pub async fn verify<Fut>(
         &self,
         archive_bytes: Vec<u8>,
+        plugin_scope: &'static str,
         service_base_url: &str,
         signing_key_cache: &SigningKeyCache,
         key_request: impl FnOnce(String) -> Fut,
@@ -275,12 +368,16 @@ impl RemotePluginArchiveDownload {
             Ok((_, outcome)) => outcome.as_str(),
             Err(failure) => {
                 let reason = failure.as_str();
-                tracing::warn!(reason, "plugin archive verification failed");
+                tracing::warn!(reason, plugin_scope, "plugin archive verification failed");
                 reason
             }
         };
         if let Some(metrics) = codex_otel::global() {
-            let tags = [("outcome", outcome), ("archive_kind", archive_kind)];
+            let tags = [
+                ("outcome", outcome),
+                ("archive_kind", archive_kind),
+                ("plugin_scope", plugin_scope),
+            ];
             let _ = metrics.counter(ARCHIVE_VERIFICATION_EVENT, /*inc*/ 1, &tags);
             let _ = metrics.record_duration(
                 "codex.plugins.archive_verification.duration_ms",
@@ -295,6 +392,7 @@ impl RemotePluginArchiveDownload {
             event.name = ARCHIVE_VERIFICATION_EVENT,
             outcome,
             archive_kind,
+            plugin_scope,
             plugin_release_id = self.release_id().map(|id| id.0.as_str()),
         );
         result

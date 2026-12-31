@@ -637,10 +637,9 @@ test("rabi modes: each is a patch on the flat standard composition", async () =>
   assert.match(standard, /- id: worktree\n {6}name: '@unieai\/rabi-experimental-worktree'\n {4}- id: tool-worktree\n/, "create_worktree is on");
 
   const ptc = renderPatch({ defaultModel: "A", plugins, mode: "ptc" });
-  // rabi 0.2.2: PTC is the deployment executor, not a `tools` mode.
-  assert.match(ptc, /- id: tool-executor-native\n {2}disabled: true\n- id: tool-executor-ptc\n {2}disabled: false\n/);
+  // PTC is the root tool registry, not a `tools` mode.
+  assert.match(ptc, /- id: tool-registry-native\n {2}disabled: true\n- id: tool-registry-ptc\n {2}disabled: false\n/);
   assert.doesNotMatch(ptc, /mode: ptc/);
-  assert.match(ptc, /- id: tool-workflow\n {2}disabled: true/);
 
   const cordis = renderPatch({ defaultModel: "A", plugins, mode: "cordis" });
   assert.match(cordis, /- id: cordis-host-runner[\s\S]*- id: tool-cordis/, "tool-cordis waits on the host runner");

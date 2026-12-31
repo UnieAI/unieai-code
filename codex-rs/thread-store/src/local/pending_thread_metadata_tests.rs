@@ -12,6 +12,7 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutRecorder;
 use pretty_assertions::assert_eq;
@@ -700,6 +701,7 @@ fn create_thread_params(thread_id: ThreadId) -> CreateThreadParams {
         dynamic_tools: Vec::new(),
         selected_capability_roots: Vec::new(),
         multi_agent_version: None,
+        short_environment_ids: false,
         history_mode: ThreadHistoryMode::Legacy,
         history_base: None,
         last_inherited_turn_id: None,
@@ -708,6 +710,7 @@ fn create_thread_params(thread_id: ThreadId) -> CreateThreadParams {
         initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
         runtime_workspace_roots: None,
         metadata: ThreadPersistenceMetadata {
+            rollout_image_mode: RolloutImageMode::Inline,
             cwd: Some(std::env::current_dir().expect("cwd")),
             model_provider: "test-provider".to_string(),
             memory_mode: ThreadMemoryMode::Enabled,
@@ -724,4 +727,32 @@ fn user_message_item(message: &str) -> RolloutItem {
         text_elements: Vec::new(),
         ..Default::default()
     }))
+}
+
+#[tokio::test]
+async fn empty_rollout_does_not_override_deferred_thread_metadata() {
+    let (_home, store, _runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let live_thread = LiveThread::create(store.clone(), create_thread_params(thread_id))
+        .await
+        .expect("create live thread");
+    let path = store
+        .live_rollout_path(thread_id)
+        .await
+        .expect("live rollout path");
+
+    // Model the filesystem between opening the file and flushing its first line.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::File::create(path).unwrap();
+    let error = live_thread
+        .read_thread(
+            /*include_archived*/ false, /*include_history*/ false,
+        )
+        .await
+        .expect_err("untouched thread has no stored record");
+    assert!(matches!(
+        error,
+        ThreadStoreError::InvalidRequest { message }
+            if message == format!("no rollout found for thread id {thread_id}")
+    ));
 }

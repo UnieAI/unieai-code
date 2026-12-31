@@ -41,16 +41,23 @@ pub(crate) fn callback_target(
     pasted: &str,
 ) -> Result<Url, CallbackRejected> {
     let reject = |message: &str| Err(CallbackRejected(message.to_string()));
-    let pasted = pasted.trim().trim_matches(|c| c == '<' || c == '>' || c == '"');
+    let pasted = pasted
+        .trim()
+        .trim_matches(|c| c == '<' || c == '>' || c == '"');
     let Ok(callback) = Url::parse(pasted) else {
         return reject("That is not a URL. Copy the whole address from the browser's address bar.");
     };
     let Ok(authorization) = Url::parse(authorization_url) else {
-        return reject("This sign-in's authorization URL could not be read; run `/mcp login <name>` again.");
+        return reject(
+            "This sign-in's authorization URL could not be read; run `/mcp login <name>` again.",
+        );
     };
-    let Some(redirect) = query_param(&authorization, "redirect_uri").and_then(|uri| Url::parse(&uri).ok())
+    let Some(redirect) =
+        query_param(&authorization, "redirect_uri").and_then(|uri| Url::parse(&uri).ok())
     else {
-        return reject("This sign-in did not use a local callback, so there is nothing to paste; finish it in the browser.");
+        return reject(
+            "This sign-in did not use a local callback, so there is nothing to paste; finish it in the browser.",
+        );
     };
     if !is_loopback(redirect.host_str()) {
         return reject("This sign-in's callback is not on this machine; finish it in the browser.");
@@ -67,10 +74,14 @@ pub(crate) fn callback_target(
     }
     let expected_state = query_param(&authorization, "state");
     if expected_state.is_none() || query_param(&callback, "state") != expected_state {
-        return reject("That redirect belongs to a different sign-in attempt (its state does not match). Use the URL from the most recent `/mcp login`.");
+        return reject(
+            "That redirect belongs to a different sign-in attempt (its state does not match). Use the URL from the most recent `/mcp login`.",
+        );
     }
     if query_param(&callback, "code").is_none() && query_param(&callback, "error").is_none() {
-        return reject("That redirect has no code yet. Approve access in the browser first, then copy the address it lands on.");
+        return reject(
+            "That redirect has no code yet. Approve access in the browser first, then copy the address it lands on.",
+        );
     }
     let mut target = redirect;
     target.set_query(callback.query());

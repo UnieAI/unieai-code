@@ -26,6 +26,7 @@ use codex_protocol::realtime::RealtimeItem;
 use codex_protocol::realtime::RealtimeItemContent;
 use codex_protocol::realtime::RealtimeTranscriptRole;
 use codex_protocol::user_input::UserInput;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::CreateThreadParams;
@@ -74,6 +75,7 @@ fn create_params(codex_home: &Path, thread_id: ThreadId) -> CreateThreadParams {
         dynamic_tools: Vec::new(),
         selected_capability_roots: Vec::new(),
         multi_agent_version: None,
+        short_environment_ids: false,
         history_mode: ThreadHistoryMode::Paginated,
         history_base: None,
         last_inherited_turn_id: None,
@@ -85,6 +87,7 @@ fn create_params(codex_home: &Path, thread_id: ThreadId) -> CreateThreadParams {
             cwd: Some(codex_home.to_path_buf()),
             model_provider: "mock_provider".to_string(),
             memory_mode: ThreadMemoryMode::Enabled,
+            rollout_image_mode: RolloutImageMode::Inline,
         },
     }
 }
@@ -116,6 +119,7 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
                 RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(10),
@@ -153,6 +157,7 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
                 RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
                     root_turn_id: None,
                     turn_id: "turn-1".to_string(),
+                    client_turn_id: None,
                     last_agent_message: None,
                     error: None,
                     started_at: Some(10),
@@ -286,6 +291,7 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
             request_id,
             params: ThreadItemsListParams {
                 thread_id: thread_id.to_string(),
+                defer_images: false,
                 turn_id: None,
                 cursor: None,
                 limit: Some(10),

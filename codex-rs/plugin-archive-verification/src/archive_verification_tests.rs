@@ -13,6 +13,8 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
+const SCOPE: &str = "marketplace";
+
 fn signed_fixture() -> (Vec<u8>, Value) {
     let fixture = fixture();
     let archive = STANDARD
@@ -63,6 +65,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         metadata
             .verify(
                 archive.clone(),
+                SCOPE,
                 &base_url,
                 &cache,
                 key_request(auth.clone())
@@ -86,6 +89,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         metadata
             .verify(
                 archive.clone(),
+                SCOPE,
                 &redirector.uri(),
                 &cache,
                 key_request(auth.clone())
@@ -100,6 +104,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         download(&eval_signing)
             .verify(
                 archive.clone(),
+                SCOPE,
                 &base_url,
                 &cache,
                 key_request(auth.clone())
@@ -112,6 +117,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         download(&eval_signing)
             .verify(
                 archive.clone(),
+                SCOPE,
                 &base_url,
                 &cache,
                 key_request(auth.clone())
@@ -125,6 +131,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         metadata
             .verify(
                 altered_archive.clone(),
+                SCOPE,
                 &base_url,
                 &cache,
                 unexpected_key_request
@@ -138,6 +145,7 @@ async fn verifies_production_compatible_archive_and_rejects_tampering() {
         download(&altered_signing)
             .verify(
                 altered_archive,
+                SCOPE,
                 &base_url,
                 &cache,
                 key_request(auth.clone())
@@ -177,7 +185,7 @@ async fn rejects_malformed_and_unsupported_signing_metadata() {
         signing[field] = value;
         assert_eq!(
             download(&signing)
-                .verify(archive.clone(), "", &cache, unexpected_key_request)
+                .verify(archive.clone(), SCOPE, "", &cache, unexpected_key_request)
                 .await,
             Err(failure)
         );
@@ -210,7 +218,7 @@ async fn applies_release_signing_presence_at_download() {
             serde_json::from_str(raw).expect("verification failures are deferred until download");
         assert_eq!(
             download
-                .verify(archive.clone(), "", &cache, unexpected_key_request)
+                .verify(archive.clone(), SCOPE, "", &cache, unexpected_key_request)
                 .await,
             expected
         );
@@ -246,12 +254,49 @@ async fn rejects_keys_with_unsupported_purpose_algorithm_or_invalid_material() {
             download(&fixture["signing"])
                 .verify(
                     archive.clone(),
+                    SCOPE,
                     &base_url,
                     &cache,
                     key_request(auth.clone())
                 )
                 .await,
             Err(failure)
+        );
+    }
+}
+
+#[test]
+fn download_diagnostics_are_bounded_and_never_cached() {
+    for (value, expected) in [
+        (
+            json!("unsigned_blocked"),
+            Some(BundleDownloadError::UnsignedBlocked),
+        ),
+        (
+            json!("signature_rejected"),
+            Some(BundleDownloadError::SignatureRejected),
+        ),
+        (
+            json!("invalid_metadata"),
+            Some(BundleDownloadError::InvalidMetadata),
+        ),
+        (
+            json!("url_unavailable"),
+            Some(BundleDownloadError::UrlUnavailable),
+        ),
+        (json!("new_reason"), None),
+        (json!({"unsigned_blocked": null}), None),
+        (Value::Null, None),
+    ] {
+        let download: RemotePluginArchiveDownload =
+            serde_json::from_value(json!({"bundle_download_error": value})).unwrap();
+        assert_eq!(download.bundle_download_error, expected);
+        if let Some(reason) = download.bundle_download_error {
+            assert_eq!(value, reason.as_str());
+        }
+        assert_eq!(
+            serde_json::to_value(download).unwrap(),
+            json!({"bundle_download_url": null})
         );
     }
 }
@@ -267,6 +312,7 @@ fn retains_verification_metadata_only_for_download() {
         download.release_id(),
         Some(&PluginReleaseId(release_id.to_owned()))
     );
+    assert!(!format!("{download:?}").contains(url));
     assert!(matches!(download.signing, ArchiveVerification::Present(_)));
     assert_eq!(
         serde_json::to_value(&download).unwrap(),

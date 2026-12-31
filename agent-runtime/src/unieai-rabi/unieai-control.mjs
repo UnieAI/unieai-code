@@ -28,7 +28,7 @@ import { createUserMessage } from "@unieai/rabi-llm";
 import { createMcpToolDefinition } from "@unieai/rabi-mcp-client";
 import { SANDBOX_MODES, setSandboxMode } from "@unieai/rabi-sandbox-policy";
 import { APPROVAL_POLICIES, setApprovalPolicy } from "@unieai/rabi-user-approval";
-import { appendPluginRecord } from "@unieai/rabi-session";
+import { appendPluginRecord } from "@unieai/rabi-session-store";
 import { applyGoalProjection, goalProjectionDefinition } from "@unieai/rabi-goal";
 import { isBillingFailure } from "../unieai-billing.mjs";
 // The same module URL unieai-exec loads (config.mjs points rabi at this
@@ -459,8 +459,8 @@ export function apply(ctx, config = {}) {
   // until the user acts or the window resets: retrying it as a rate limit
   // only delays the message. Ahead of llm-retry, end the turn instead.
   ctx.on(
-    "agent/request-error",
-    (payload, next) => (isBillingFailure(payload?.failure?.message) ? Promise.resolve(undefined) : next()),
+    "agent/request-finish",
+    (payload, next) => (isBillingFailure(payload?.reason?.failure?.message) ? Promise.resolve(undefined) : next()),
     { prepend: true },
   );
 

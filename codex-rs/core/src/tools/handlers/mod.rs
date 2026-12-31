@@ -1,10 +1,14 @@
 pub(crate) mod apply_patch;
 pub(crate) mod apply_patch_spec;
+mod config;
 mod current_time;
 mod dynamic;
+mod environment_info;
 pub(crate) mod extension_tools;
+pub(crate) mod get_additional_context;
 mod get_context_remaining;
 pub(crate) mod get_context_remaining_spec;
+pub(crate) mod list_agent_models;
 mod list_available_plugins_to_install;
 pub(crate) mod list_available_plugins_to_install_spec;
 mod mcp;
@@ -52,7 +56,6 @@ use serde::Deserialize;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::function_tool::FunctionCallError;
 use crate::sandboxing::SandboxPermissions;
 use crate::session::step_context::StepContext;
@@ -62,8 +65,10 @@ pub(crate) use crate::tools::code_mode::CodeModeWaitHandler;
 pub use apply_patch::ApplyPatchHandler;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::protocol::AskForApproval;
+pub(crate) use config::ConfigTool;
 pub use current_time::CurrentTimeHandler;
 pub use dynamic::DynamicToolHandler;
+pub(crate) use environment_info::EnvironmentInfoHandler;
 pub use get_context_remaining::GetContextRemainingHandler;
 pub use list_available_plugins_to_install::ListAvailablePluginsToInstallHandler;
 pub use mcp::McpHandler;
@@ -86,8 +91,22 @@ pub use unified_exec::ExecCommandHandler;
 pub(crate) use unified_exec::ExecCommandHandlerOptions;
 pub use unified_exec::WriteStdinHandler;
 pub use view_image::ViewImageHandler;
+pub(crate) use wait_for_environment::WAIT_FOR_ENVIRONMENT_TOOL_NAME;
 pub(crate) use wait_for_environment::WaitForEnvironmentHandler;
 pub use wait_for_environment::WaitForEnvironmentToolConfig;
+
+/// The canonical namespaces for request tools that previously used plain function names.
+pub(crate) fn request_tool_namespace(name: &str) -> Option<&'static str> {
+    match name {
+        request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME
+        | request_user_input_spec::REQUEST_USER_INPUT_ASYNC_TOOL_NAME
+        | request_user_input_spec::SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME => {
+            Some(request_user_input_spec::MESSAGE_USER_NAMESPACE)
+        }
+        shell_spec::REQUEST_PERMISSIONS_TOOL_NAME => Some(shell_spec::PERMISSIONS_NAMESPACE),
+        _ => None,
+    }
+}
 
 pub(crate) fn parse_arguments<T>(arguments: &str) -> Result<T, FunctionCallError>
 where
@@ -185,19 +204,18 @@ fn function_tool_environment<T: serde::de::DeserializeOwned>(
     let environment_id = environment_id(parse_arguments(arguments)?);
     let env = invocation
         .step_context
-        .environments
         .resolve_env(environment_id.as_deref())?;
     Ok(ToolEnvironments::single_executor(env))
 }
 
 pub(crate) fn selected_executor<'a>(
     environments: &'a ToolEnvironments,
-    snapshot: &'a TurnEnvironmentSnapshot,
+    step: &'a StepContext,
 ) -> Result<&'a TurnEnvironment, FunctionCallError> {
     match environments {
         ToolEnvironments::Arguments(args) if let [(_, env)] = args.as_slice() => Ok(env),
         // Direct handler callers may supply only the step context.
-        ToolEnvironments::All => Ok(snapshot.resolve_env(/*target*/ None)?),
+        ToolEnvironments::All => Ok(step.resolve_env(/*target*/ None)?),
         _ => Err(FunctionCallError::Fatal(
             "expected one executor for this call".to_string(),
         )),

@@ -25,6 +25,7 @@ use crate::ThreadStoreResult;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RolloutLineageSegment {
     pub(super) rollout_id: ThreadId,
+    pub(super) metadata_eligible: bool,
     pub(super) rollout_path: PathBuf,
     pub(super) start_ordinal: u64,
     pub(super) end: Option<HistoryPosition>,
@@ -153,6 +154,7 @@ async fn managed_ancestor_path(
 }
 
 struct RolloutBounds {
+    metadata_eligible: bool,
     owner: ThreadId,
     start_ordinal: u64,
     parent: Option<HistoryPosition>,
@@ -331,8 +333,16 @@ impl RolloutBounds {
                 "source rollout is not paginated",
             ));
         }
+        let metadata_eligible = meta.meta.id == requested_thread_id
+            && path.extension().is_some_and(|ext| ext == "jsonl")
+            && meta.meta.subagent_history_start_ordinal.is_none()
+            && !matches!(
+                meta.meta.source,
+                codex_protocol::protocol::SessionSource::SubAgent(_)
+            );
         let Some(base) = meta.meta.history_base else {
             return Ok(RolloutBounds {
+                metadata_eligible,
                 owner: meta.meta.id,
                 start_ordinal: 1,
                 parent: None,
@@ -348,6 +358,9 @@ impl RolloutBounds {
             && codex_rollout::forked_from_ordinal_exclusive(&meta.meta, Some(path))
                 .is_some_and(|end| base.end_ordinal_exclusive <= end);
         Ok(RolloutBounds {
+            metadata_eligible: metadata_eligible
+                && meta.meta.forked_from_id.is_none()
+                && !meta.meta.attached_thread,
             owner: meta.meta.id,
             start_ordinal,
             parent: Some(base),
@@ -402,6 +415,14 @@ impl RolloutLineage {
             requested_thread_id: self.requested_thread_id,
             mode: LineageResolutionMode::HistoryPage,
         }))
+    }
+
+    pub(super) fn fork_source(&self) -> ThreadStoreResult<&RolloutLineageSegment> {
+        self.segments
+            .last()
+            .ok_or_else(|| ThreadStoreError::Internal {
+                message: "fork lineage has no source segment".to_string(),
+            })
     }
 
     pub(super) fn segments(&self) -> &[RolloutLineageSegment] {

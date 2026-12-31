@@ -1,4 +1,4 @@
-#!/usr/bin/env -S NODE_NO_WARNINGS=1 pnpm ts-node-esm --files
+#!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
@@ -20,7 +20,7 @@ const handleItemCompleted = (item: ThreadItem): void => {
       console.log(`Reasoning: ${item.text}`);
       break;
     case "command_execution": {
-      const exitText = item.exit_code !== undefined ? ` Exit code ${item.exit_code}.` : "";
+      const exitText = item.exit_code != null ? ` Exit code ${item.exit_code}.` : "";
       console.log(`Command ${item.command} ${item.status}.${exitText}`);
       break;
     }

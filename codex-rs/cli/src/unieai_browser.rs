@@ -465,7 +465,7 @@ fn script_path(found: Option<PathBuf>, override_set: bool) -> anyhow::Result<Pat
 }
 
 fn node_missing_message(err: &std::io::Error) -> String {
-    let major = codex_tui::AGENT_RUNTIME_MIN_NODE_MAJOR;
+    let major = codex_tui::AGENT_RUNTIME_NODE_MAJOR;
     format!(
         "`unieai browser` {err}. Install Node.js {major} (for example `nvm install {major}` \
          or `brew install node@{major}`) and run it again; if Node {major} is installed \
@@ -602,6 +602,7 @@ fn mcp_server_entry(command: String, args: Vec<String>) -> McpServerConfig {
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
         disabled_reason: None,
+        upstream_url: None,
         startup_timeout_sec: None,
         tool_timeout_sec: None,
         default_tools_approval_mode: None,

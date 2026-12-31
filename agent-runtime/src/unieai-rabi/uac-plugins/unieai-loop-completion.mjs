@@ -35,13 +35,16 @@ export const DEFAULTS = Object.freeze({ maxNudges: 3, announceMaxChars: 600, che
 
 const checks = new WeakMap();
 
+// The app a context belongs to. `ctx.root` is a service lookup, which throws.
+const appOf = (ctx) => ctx[Symbol.for("cordis.root")] ?? ctx;
+
 /**
- * Register the host completion check for one rabi app (`ctx.root`):
+ * Register the host completion check for one rabi app:
  * `async ({agent, turn, answerText, nudges}) => string | null`. Returns the
  * disposer.
  */
 export function setCompletionCheck(ctx, check) {
-  const root = ctx.root ?? ctx;
+  const root = appOf(ctx);
   checks.set(root, check);
   return () => {
     if (checks.get(root) === check) checks.delete(root);
@@ -164,7 +167,7 @@ export function apply(ctx, rawConfig = {}, { env = process.env, fetchImpl } = {}
       }
     }
 
-    const check = checks.get(ctx.root ?? ctx);
+    const check = checks.get(appOf(ctx));
     if (!check || event?.data?.interrupted || loop.completionNudges >= checkMax) return;
     if (winding && loop.reprieveUsed) return;
     let nudge = null;

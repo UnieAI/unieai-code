@@ -16,11 +16,7 @@ fn write_account(home: &Path, account: &str) {
 }
 
 fn on(engine: EngineKind) -> ExecEngine {
-    ExecEngine {
-        engine,
-        codex_unavailable: None,
-        note: None,
-    }
+    ExecEngine { engine, note: None }
 }
 
 #[test]
@@ -56,9 +52,7 @@ fn a_rabi_account_runs_exec_on_uac_whatever_was_configured() {
     write_account(home.path(), "rabi");
     for requested in [EngineKind::Uac, EngineKind::Codex] {
         let chosen = choose_exec_engine(home.path(), requested, "unieai", None).expect("an engine");
-        assert_eq!(chosen.engine, EngineKind::Uac);
-        let reason = chosen.codex_unavailable.expect("why codex cannot run");
-        assert!(reason.contains("UnieAI Rabi"), "{reason}");
+        assert_eq!(chosen, on(EngineKind::Uac));
     }
 }
 

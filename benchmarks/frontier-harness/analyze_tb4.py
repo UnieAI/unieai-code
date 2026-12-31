@@ -189,8 +189,8 @@ def main() -> int:
     # pairwise matched McNemar by task (canonical trial per task)
     pair = {}
     base_arm = (
-        "dsh-standard"
-        if "dsh-standard" in all_arms
+        "rabi-standard"
+        if "rabi-standard" in all_arms
         else (all_arms[0] if all_arms else None)
     )
     for fix in all_arms:

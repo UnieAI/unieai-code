@@ -87,7 +87,7 @@ test("the probe is quick enough for the TUI when WSL is stopped", { skip }, () =
 
 test("a Rabi turn on Windows runs its commands in the WSL sandbox", { skip, timeout: 180_000 }, async () => {
   const out = await turn({
-    sandbox: { ...facts, required: false },
+    sandbox: facts,
     calls: [
       { cmd: 'echo hi > in.txt && pwd && uname -r && echo "token=${UNIEAI_EXEC_TOKEN:+set}"' },
       { cmd: "echo no > ../out.txt" },

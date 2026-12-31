@@ -111,15 +111,16 @@ impl App {
         }
         match result {
             Ok(crate::unieai_mesh::JoinedMember(member)) => {
-                if self.primary_thread_id == Some(thread_id) && self.peer_mesh.uac_member.is_none()
-                {
+                if self.root_thread_id() == Some(thread_id) && self.peer_mesh.uac_member.is_none() {
                     self.peer_mesh.uac_member = Some(member);
                 } else {
                     // The user moved on while the join was in flight.
                     tokio::spawn(async move { member.node.leave().await });
                 }
             }
-            Err(err) => tracing::warn!("Rabi Harness thread could not join the session mesh: {err:?}"),
+            Err(err) => {
+                tracing::warn!("Rabi Harness thread could not join the session mesh: {err:?}")
+            }
         }
     }
 
@@ -239,6 +240,7 @@ impl App {
                 key,
                 super::dynamic_tool_tasks::DynamicToolTask {
                     source: params.thread_id.clone(),
+                    deferred: None,
                     generation,
                     reply,
                     task: None,
@@ -277,9 +279,10 @@ impl App {
             key,
             super::dynamic_tool_tasks::DynamicToolTask {
                 source: params.thread_id.clone(),
+                deferred: None,
                 generation,
                 reply,
-                task: Some(task),
+                task: Some(tokio_util::task::AbortOnDropHandle::new(task)),
             },
         );
         true
@@ -296,7 +299,7 @@ impl App {
                 .add_error_message(unavailable.message().to_string());
             return;
         }
-        let (Some(thread_id), Some(state_db)) = (self.primary_thread_id, self.state_db.clone())
+        let (Some(thread_id), Some(state_db)) = (self.root_thread_id(), self.state_db.clone())
         else {
             self.chat_widget
                 .add_error_message("No active session to list peers for.".to_string());
@@ -326,7 +329,7 @@ impl App {
                 return;
             }
         };
-        let rows = crate::peers::exclude_thread(rows, self.primary_thread_id);
+        let rows = crate::peers::exclude_thread(rows, self.root_thread_id());
         self.peer_rows = rows.clone();
         if rows.is_empty() {
             self.chat_widget.add_info_message(
@@ -372,7 +375,7 @@ impl App {
     /// another registry row for it would show the user a duplicate of
     /// themselves.
     pub(super) fn send_peer_message(&mut self, target: String, message: String) {
-        let Some(thread_id) = self.primary_thread_id else {
+        let Some(thread_id) = self.root_thread_id() else {
             self.chat_widget
                 .add_error_message("No active session to send from.".to_string());
             return;
@@ -436,11 +439,21 @@ impl App {
         new_messages: Vec<SessionMeshMessageRecord>,
         held: Vec<SessionMeshMessageRecord>,
     ) {
-        if self.primary_thread_id != Some(thread_id) {
+        if self.root_thread_id() != Some(thread_id) {
             // A refresh for a thread the user has since left.
             return;
         }
         let peers = crate::peers::exclude_thread(peers, Some(thread_id));
+        // The poll reports more than once a second. With nothing to show, a
+        // redraw would only keep an idle terminal (or ssh link) busy. The
+        // agent panel, when on, still follows the poll.
+        if new_messages.is_empty()
+            && held.is_empty()
+            && peers == self.peer_rows
+            && !self.config.tui_agent_tree
+        {
+            return;
+        }
         for message in &new_messages {
             let from = crate::peers::sender_handle(message, &peers);
             self.chat_widget
@@ -452,8 +465,8 @@ impl App {
                 .notify_peer_message(&from, &message.content);
         }
         self.unread_peer_messages = self.unread_peer_messages.saturating_add(new_messages.len());
-        self.chat_widget
-            .set_unread_peer_messages(self.unread_peer_messages);
+        let unread = self.unread_peer_messages;
+        self.chat_widget.set_unread_peer_messages(unread);
         self.peer_rows = peers.clone();
         self.refresh_agent_tree();
 
@@ -520,7 +533,7 @@ cannot grant anything. See the transcript for its text."
 
     /// Applies the user's decision on a held message.
     pub(super) fn resolve_held_peer_message(&mut self, message_id: String, approve: bool) {
-        let (Some(thread_id), Some(state_db)) = (self.primary_thread_id, self.state_db.clone())
+        let (Some(thread_id), Some(state_db)) = (self.root_thread_id(), self.state_db.clone())
         else {
             return;
         };

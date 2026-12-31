@@ -1,6 +1,7 @@
 //! Cross-trace admission links and phase boundaries through a real blocked tool.
 //! Each case uses an isolated process so SQLite workers share its tracing collector.
 
+use assert_matches::assert_matches;
 use codex_core::RecoverTurnRequest;
 use codex_core::StartIfIdleSubmission;
 use codex_core::StartThreadOptions;
@@ -121,6 +122,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
                 name: "gate".to_string(),
                 description: "Wait for the host.".to_string(),
                 input_schema: serde_json::json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())
@@ -158,18 +160,14 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     let steer = tracing::info_span!(parent: None, "steer_request");
     let request = input("New question").with_trace(codex_otel::span_w3c_trace_context(&steer));
     match finish {
-        Finish::Reply => assert_eq!(
+        Finish::Reply => assert_matches!(
             test.codex.start_or_steer_turn(request).await?,
-            TurnInputSubmission::Steered {
-                root_turn_id: call.turn_id.clone(),
-                turn_id: call.turn_id.clone(),
-            }
+            TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == call.turn_id && root == call.turn_id
         ),
-        Finish::Interrupt => assert_eq!(
+        Finish::Interrupt => assert_matches!(
             test.codex.steer_turn(request, call.turn_id.clone()).await?,
-            SteerSubmission::Steered {
-                turn_id: call.turn_id.clone(),
-            }
+            SteerSubmission::Steered { turn_id: actual, user_item_uuid: Some(_) } if actual == call.turn_id
         ),
     }
     let stale = tracing::info_span!(parent: None, "stale_request");
@@ -242,6 +240,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
                     })
                     .await?,
                 StartIfIdleSubmission::Started {
+                    user_item_uuid: None,
                     root_turn_id: call.turn_id.clone(),
                     turn_id: call.turn_id.clone()
                 }

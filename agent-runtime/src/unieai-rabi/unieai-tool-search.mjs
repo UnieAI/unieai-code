@@ -10,34 +10,27 @@
  * tools behind its ToolSearch tool once their schemas pass 10% of the window;
  * this is the same for uac.
  *
- * How (rabi 0.2.2): each step, rabi resolves the step's tool set (every
- * registration's `when` condition) and then asks the tool executor to
- * describe the visible definitions. `tool_search`'s own `when` plans the
- * step: when the `mcp__*` schemas exceed `deferRatio` of the route's context
- * window, it records which of them to defer and offers itself. The tool
- * registry's `definitions(scope, toolSet)`, which the executor describes,
- * then leaves the deferred tools out (so the request, the logged request
- * header and the token meter all go without them) and gives `tool_search` a
- * description naming every deferred tool. `tool_search` with
+ * How: before each model step, rabi captures `ctx.tools.getAll(agent)`: the
+ * step declares those tools and can call only them. This plugin filters that
+ * view. When the `mcp__*` schemas exceed `deferRatio` of the route's context
+ * window, the ones not loaded yet are left out and `tool_search`, whose
+ * description names each of them, is offered. `tool_search` with
  * `select:<name>,...` or keywords marks the matching tools loaded for that
  * agent; from the next step on their full schemas are back in the tool list
- * and the model calls them natively.
+ * and the model calls them natively. Otherwise `tool_search` is left out.
  *
- * rabi 0.2.1 let a `system-prompt/assemble` listener rewrite the tool list;
- * 0.2.2 restores the provider-owned declarations after that waterfall, and
  * MCP tools are registered in the agent's own scope, where `tools.restrict()`
- * cannot reach them. Wrapping `definitions()` is the narrowest hook left:
- * it only feeds descriptions (the executor, its prompt sections,
- * `schemas()`), never dispatch.
+ * cannot reach them, so the registry's `getAll()` is wrapped.
  *
  * rabi's own `deferLoading` flag is not used: on an openai-completions route
  * (the UnieAI gateway) the adapter has no tool-update mode, strips the flag
  * and sends every tool anyway.
  *
- * Execution is untouched: a deferred tool stays in the step's tool set, so a
- * call to one the model already knows (from history, or a resumed session)
- * runs. Loading a tool changes the tool list, which costs one uncached prompt
- * on providers that cache by prefix; the result asks for one batched call.
+ * A tool the conversation already used starts out loaded, so a resumed session
+ * keeps it. A call to a tool that is still deferred fails as unknown, loads it,
+ * and says to call again. Loading a tool changes the tool list, which costs one
+ * uncached prompt on providers that cache by prefix; the result asks for one
+ * batched call.
  *
  * Off with `UNIEAI_TOOL_SEARCH=off` (the plugin is then not loaded); `on`
  * defers MCP tools whatever their size; `auto:<percent>` sets the share.
@@ -198,12 +191,10 @@ const PARAMETERS = {
   max_results: { type: "number", description: `How many keyword matches to load (default ${DEFAULTS.maxResults}).` },
 };
 
-/** The route a step is for, then its context window. */
-async function contextWindowOf(ctx, agent, selection, fallback) {
-  const logged = agent?.session?.requestContext?.()?.contextWindow;
-  if (Number.isInteger(logged) && logged > 0) return logged;
-  const provider = selection?.provider ?? agent?.session?.requestHeader?.()?.config?.provider ?? agent?.options?.provider;
-  const model = selection?.model ?? agent?.session?.requestHeader?.()?.config?.model ?? agent?.options?.model;
+/** The window of the agent's route: what the session logged, else what the provider says. */
+async function contextWindowOf(ctx, agent, route, fallback) {
+  const provider = route?.provider ?? agent?.options?.provider;
+  const model = route?.model ?? agent?.options?.model;
   try {
     const info = provider && model ? await ctx.get?.("llm")?.resolveModelInfo?.(provider, model) : undefined;
     const window = info?.context?.contextWindow;
@@ -211,34 +202,55 @@ async function contextWindowOf(ctx, agent, selection, fallback) {
   } catch {
     // An unknown route: the fallback window.
   }
-  return fallback;
+  const logged = agent?.session?.requestContext?.()?.contextWindow;
+  return Number.isInteger(logged) && logged > 0 ? logged : fallback;
 }
 
-// Filters installed on a tool registry class, one per loaded plugin instance.
-const FILTERS = Symbol.for("unieai.toolSearch.definitionFilters");
+/** The deferrable tools a conversation has called before. */
+function toolsCalled(session, prefix) {
+  const names = new Set();
+  for (const event of session?.snapshotEvents?.() ?? []) {
+    if (event?.type !== "tool/call") continue;
+    const called = event.data?.name ?? event.data?.call?.name;
+    if (typeof called === "string" && called.startsWith(prefix)) names.add(called);
+  }
+  return names;
+}
+
+// Views installed on a tool registry class, one per loaded plugin instance.
+const VIEWS = Symbol.for("unieai.toolSearch.views");
 
 /**
- * Wrap `registry.definitions(scope, toolSet)` (once per class) so each
- * installed filter can rewrite a step's described tools. Inspection calls
- * (no toolSet) are left alone. Returns the uninstaller, or null when the
- * registry has no such method (a rabi this plugin was not written for).
+ * Wrap `registry.getAll(scope)` and `registry.get(name, scope)` (once per
+ * class) so each installed view can rewrite what a scope is offered. Unscoped
+ * reads are left alone. Returns the uninstaller, or null when the registry has
+ * no such methods (a rabi this plugin was not written for).
+ * @param view - `{ list(scope, tools), one(scope, name, tool) }`.
  */
-export function installDefinitionFilter(registry, filter) {
+export function installToolView(registry, view) {
   const proto = registry && Object.getPrototypeOf(registry);
-  if (!proto || typeof proto.definitions !== "function") return null;
-  if (!proto[FILTERS]) {
-    const original = proto.definitions;
-    const filters = new Set();
-    Object.defineProperty(proto, FILTERS, { value: filters });
-    proto.definitions = function definitions(scope, toolSet) {
-      let list = original.call(this, scope, toolSet);
-      if (toolSet === undefined || scope === undefined) return list;
-      for (const rewrite of filters) list = rewrite(scope, list);
-      return list;
+  if (!proto || typeof proto.getAll !== "function" || typeof proto.get !== "function") return null;
+  if (!proto[VIEWS]) {
+    const { getAll, get } = proto;
+    const views = new Set();
+    Object.defineProperty(proto, VIEWS, { value: views });
+    // Only this registry's own views: the class is shared by every app in the
+    // process, and `ctx.tools` is a new proxy per plugin over one `layers`.
+    const viewsOf = (tools) => [...views].filter((each) => each.layers === tools.layers);
+    proto.getAll = function (scope) {
+      let tools = getAll.call(this, scope);
+      if (scope !== undefined) for (const { view: each } of viewsOf(this)) tools = each.list(scope, tools);
+      return tools;
+    };
+    proto.get = function (toolName, scope) {
+      let tool = get.call(this, toolName, scope);
+      if (scope !== undefined) for (const { view: each } of viewsOf(this)) tool = each.one(scope, toolName, tool);
+      return tool;
     };
   }
-  proto[FILTERS].add(filter);
-  return () => proto[FILTERS].delete(filter);
+  const entry = { view, layers: registry.layers };
+  proto[VIEWS].add(entry);
+  return () => proto[VIEWS].delete(entry);
 }
 
 /**
@@ -249,77 +261,100 @@ export function installDefinitionFilter(registry, filter) {
 export async function apply(ctx, rawConfig = {}, deps = {}) {
   const config = { ...DEFAULTS, ...rawConfig };
   const defineTool = deps.defineTool ?? (await import("@unieai/rabi-tools")).defineTool;
-  // Per agent: tools it loaded, this step's deferred tools and their names,
-  // the tool_search description, and whether it has deferred before.
+
+  const base = defineTool({
+    name: TOOL_NAME,
+    description: "Load deferred MCP tools by name (select:<name>,...) or keyword search, so they can be called.",
+    parameters: PARAMETERS,
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { text: { type: "string", required: true } } },
+      render: (_args, value) => [{ type: "text", text: value.text }],
+    },
+    presentCall: (args) => ({ card: "generic", title: `Tool search: ${String(args.query ?? "").slice(0, 80)}` }),
+    async execute(args, exec) {
+      const query = String(args.query ?? "").trim();
+      if (!query) throw new Error("query must not be empty");
+      const agent = exec?.agent;
+      const state = agent ? stateOf(agent) : { loaded: new Set(), deferred: [] };
+      const limit = Math.max(1, Math.min(config.maxResultsLimit, Number.isFinite(args.max_results) ? Math.floor(args.max_results) : config.maxResults));
+      const { matched, missing: unmatched } = searchTools(state.deferred, query, { maxResults: limit });
+      // A select naming a tool that is already loaded is not an error.
+      const alreadyLoaded = unmatched.filter((wanted) => [...state.loaded].some((loadedName) => loadedName === wanted || loadedName.endsWith(`__${wanted}`)));
+      const missing = unmatched.filter((wanted) => !alreadyLoaded.includes(wanted));
+      for (const tool of matched) state.loaded.add(tool.name);
+      if (matched.length > 0) ctx.logger?.info?.(`${name}: loaded ${matched.map((tool) => tool.name).join(", ")}`);
+      return { text: renderResult({ query, matched, missing, alreadyLoaded }) };
+    },
+  });
+
+  // Per agent: its window, the tools it loaded, the deferred ones, whether it
+  // is deferring (and stays so), and its own tool_search.
   const states = new WeakMap();
   const stateOf = (agent) => {
     let state = states.get(agent);
-    if (!state) {
-      state = { loaded: new Set(), deferred: [], deferredNames: new Set(), description: null, sticky: false };
-      states.set(agent, state);
-    }
+    if (state) return state;
+    state = { window: null, loaded: toolsCalled(agent.session, config.prefix), deferred: [], sticky: false, description: base.description };
+    const own = state;
+    // One object for the agent's life: a step runs only the exact definition
+    // it declared, and the description changes as tools load.
+    state.tool = Object.defineProperty({ ...base }, "description", { enumerable: true, get: () => own.description });
+    states.set(agent, state);
     return state;
   };
-
-  /** tool_search's `when`: plan one step for `agent`; true offers tool_search. */
-  const planStep = async ({ agent, modelSelection } = {}) => {
-    if (!agent) return false;
-    const state = stateOf(agent);
-    // Without a toolSet: every visible schema, before this plugin's filter.
-    const tools = ctx.tools.schemas(agent);
-    const hasDeferrable = tools.some((tool) => tool?.name?.startsWith(config.prefix) && tool.name !== TOOL_NAME);
-    const contextWindow = hasDeferrable ? await contextWindowOf(ctx, agent, modelSelection, config.fallbackContextWindow) : 0;
-    const plan = planDeferral(tools, { ...config, contextWindow, loaded: state.loaded, sticky: state.sticky });
-    if (plan.defer && !state.sticky) {
-      state.sticky = true;
-      ctx.logger?.info?.(`${name}: deferring MCP tool schemas (~${plan.tokens} tokens, window ${contextWindow}) behind ${TOOL_NAME}`);
-    }
-    state.deferred = plan.deferred;
-    state.deferredNames = new Set(plan.deferred.map((tool) => tool.name));
-    state.description = plan.deferred.length > 0 ? describe(plan.deferred, config.prefix) : null;
-    // Not deferring: tool_search is left out. Deferring: it stays (also once
-    // everything is loaded, so the list does not change again).
-    return plan.defer;
+  const learnWindow = async (agent, route) => {
+    stateOf(agent).window = await contextWindowOf(ctx, agent, route, config.fallbackContextWindow);
   };
 
-  const uninstall = installDefinitionFilter(ctx.tools, (scope, list) => {
-    const state = states.get(scope);
-    if (!state || (state.deferredNames.size === 0 && !state.description)) return list;
-    return list
-      .filter((tool) => !state.deferredNames.has(tool.name))
-      .map((tool) => (tool.name === TOOL_NAME && state.description ? { ...tool, description: state.description } : tool));
+  const isAgent = (scope) => scope !== null && typeof scope === "object" && scope.session !== undefined;
+  const uninstall = installToolView(ctx.tools, {
+    list(agent, tools) {
+      if (!isAgent(agent) || !tools.some((tool) => tool.name === TOOL_NAME)) return tools;
+      const state = stateOf(agent);
+      const schemas = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+      const contextWindow = state.window ?? agent.session.requestContext?.()?.contextWindow ?? config.fallbackContextWindow;
+      const plan = planDeferral(schemas, { ...config, contextWindow, loaded: state.loaded, sticky: state.sticky });
+      state.deferred = plan.deferred;
+      // Not deferring: tool_search is left out. Deferring: it stays (also once
+      // everything is loaded, so the list does not change again).
+      if (!plan.defer) return tools.filter((tool) => tool.name !== TOOL_NAME);
+      if (!state.sticky) {
+        state.sticky = true;
+        ctx.logger?.info?.(`${name}: deferring MCP tool schemas (~${plan.tokens} tokens, window ${contextWindow}) behind ${TOOL_NAME}`);
+      }
+      state.description = plan.deferred.length > 0 ? describe(plan.deferred, config.prefix) : base.description;
+      const deferred = new Set(plan.deferred.map((tool) => tool.name));
+      return tools.filter((tool) => !deferred.has(tool.name)).map((tool) => (tool.name === TOOL_NAME ? state.tool : tool));
+    },
+    one(agent, toolName, tool) {
+      return toolName === TOOL_NAME && tool !== undefined && isAgent(agent) ? stateOf(agent).tool : tool;
+    },
   });
   if (!uninstall) {
-    ctx.logger?.warn?.(`${name}: this rabi's tool registry has no definitions(); MCP tools are not deferred`);
+    ctx.logger?.warn?.(`${name}: this rabi's tool registry has no getAll(); MCP tools are not deferred`);
     return;
   }
   ctx.on?.("dispose", uninstall);
+  ctx.on?.("agent/created", ({ agent }) => void learnWindow(agent));
+  // The route can change between requests (/model).
+  ctx.on?.("agent/request", async (payload, next) => {
+    const route = await next();
+    const state = stateOf(payload.agent);
+    const key = `${route?.provider}/${route?.model}`;
+    if (state.route !== key) {
+      state.route = key;
+      await learnWindow(payload.agent, route);
+    }
+    return route;
+  });
+  // The model called a tool it knows of but had not loaded: load it now.
+  ctx.on?.("tools/post-execute", async (exec, result, next) => {
+    const decision = await next();
+    if (!result?.isError || result.error?.info?.code !== "UNKNOWN_TOOL" || !exec.agent || decision?.kind !== "accept") return decision;
+    const state = stateOf(exec.agent);
+    if (!state.deferred.some((tool) => tool.name === exec.name)) return decision;
+    state.loaded.add(exec.name);
+    return { ...decision, content: [{ type: "text", text: `${exec.name} was not in your tool list yet. It is loaded now: call it again on your next step.` }] };
+  });
 
-  ctx.tools.register(
-    defineTool({
-      name: TOOL_NAME,
-      description: "Load deferred MCP tools by name (select:<name>,...) or keyword search, so they can be called.",
-      parameters: PARAMETERS,
-      output: {
-        schema: { type: "object", additionalProperties: false, properties: { text: { type: "string", required: true } } },
-        render: (_args, value) => [{ type: "text", text: value.text }],
-      },
-      presentCall: (args) => ({ card: "generic", title: `Tool search: ${String(args.query ?? "").slice(0, 80)}` }),
-      async execute(args, exec) {
-        const query = String(args.query ?? "").trim();
-        if (!query) throw new Error("query must not be empty");
-        const agent = exec?.agent;
-        const state = agent ? stateOf(agent) : { loaded: new Set(), deferred: [] };
-        const limit = Math.max(1, Math.min(config.maxResultsLimit, Number.isFinite(args.max_results) ? Math.floor(args.max_results) : config.maxResults));
-        const { matched, missing: unmatched } = searchTools(state.deferred, query, { maxResults: limit });
-        // A select naming a tool that is already loaded is not an error.
-        const alreadyLoaded = unmatched.filter((wanted) => [...state.loaded].some((loadedName) => loadedName === wanted || loadedName.endsWith(`__${wanted}`)));
-        const missing = unmatched.filter((wanted) => !alreadyLoaded.includes(wanted));
-        for (const tool of matched) state.loaded.add(tool.name);
-        if (matched.length > 0) ctx.logger?.info?.(`${name}: loaded ${matched.map((tool) => tool.name).join(", ")}`);
-        return { text: renderResult({ query, matched, missing, alreadyLoaded }) };
-      },
-    }),
-    { when: planStep },
-  );
+  ctx.tools.register(base);
 }

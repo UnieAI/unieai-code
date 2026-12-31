@@ -157,6 +157,8 @@ pub struct TuiGlobalKeymap {
     pub focus_sidebar_tabs: Option<KeybindingsSpec>,
     /// Hide the focused sidebar pane.
     pub hide_pane: Option<KeybindingsSpec>,
+    /// Hide Command Center and the sidebar with a key chord (default `leader o`).
+    pub hide_all_sidebars: Option<KeybindingsSpec>,
     /// Close the active sidebar tab.
     pub close_sidebar_tab: Option<KeybindingsSpec>,
     /// Switch to the previous sidebar tab.
@@ -181,6 +183,10 @@ pub struct TuiGlobalKeymap {
     pub move_divider_right: Option<KeybindingsSpec>,
     /// Zoom or restore the focused pane.
     pub toggle_pane_zoom: Option<KeybindingsSpec>,
+    /// Return to the previous main view.
+    pub back: Option<KeybindingsSpec>,
+    /// Revisit the next main view after going back.
+    pub forward: Option<KeybindingsSpec>,
     /// Open the shared agent-session overview.
     pub open_agents: Option<KeybindingsSpec>,
     /// Open the transcript overlay.
@@ -217,6 +223,10 @@ pub struct TuiGlobalKeymap {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct TuiChatKeymap {
+    /// Scroll the fullscreen chat up by one row.
+    pub scroll_up: Option<KeybindingsSpec>,
+    /// Scroll the fullscreen chat down by one row.
+    pub scroll_down: Option<KeybindingsSpec>,
     /// Open saved prompts and slash commands.
     pub open_presets: Option<KeybindingsSpec>,
     /// Start or stop a voice conversation.
@@ -357,6 +367,8 @@ pub struct TuiVimNormalKeymap {
     pub delete_char: Option<KeybindingsSpec>,
     /// Replace the character under the cursor (`r`).
     pub replace_char: Option<KeybindingsSpec>,
+    /// Toggle the case of the character under the cursor and move right (`~`).
+    pub toggle_case: Option<KeybindingsSpec>,
     /// Repeat the last complete edit (`.`).
     pub repeat_last_change: Option<KeybindingsSpec>,
     /// Delete character under cursor and enter insert mode (`s`).
@@ -367,6 +379,12 @@ pub struct TuiVimNormalKeymap {
     pub change_to_line_end: Option<KeybindingsSpec>,
     /// Yank the entire line (`Y`).
     pub yank_line: Option<KeybindingsSpec>,
+    /// Delete the character before the cursor (`X`).
+    pub delete_char_backward: Option<KeybindingsSpec>,
+    /// Change the current line and enter insert mode (`S`).
+    pub substitute_line: Option<KeybindingsSpec>,
+    /// Paste before cursor or above the current line (`P`).
+    pub paste_before: Option<KeybindingsSpec>,
     /// Paste after cursor (`p`).
     pub paste_after: Option<KeybindingsSpec>,
     /// Begin delete operator; next key selects motion (`d`).
@@ -522,6 +540,8 @@ pub struct TuiListKeymap {
     pub jump_top: Option<KeybindingsSpec>,
     /// Jump to the last list item.
     pub jump_bottom: Option<KeybindingsSpec>,
+    /// Show the current sidebar folder in the system file manager (default `f`).
+    pub reveal_in_file_manager: Option<KeybindingsSpec>,
     /// Accept current selection.
     pub accept: Option<KeybindingsSpec>,
     /// Cancel and close selection view.

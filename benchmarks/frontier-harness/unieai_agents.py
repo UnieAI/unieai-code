@@ -6,11 +6,11 @@ Three arms, one model (served by the UnieAI gateway):
 * ``unieai_agents:UnieaiCodexAgent``  -> ``unieai-codex``: UnieAI Code (codex fork)
   ``exec`` with approvals/sandbox bypassed, a ``[model_providers.unieai]`` entry
   pointing at the gateway (wire_api = responses).
-* ``unieai_agents:UnieaiDshAgent``    -> ``dsh-standard``: stock deepseek-harness,
-  ``dsh --profile headless --json`` (the headless profile composes the standard
+* ``unieai_agents:UnieaiRabiAgent``    -> ``rabi-standard``: stock rabi-harness,
+  ``rabi --profile headless --json`` (the headless profile composes the standard
   tool set on the host plane), gateway declared in ``settings.yaml``,
-  ``DSH_PERMISSION_MODE=danger-full-access``.
-* ``unieai_agents:UnieaiDshPluginAgent`` -> ``dsh-unieai``: the same plus UnieAI's
+  ``RABI_PERMISSION_MODE=danger-full-access``.
+* ``unieai_agents:UnieaiRabiPluginAgent`` -> ``rabi-unieai``: the same plus UnieAI's
   plugin pack (``plugin_dir``) and the settings/patch rendered by that pack's
   ``config.mjs`` (or an explicit ``patch_path``).
 
@@ -363,45 +363,45 @@ def codex_usage(agent_dir: Path) -> dict[str, int] | None:
     return totals
 
 
-# ── dsh-standard / dsh-unieai ───────────────────────────────────────────────
+# ── rabi-standard / rabi-unieai ───────────────────────────────────────────────
 
 
-class UnieaiDshOptions(InstalledAgentOptions):
+class UnieaiRabiOptions(InstalledAgentOptions):
     preset: str = Field(
         default="standard",
         description="Agent preset. 0.1.6's headless profile has no preset roster and "
         "composes the standard tool set directly, so only 'standard' is supported.",
     )
     tools_mode: str | None = Field(
-        default=None, description="DSH_TOOLS_MODE (e.g. ptc); unset for standard."
+        default=None, description="RABI_TOOLS_MODE (e.g. ptc); unset for standard."
     )
-    dsh_install: str = Field(
-        default="dsh",
-        description="dsh install under the runtime dir (dsh-<lock hash> from "
-        "unieai_prepare.sh); arms of an A/B across dsh versions each name their own.",
+    rabi_install: str = Field(
+        default="rabi",
+        description="rabi install under the runtime dir (rabi-<lock hash> from "
+        "unieai_prepare.sh); arms of an A/B across rabi versions each name their own.",
     )
 
 
-class UnieaiDshAgent(BaseInstalledAgent):
-    """Stock deepseek-harness, one-shot headless run."""
+class UnieaiRabiAgent(BaseInstalledAgent):
+    """Stock rabi-harness, one-shot headless run."""
 
-    options_model = UnieaiDshOptions
-    _HOME = WORK / "dsh-home"
+    options_model = UnieaiRabiOptions
+    _HOME = WORK / "rabi-home"
     _NODE = RUNTIME / "node/bin/node"
-    SESSIONS = AGENT_DIR / "dsh-sessions"
+    SESSIONS = AGENT_DIR / "rabi-sessions"
 
     @staticmethod
     @override
     def name() -> str:
-        return "dsh-standard"
+        return "rabi-standard"
 
     @property
-    def _dsh_install(self) -> str:
-        return getattr(self.options, "dsh_install", None) or "dsh"
+    def _rabi_install(self) -> str:
+        return getattr(self.options, "rabi_install", None) or "rabi"
 
     @property
     def _BIN(self) -> PurePosixPath:
-        return RUNTIME / self._dsh_install / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+        return RUNTIME / self._rabi_install / "node_modules/@unieai/rabi/lib/bin.js"
 
     @override
     def get_version_command(self) -> str | None:
@@ -414,14 +414,14 @@ class UnieaiDshAgent(BaseInstalledAgent):
     @override
     async def install(self, environment: BaseEnvironment) -> None:
         if getattr(self.options, "preset", "standard") != "standard":
-            raise ValueError("only the standard preset is wired for dsh 0.1.6 headless")
+            raise ValueError("only the standard preset is wired for rabi 0.1.6 headless")
         await prepare_workdir(self, environment)
         await ensure_runtime(self, environment, "node", "bin/node")
         await ensure_runtime(
             self,
             environment,
-            self._dsh_install,
-            "node_modules/@deepseek-ai/dsh/lib/bin.js",
+            self._rabi_install,
+            "node_modules/@unieai/rabi/lib/bin.js",
         )
         await self.exec_as_agent(
             environment, command=f"{self._NODE} {self._BIN} --version"
@@ -503,7 +503,7 @@ class UnieaiDshAgent(BaseInstalledAgent):
         await upload_text(
             environment, self.render_settings(model), f"{home}/settings.yaml"
         )
-        base_patch = f"{WORK}/dsh-base.patch.yml"
+        base_patch = f"{WORK}/rabi-base.patch.yml"
         await upload_text(
             environment, self.render_base_patch(model), base_patch, mode="644"
         )
@@ -513,30 +513,30 @@ class UnieaiDshAgent(BaseInstalledAgent):
         patches = [base_patch, *await self.extra_patches(environment, model)]
 
         env = {
-            "DSH_HOME": home,
-            "DSH_TELEMETRY_DISABLED": "1",
-            "DSH_PERMISSION_MODE": "danger-full-access",
+            "RABI_HOME": home,
+            "RABI_TELEMETRY_DISABLED": "1",
+            "RABI_PERMISSION_MODE": "danger-full-access",
             "UNIEAI_GATEWAY_API_KEY": gateway_key(),
             **self.arm_env(),
         }
         tools_mode = getattr(self.options, "tools_mode", None)
         if tools_mode:
-            env["DSH_TOOLS_MODE"] = tools_mode
+            env["RABI_TOOLS_MODE"] = tools_mode
         patch_args = " ".join(f"--patch {shlex.quote(p)}" for p in patches)
         await self.exec_as_agent(
             environment,
             command=(
                 f"{self._NODE} {self._BIN} --profile headless {patch_args} --json - "
-                f"<{WORK}/instruction.md >{AGENT_DIR}/dsh-stream.jsonl 2>{AGENT_DIR}/dsh-stderr.txt; "
-                f"rc=$?; echo $rc >{AGENT_DIR}/dsh-exit-code.txt; "
-                f"tail -c 2000 {AGENT_DIR}/dsh-stderr.txt; exit $rc"
+                f"<{WORK}/instruction.md >{AGENT_DIR}/rabi-stream.jsonl 2>{AGENT_DIR}/rabi-stderr.txt; "
+                f"rc=$?; echo $rc >{AGENT_DIR}/rabi-exit-code.txt; "
+                f"tail -c 2000 {AGENT_DIR}/rabi-stderr.txt; exit $rc"
             ),
             env=env,
         )
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        usage = dsh_usage(self.logs_dir)
+        usage = rabi_usage(self.logs_dir)
         if usage:
             context.n_input_tokens = usage["input_tokens"]
             context.n_cache_tokens = usage["cached_tokens"]
@@ -549,12 +549,12 @@ class UnieaiDshAgent(BaseInstalledAgent):
         }
 
 
-def decompress_dsh_sessions(agent_dir: Path) -> Path | None:
-    """Write ``dsh-session.jsonl`` (the eval's name) from the zstd session log."""
-    out = agent_dir / "dsh-session.jsonl"
+def decompress_rabi_sessions(agent_dir: Path) -> Path | None:
+    """Write ``rabi-session.jsonl`` (the eval's name) from the zstd session log."""
+    out = agent_dir / "rabi-session.jsonl"
     if out.exists():
         return out
-    logs = sorted((agent_dir / "dsh-sessions").rglob("session*.jsonl*"))
+    logs = sorted((agent_dir / "rabi-sessions").rglob("session*.jsonl*"))
     main = [p for p in logs if p.name.endswith(".zstd")] or logs
     if not main:
         return None
@@ -571,12 +571,12 @@ def decompress_dsh_sessions(agent_dir: Path) -> Path | None:
     return out
 
 
-def dsh_usage(agent_dir: Path) -> dict[str, Any] | None:
+def rabi_usage(agent_dir: Path) -> dict[str, Any] | None:
     """Model calls and tokens: assistant/message usage in the session log, else the --json stream."""
     usage = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "turns": 0}
     session = None
     try:
-        session = decompress_dsh_sessions(agent_dir)
+        session = decompress_rabi_sessions(agent_dir)
     except OSError:
         session = None
     if session is not None:
@@ -601,7 +601,7 @@ def dsh_usage(agent_dir: Path) -> dict[str, Any] | None:
         if usage["turns"]:
             usage["source"] = "session"
             return usage
-    stream = agent_dir / "dsh-stream.jsonl"
+    stream = agent_dir / "rabi-stream.jsonl"
     if not stream.exists():
         return None
     for line in stream.read_text(errors="replace").splitlines():
@@ -624,19 +624,19 @@ def dsh_usage(agent_dir: Path) -> dict[str, Any] | None:
     return usage if usage["turns"] else None
 
 
-class UnieaiDshPluginOptions(UnieaiDshOptions):
+class UnieaiRabiPluginOptions(UnieaiRabiOptions):
     plugin_dir: str | None = Field(
         default=None,
-        description="Host directory with UnieAI's dsh pack (config.mjs, plugins/). "
-        "Default: agent-runtime/src/unieai-dsh, or $UNIEAI_BENCH_DSH_PLUGIN_DIR.",
+        description="Host directory with UnieAI's rabi pack (config.mjs, plugins/). "
+        "Default: agent-runtime/src/unieai-rabi, or $UNIEAI_BENCH_RABI_PLUGIN_DIR.",
     )
     patch_path: str | None = Field(
         default=None,
         description="Host patch file to use instead of rendering one with the pack's config.mjs. "
-        "{{UNIEAI_DSH_DIR}} / {{UNIEAI_DSH_URL}} expand to the pack's container path / file URL.",
+        "{{UNIEAI_RABI_DIR}} / {{UNIEAI_RABI_URL}} expand to the pack's container path / file URL.",
     )
     plugins: str | None = Field(
-        default=None, description="UNIEAI_DSH_PLUGINS selection (all/off/comma list)."
+        default=None, description="UNIEAI_RABI_PLUGINS selection (all/off/comma list)."
     )
     deadline_share: float | None = Field(
         default=None,
@@ -649,16 +649,16 @@ class UnieaiDshPluginOptions(UnieaiDshOptions):
     )
 
 
-class UnieaiDshPluginAgent(UnieaiDshAgent):
-    """dsh-standard plus UnieAI's plugin pack."""
+class UnieaiRabiPluginAgent(UnieaiRabiAgent):
+    """rabi-standard plus UnieAI's plugin pack."""
 
-    options_model = UnieaiDshPluginOptions
-    OVERLAY = WORK / "dsh-overlay"
+    options_model = UnieaiRabiPluginOptions
+    OVERLAY = WORK / "rabi-overlay"
 
     @staticmethod
     @override
     def name() -> str:
-        return "dsh-unieai"
+        return "rabi-unieai"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -668,8 +668,8 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
     def _plugin_dir(self) -> Path:
         chosen = (
             getattr(self.options, "plugin_dir", None)
-            or os.environ.get("UNIEAI_BENCH_DSH_PLUGIN_DIR")
-            or REPO / "agent-runtime/src/unieai-dsh"
+            or os.environ.get("UNIEAI_BENCH_RABI_PLUGIN_DIR")
+            or REPO / "agent-runtime/src/unieai-rabi"
         )
         return Path(chosen).resolve()
 
@@ -683,7 +683,7 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
             return self._rendered
         env = {
             **os.environ,
-            "UNIEAI_DSH_PLUGINS": getattr(self.options, "plugins", None) or "all",
+            "UNIEAI_RABI_PLUGINS": getattr(self.options, "plugins", None) or "all",
         }
         env.pop("UNIEAI_PERSONA_RIGOR", None)
         if getattr(self.options, "persona_rigor", False):
@@ -692,7 +692,7 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
         result = subprocess.run(
             [
                 str(HOST_RUNTIME / "node/bin/node"),
-                str(HERE / "unieai_render_dsh.mjs"),
+                str(HERE / "unieai_render_rabi.mjs"),
                 str(self._plugin_dir / "config.mjs"),
                 model,
                 gateway_url(),
@@ -705,7 +705,7 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
         )
         if result.returncode != 0:
             raise RuntimeError(
-                f"rendering the dsh pack failed: {result.stderr.strip()[-2000:]}"
+                f"rendering the rabi pack failed: {result.stderr.strip()[-2000:]}"
             )
         rendered = json.loads(result.stdout)
         host_url = self._plugin_dir.as_uri()
@@ -728,17 +728,17 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
         await super().install(environment)
         pack = self._plugin_dir
         if not pack.is_dir():
-            raise RuntimeError(f"dsh plugin dir {pack} does not exist")
-        # The pack imports @deepseek-ai/*: give it a node_modules to resolve from,
+            raise RuntimeError(f"rabi plugin dir {pack} does not exist")
+        # The pack imports @unieai/*: give it a node_modules to resolve from,
         # and ../config.mjs (agent-runtime/src/config.mjs) when it is a src/ child.
         await self.exec_as_agent(
             environment,
             command=(
                 f"mkdir -p {self._container_pack} && "
-                f"ln -sfn {RUNTIME}/{self._dsh_install}/node_modules {self.OVERLAY}/node_modules"
+                f"ln -sfn {RUNTIME}/{self._rabi_install}/node_modules {self.OVERLAY}/node_modules"
             ),
         )
-        with tempfile.TemporaryDirectory(prefix="unieai-dsh-pack-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="unieai-rabi-pack-") as tmp:
             staged = Path(tmp) / pack.name
             shutil.copytree(
                 pack,
@@ -758,27 +758,27 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
         self, environment: BaseEnvironment, model: str
     ) -> list[str]:
         explicit = getattr(self.options, "patch_path", None) or os.environ.get(
-            "UNIEAI_BENCH_DSH_PATCH"
+            "UNIEAI_BENCH_RABI_PATCH"
         )
         if explicit:
             text = Path(explicit).read_text()
-            text = text.replace("{{UNIEAI_DSH_DIR}}", str(self._container_pack))
-            text = text.replace("{{UNIEAI_DSH_URL}}", f"file://{self._container_pack}")
+            text = text.replace("{{UNIEAI_RABI_DIR}}", str(self._container_pack))
+            text = text.replace("{{UNIEAI_RABI_URL}}", f"file://{self._container_pack}")
         else:
             text = self._render(model).get("patch") or ""
         if not text.strip():
             return []
-        remote = f"{WORK}/dsh-unieai.patch.yml"
+        remote = f"{WORK}/rabi-unieai.patch.yml"
         await upload_text(environment, text, remote, mode="644")
         # Keep a copy with the evidence (it holds no secret).
-        (self.logs_dir / "dsh-unieai.patch.yml").write_text(text)
+        (self.logs_dir / "rabi-unieai.patch.yml").write_text(text)
         return [remote]
 
     @override
     def arm_env(self) -> dict[str, str]:
-        env = {"UNIEAI_DSH_PLUGINS": getattr(self.options, "plugins", None) or "all"}
+        env = {"UNIEAI_RABI_PLUGINS": getattr(self.options, "plugins", None) or "all"}
         # The deadline the loop guard works to, as a share of the task's
-        # limit (the rest is for the wrap-up, a commit, and dsh's shutdown).
+        # limit (the rest is for the wrap-up, a commit, and rabi's shutdown).
         # Without it unieai-loop-guard has no clock: runs hit harbor's wall
         # clock mid-search without ever writing their output (db-wal-recovery,
         # gcode-to-text in the 2026-09-17 run).
@@ -802,8 +802,8 @@ class UnieaiDshPluginAgent(UnieaiDshAgent):
 
 __all__ = [
     "UnieaiCodexAgent",
-    "UnieaiDshAgent",
-    "UnieaiDshPluginAgent",
+    "UnieaiRabiAgent",
+    "UnieaiRabiPluginAgent",
     "codex_usage",
-    "dsh_usage",
+    "rabi_usage",
 ]

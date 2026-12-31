@@ -10,6 +10,16 @@ pub struct TestCodexExecBuilder {
 
 impl TestCodexExecBuilder {
     pub fn cmd(&self) -> assert_cmd::Command {
+        let mut cmd = self.cmd_without_provider();
+        // These upstream suites exercise the OpenAI provider against a mock
+        // server; the fork's default provider is unieai, so pin it back.
+        cmd.arg("-c").arg("model_provider=\"openai\"");
+        cmd
+    }
+
+    /// `cmd`, for a test that names its provider in `config.toml`: a provider
+    /// given on the command line also replaces the model a resumed session saved.
+    pub fn cmd_without_provider(&self) -> assert_cmd::Command {
         let mut cmd = assert_cmd::Command::new(
             codex_utils_cargo_bin::cargo_bin("codex-exec")
                 .expect("should find binary for codex-exec"),
@@ -20,17 +30,13 @@ impl TestCodexExecBuilder {
             .env("CODEX_HOME", self.home.path())
             .env("CODEX_SQLITE_HOME", self.home.path())
             .env(CODEX_API_KEY_ENV_VAR, "dummy");
-        // These upstream suites exercise the OpenAI provider against a mock
-        // server; the fork's default provider is unieai, so pin it back.
-        cmd.arg("-c").arg("model_provider=\"openai\"");
         cmd
     }
     pub fn cmd_with_server(&self, server: &MockServer) -> assert_cmd::Command {
-        let mut cmd = self.cmd();
-        let base = format!("{}/v1", server.uri());
-        cmd.arg("-c")
-            .arg(format!("openai_base_url={}", toml_string_literal(&base)));
-        cmd
+        with_server(self.cmd(), server)
+    }
+    pub fn cmd_with_server_without_provider(&self, server: &MockServer) -> assert_cmd::Command {
+        with_server(self.cmd_without_provider(), server)
     }
 
     pub fn cwd_path(&self) -> &Path {
@@ -39,6 +45,13 @@ impl TestCodexExecBuilder {
     pub fn home_path(&self) -> &Path {
         self.home.path()
     }
+}
+
+fn with_server(mut cmd: assert_cmd::Command, server: &MockServer) -> assert_cmd::Command {
+    let base = format!("{}/v1", server.uri());
+    cmd.arg("-c")
+        .arg(format!("openai_base_url={}", toml_string_literal(&base)));
+    cmd
 }
 
 fn toml_string_literal(value: &str) -> String {

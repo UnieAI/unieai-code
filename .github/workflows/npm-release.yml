@@ -101,7 +101,7 @@ jobs:
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 240
+    timeout-minutes: 355
     defaults:
       run:
         working-directory: codex-rs
@@ -460,7 +460,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Download npm tarballs
         uses: actions/download-artifact@v4

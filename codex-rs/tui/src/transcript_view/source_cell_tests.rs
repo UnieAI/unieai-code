@@ -34,7 +34,11 @@ fn reasoning_copy_joins_soft_wraps_and_retains_the_existing_rendering() {
     let folded = cell.display_hyperlink_lines(width);
     assert_eq!(folded.len(), 1);
     assert_eq!(
-        folded[0].line.spans.last().map(|span| span.content.as_ref()),
+        folded[0]
+            .line
+            .spans
+            .last()
+            .map(|span| span.content.as_ref()),
         Some(" (ctrl+t)")
     );
 

@@ -53,6 +53,7 @@ use ratatui::widgets::Widget;
 #[derive(Clone, Debug)]
 pub(crate) struct FooterProps {
     pub(crate) mode: FooterMode,
+    pub(crate) supports_modifier_key_reporting: bool,
     pub(crate) esc_backtrack_hint: bool,
     pub(crate) is_task_running: bool,
     pub(crate) queue_submissions: bool,
@@ -79,6 +80,8 @@ pub(crate) enum CollaborationModeIndicator {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum GoalStatusIndicator {
+    Persistent { elapsed_secs: Option<u64> },
+    Sleeping,
     Active { usage: Option<String> },
     Paused,
     Blocked,
@@ -556,6 +559,16 @@ pub(crate) fn goal_status_indicator_line(
 ) -> Option<Line<'static>> {
     let indicator = indicator?;
     let label = match indicator {
+        GoalStatusIndicator::Persistent { elapsed_secs } => match elapsed_secs {
+            // Keep the same layout budget on both sides of Page Down, but leave
+            // the prefix blank. A wide ∞ would shift the digits on a full paint.
+            Some(seconds) => format!(
+                "  Persistent ({})",
+                crate::status_indicator_widget::fmt_elapsed_compact(*seconds)
+            ),
+            None => "∞ Persistent".to_string(),
+        },
+        GoalStatusIndicator::Sleeping => "∞ Sleeping".to_string(),
         GoalStatusIndicator::Active { usage } => {
             if let Some(usage) = usage {
                 format!("Pursuing goal ({usage})")
@@ -638,10 +651,12 @@ pub(crate) fn side_conversation_context_line(label: &str) -> Line<'static> {
             " to cycle",
             " to switch",
             " to close",
+            " to stop & leave",
             " to archive",
             " for side",
         ]
         .into_iter()
+        .chain([" for Dot", " react to latest"])
         .find_map(|action| part.strip_suffix(action).map(|keys| (keys, action)))
         {
             line.extend(key_hint::key_label_spans(keys));
@@ -1290,6 +1305,7 @@ mod tests {
             "footer_shortcuts_default",
             FooterProps {
                 mode: FooterMode::ComposerEmpty,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1306,6 +1322,7 @@ mod tests {
             "footer_shortcuts_shift_and_esc",
             FooterProps {
                 mode: FooterMode::ShortcutOverlay(Default::default()),
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: true,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1325,6 +1342,7 @@ mod tests {
             "footer_shortcuts_collaboration_modes_enabled",
             FooterProps {
                 mode: FooterMode::ShortcutOverlay(Default::default()),
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1341,6 +1359,7 @@ mod tests {
             "footer_shortcuts_running",
             FooterProps {
                 mode: FooterMode::ShortcutOverlay(Default::default()),
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: true,
                 queue_submissions: false,
@@ -1357,6 +1376,7 @@ mod tests {
             "footer_ctrl_c_quit_idle",
             FooterProps {
                 mode: FooterMode::QuitShortcutReminder,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1373,6 +1393,7 @@ mod tests {
             "footer_esc_hint_idle",
             FooterProps {
                 mode: FooterMode::EscHint,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1389,6 +1410,7 @@ mod tests {
             "footer_esc_hint_primed",
             FooterProps {
                 mode: FooterMode::EscHint,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: true,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1405,6 +1427,7 @@ mod tests {
             "footer_shortcuts_context_running",
             FooterProps {
                 mode: FooterMode::ComposerEmpty,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: true,
                 queue_submissions: false,
@@ -1423,6 +1446,7 @@ mod tests {
             "footer_context_tokens_used",
             FooterProps {
                 mode: FooterMode::ComposerEmpty,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: false,
                 queue_submissions: false,
@@ -1441,6 +1465,7 @@ mod tests {
             "footer_composer_has_draft_queue_hint_enabled",
             FooterProps {
                 mode: FooterMode::ComposerHasDraft,
+                supports_modifier_key_reporting: false,
                 esc_backtrack_hint: false,
                 is_task_running: true,
                 queue_submissions: false,
@@ -1455,6 +1480,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1482,6 +1508,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: true,
             queue_submissions: false,
@@ -1502,6 +1529,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1517,6 +1545,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerHasDraft,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: true,
             queue_submissions: false,
@@ -1532,6 +1561,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerHasDraft,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1547,6 +1577,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1576,6 +1607,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1597,6 +1629,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1619,6 +1652,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1646,6 +1680,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1661,6 +1696,7 @@ mod tests {
 
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+            supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,
@@ -1679,6 +1715,7 @@ mod tests {
     fn footer_status_line_truncates_to_keep_mode_indicator() {
         let props = FooterProps {
             mode: FooterMode::ComposerEmpty,
+                supports_modifier_key_reporting: false,
             esc_backtrack_hint: false,
             is_task_running: false,
             queue_submissions: false,

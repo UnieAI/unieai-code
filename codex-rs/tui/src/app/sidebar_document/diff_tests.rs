@@ -8,6 +8,7 @@ use crate::app::tests::test_thread_session;
 use crate::slash_command::SlashCommand;
 use crate::test_support::boxed_future;
 use codex_app_server_client::AppServerClient;
+use codex_utils_path_uri::LegacyAppPathString;
 use pretty_assertions::assert_eq;
 use ratatui::layout::Size;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -47,7 +48,7 @@ async fn slash_diff_opens_one_reader_and_only_the_latest_result_updates_it() -> 
     let mut remote_session = local_session.clone();
     let foreign_path = if cfg!(windows) { "/repo" } else { r"D:\repo" };
     remote_session.cwd = PathUri::try_from(LegacyAppPathString::from_string(foreign_path))?;
-    app.chat_widget.handle_thread_session(remote_session);
+    app.configure_test_session(remote_session);
     enable_side_retention(&mut app)?;
     app.local_settings.tui.animations = false;
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -130,7 +131,7 @@ async fn slash_diff_opens_one_reader_and_only_the_latest_result_updates_it() -> 
     );
 
     let pending = invoke(&mut app, &mut tui, &mut server, &mut events).await?;
-    app.chat_widget.handle_thread_session(local_session);
+    app.configure_test_session(local_session);
     boxed_future!(app.handle_event(&mut tui, &mut server, complete(pending, patch))).await?;
     assert_eq!(app.panel_focus(), None);
     assert!(

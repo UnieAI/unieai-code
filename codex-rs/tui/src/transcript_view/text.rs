@@ -32,6 +32,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::line_truncation::line_width;
 use crate::line_truncation::truncate_line_to_width;
+use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::markdown_copy::table::TableLine;
 use crate::render::line_utils::line_to_borrowed;
 use crate::terminal_hyperlinks::HyperlinkLine;
@@ -59,6 +60,11 @@ pub(crate) struct TextLayout {
     pub(super) image_left_aligned: bool,
     pub(super) has_markdown_images: bool,
     inline_images: Vec<images::InlineImage>,
+    // Embedded images occupy presentation rows. Their distance from the end
+    // stays fixed when a leading separator or disclosure is inserted.
+    pub(crate) embedded_images: Vec<(usize, u16, Arc<crate::transcript_image::TranscriptImage>)>,
+    dot_source: Option<Arc<dyn crate::history_cell::HistoryCell>>,
+    pub(super) dot_frame: Option<crate::dot::irc::MessageFrame>,
     logical: Vec<LogicalLine>,
     text: String,
     rows: Vec<TextRow>,
@@ -66,6 +72,8 @@ pub(crate) struct TextLayout {
     pub(super) width: u16,
     pub(super) separated: bool,
     pub(super) disclosure: bool,
+    // The nested command shares this header. Keep its ID and label out of selectable text.
+    pub(super) first_command: Option<(String, String)>,
     leading_blank_hidden: bool,
     disclosure_control: Option<DisclosureControl>,
 }
@@ -83,6 +91,7 @@ struct DisclosureControl {
 }
 
 struct TextRow {
+    markdown_reply: Option<crate::style::ReplyColors>,
     visual: Option<Box<bidi::VisualRow>>,
     line: HyperlinkLine,
     source: Range<usize>,
@@ -242,9 +251,17 @@ impl TextLayout {
     }
 
     fn reflow(&self, width: u16, images: Vec<images::InlineImage>) -> Self {
-        let mut layout = Self::from_logical(self.logical.clone(), width);
+        let mut layout = self
+            .dot_source
+            .as_ref()
+            .and_then(|cell| {
+                let frame = self.dot_frame.as_ref()?;
+                Self::from_dot_source(cell, width, frame.protocol, frame.cell_size)
+            })
+            .unwrap_or_else(|| Self::from_logical(self.logical.clone(), width));
         layout.has_markdown_images = self.has_markdown_images;
         images::place(&mut layout, images);
+        layout.first_command.clone_from(&self.first_command);
         if let Some(control) = &self.disclosure_control {
             layout = layout.with_control(control.label.clone(), control.anchor);
         }
@@ -339,6 +356,13 @@ impl TextLayout {
             usize::from(self.width),
         );
         self.insert_presentation_row(control_row, source_offset, indent, line);
+        if let Some((_, command)) = &self.first_command {
+            let line = truncate_line_with_ellipsis_if_overflow(
+                Line::from(format!("      {command}")).dim(),
+                usize::from(self.width),
+            );
+            self.insert_presentation_row(control_row + 1, source_offset, /*indent*/ 6, line);
+        }
         self.disclosure = true;
         self.disclosure_control = Some(DisclosureControl {
             anchor,
@@ -399,6 +423,7 @@ impl TextLayout {
         self.rows.insert(
             index,
             TextRow {
+                markdown_reply: None,
                 visual: None,
                 line: HyperlinkLine::from(line),
                 source: offset..offset,
@@ -436,6 +461,45 @@ impl TextLayout {
         })
     }
 
+    /// Find the nearest source at or before the line. One input line can produce
+    /// several logical rows, for example when a table is laid out as records.
+    pub(super) fn markdown_rows(&self, line_end: usize) -> std::ops::RangeInclusive<usize> {
+        let mut best = None;
+        let (mut first, mut last) = (0, 0);
+        for (offset, source) in self.logical_sources() {
+            let Some(copy) = &source.copy else { continue };
+            let body = copy.table.as_ref().and_then(|table| {
+                table
+                    .source_fragments()
+                    .filter_map(|(_, cell)| cell.copy.as_ref()?.document_start)
+                    .max()
+            });
+            // A record label and its value can share a row. For a jump to the
+            // header, use that first label without selecting the entire table.
+            let Some(start) = body
+                .filter(|&start| start < line_end)
+                .or(copy.document_start)
+            else {
+                continue;
+            };
+            if start >= line_end {
+                continue;
+            }
+            if best.is_none_or(|previous| start > previous) {
+                best = Some(start);
+                first = offset;
+            } else if best != Some(start)
+                || body.is_some_and(|pos| pos >= line_end)
+                // Narrow records interleave values from one source row with repeated labels.
+                || (offset != last + 1 && (body != best || body == copy.document_start))
+            {
+                continue;
+            }
+            last = offset + source.range.len();
+        }
+        self.row_for_offset(first)..=self.row_for_offset(last)
+    }
+
     pub(super) fn table_cell_at(
         &self,
         row: usize,
@@ -460,7 +524,14 @@ impl TextLayout {
             return None;
         };
         let byte = origin.range.start + offset - position;
-        let column = display_width(&origin.text[..byte]) + usize::from(trailing);
+        let column = if display_row.visual.is_some()
+            && let Some(width) = table.rtl_width
+        {
+            // In a mirrored grid, omitted cells occupy the visual left margin.
+            width.checked_sub(usize::from(column) - display_row.first_column + 1)?
+        } else {
+            display_width(&origin.text[..byte]) + usize::from(trailing)
+        };
         let cell = table.cell_at(byte + usize::from(trailing), column)?;
         Some(TableCellHit::new(
             table,
@@ -685,6 +756,76 @@ impl TextLayout {
             }
         }
     }
+    pub(super) fn from_dot_source(
+        cell: &Arc<dyn crate::history_cell::HistoryCell>,
+        width: u16,
+        protocol: Option<crate::pets::ImageProtocol>,
+        cell_size: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        let message = crate::dot::irc::DotMessageCell::from_cell(cell.as_ref())?;
+        let mut layout = message.layout(width, protocol, cell_size);
+        layout.dot_source = Some(Arc::clone(cell));
+        Some(layout)
+    }
+
+    pub(crate) fn into_dot_lines(self) -> Vec<HyperlinkLine> {
+        self.rows.into_iter().map(|row| row.line).collect()
+    }
+
+    /// Add the gutter and metadata to already wrapped rows. Preserve the body's byte
+    /// ranges and Markdown prefixes so selection, search and reflow use the same text.
+    pub(crate) fn with_dot_frame(
+        mut self,
+        width: u16,
+        frame: crate::dot::irc::MessageFrame,
+        mut before: Vec<HyperlinkLine>,
+        after: Vec<HyperlinkLine>,
+        decorate: impl FnOnce(Vec<HyperlinkLine>) -> Vec<HyperlinkLine>,
+    ) -> Self {
+        let before_len = before.len();
+        before.extend(
+            self.rows
+                .iter_mut()
+                .map(|row| std::mem::take(&mut row.line)),
+        );
+        before.extend(after);
+        let mut body = self.rows.into_iter();
+        self.rows = decorate(before)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut line)| {
+                line.line =
+                    crate::line_truncation::truncate_line_to_width(line.line, usize::from(width));
+                line.clip_hyperlinks_to_width(usize::from(width));
+                if i >= before_len
+                    && let Some(mut row) = body.next()
+                {
+                    row.line = line;
+                    row.content_width = width;
+                    row.first_column += frame.text_left;
+                    row.prefix_columns += frame.text_left;
+                    row
+                } else {
+                    let edge = if i < before_len { 0 } else { self.text.len() };
+                    TextRow {
+                        markdown_reply: None,
+                        visual: None,
+                        line,
+                        source: edge..edge,
+                        line_end: None,
+                        content_width: width,
+                        first_column: 0,
+                        prefix_columns: 0,
+                        marker_only: false,
+                        tabs: Default::default(),
+                    }
+                }
+            })
+            .collect();
+        self.dot_frame = Some(frame);
+        self.width = width;
+        self
+    }
 
     pub(super) fn text(&self) -> &str {
         &self.text
@@ -705,12 +846,10 @@ impl TextLayout {
     pub(super) fn visible_image(
         &self,
     ) -> Option<&std::sync::Arc<crate::transcript_image::TranscriptImage>> {
-        self.image.as_ref().filter(|image| {
-            image.columns + 2 <= self.width
-                && (image.protocol != crate::pets::ImageProtocol::Sixel
-                    || crate::transcript_image::terminal_cell_size()
-                        == Some((image.cell_width, image.cell_height)))
-        })
+        // LayoutCache drops these layouts when the frame's cell size changes.
+        self.image
+            .as_ref()
+            .filter(|image| image.columns + 2 <= self.width)
     }
 
     /// A control label is visible activity even when its selectable source is empty.
@@ -727,11 +866,13 @@ impl TextLayout {
         self.disclosure_control.as_ref().map(|control| control.row)
     }
 
-    pub(super) fn disclosure_columns(&self) -> Range<u16> {
-        let Some(row) = self.disclosure_row().and_then(|row| self.rows.get(row)) else {
+    pub(super) fn disclosure_columns(&self, index: usize) -> Range<u16> {
+        let Some(row) = self.rows.get(index) else {
             return 0..0;
         };
-        row.first_column as u16..line_width(&row.line.line).min(usize::from(self.width)) as u16
+        let end = line_width(&row.line.line).min(usize::from(self.width)) as u16;
+        let start = row.first_column as u16;
+        start.min(end)..end
     }
 
     /// Paint visible rows, including inherited styles on empty rows and trailing columns.
@@ -739,15 +880,32 @@ impl TextLayout {
         for (screen_row, row) in self.visible_rows(area, start_row) {
             let mut row_area =
                 Rect::new(area.x, area.y + screen_row, area.width, /*height*/ 1);
-            buf.set_style(row_area, row.line.line.style);
-            row_area.width = row.content_width;
+            // Selection and Find can keep this layout across palette changes.
+            let colors = row
+                .markdown_reply
+                .as_ref()
+                .filter(|_| crate::style::ReplyColors::enabled());
+            let line = row.painted_line();
+            let visual = row.visual.as_deref();
+            let source = || &self.text[row.source.clone()];
             // The layout has already wrapped each row. Only links need the paragraph's
             // projection into terminal columns.
-            let line = row.painted_line();
             if line.hyperlinks.is_empty() {
-                Paragraph::new(line_to_borrowed(&line.line)).render(row_area, buf);
+                let mut text = line_to_borrowed(&line.line);
+                if let Some(colors) = colors {
+                    colors.apply(&mut text, visual, source());
+                }
+                buf.set_style(row_area, text.style);
+                row_area.width = row.content_width;
+                Paragraph::new(text).render(row_area, buf);
             } else {
-                HyperlinkParagraph::new(std::slice::from_ref(line), row.line.line.style)
+                let mut line = Cow::Borrowed(line);
+                if let Some(colors) = colors {
+                    colors.apply(&mut line.to_mut().line, visual, source());
+                }
+                buf.set_style(row_area, line.line.style);
+                row_area.width = row.content_width;
+                HyperlinkParagraph::new(std::slice::from_ref(line.as_ref()), line.line.style)
                     .render(row_area, buf);
             }
         }
@@ -902,6 +1060,14 @@ impl TextLayout {
 
     /// Find the display row containing a source position, including omitted wrapping whitespace.
     pub(super) fn row_for_offset(&self, offset: usize) -> usize {
+        // Filename and preview rows share the end-of-body offset. Anchor that
+        // offset before the files so late pixels grow down from the label.
+        if offset >= self.text.len()
+            && let Some(frame) = &self.dot_frame
+            && let Some(first) = frame.files.first()
+        {
+            return (usize::from(self.separated) + first.label.start).saturating_sub(1);
+        }
         if self.visible_image().is_some() && offset >= self.text.len() {
             return self.row_count().saturating_sub(1);
         }
@@ -957,6 +1123,12 @@ impl TextLayout {
         start_row: usize,
     ) {
         for (screen_row, row) in self.visible_rows(area, start_row) {
+            // ReplyColors always underlines reversed code. Keep hits distinct
+            // from it whether the match lands on prose or on code.
+            let mut highlight = Style::default().reversed();
+            if row.markdown_reply.is_some() && crate::style::ReplyColors::enabled() {
+                highlight = highlight.not_underlined();
+            }
             if let Some(visual) = &row.visual {
                 for (column, bytes) in visual.offsets.iter().enumerate() {
                     let x = row.first_column + column;
@@ -964,8 +1136,7 @@ impl TextLayout {
                         && row.source.start + bytes.start < range.end
                         && row.source.start + bytes.end > range.start
                     {
-                        buf[(area.x + x as u16, area.y + screen_row)]
-                            .set_style(Style::default().add_modifier(Modifier::REVERSED));
+                        buf[(area.x + x as u16, area.y + screen_row)].set_style(highlight);
                     }
                 }
                 continue;
@@ -981,7 +1152,7 @@ impl TextLayout {
                         column..(column + width).min(usize::from(row.content_width))
                     {
                         buf[(area.x + selected_column as u16, area.y + screen_row)]
-                            .set_style(Style::default().add_modifier(Modifier::REVERSED));
+                            .set_style(highlight);
                     }
                 }
                 column += width;
@@ -1058,7 +1229,7 @@ impl TextLayout {
                     continue;
                 }
                 let index = occurrences
-                    .entry(link.markdown_source)
+                    .entry(link.source.markdown_offset())
                     .or_insert(stops.len());
                 if let Some((ranges, previous_destination)) = stops.get_mut(*index)
                     && *previous_destination == destination
@@ -1070,7 +1241,7 @@ impl TextLayout {
                         previous.end = range.end;
                         continue;
                     }
-                    if link.markdown_source.is_some() {
+                    if link.source.markdown_offset().is_some() {
                         ranges.push(range);
                         continue;
                     }
@@ -1146,6 +1317,9 @@ impl TextLayout {
             image_left_aligned: false,
             has_markdown_images: false,
             inline_images: Vec::new(),
+            embedded_images: Vec::new(),
+            dot_source: None,
+            dot_frame: None,
             logical,
             text,
             mapping_bytes: rows
@@ -1157,6 +1331,7 @@ impl TextLayout {
             width,
             separated: false,
             disclosure: false,
+            first_command: None,
             leading_blank_hidden: false,
             disclosure_control: None,
         }
@@ -1239,15 +1414,19 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
                 Alignment::Right => columns.saturating_sub(text_width),
             };
             let range = text_start + source.start..text_start + source.end;
-            let visual = logical.origin.bidi.as_ref().and_then(|levels| {
-                let start = logical.origin.range.start;
-                bidi::project(
-                    &wrapped,
-                    levels.get(start + source.start..start + source.end)?,
-                    columns,
-                )
-            });
+            let start = logical.origin.range.start;
+            let visual = bidi::project(
+                &wrapped,
+                &logical.origin,
+                start + source.start..start + source.end,
+                columns,
+            );
             TextRow {
+                markdown_reply: crate::style::ReplyColors::new(
+                    &logical.origin,
+                    logical.origin.range.start + source.start,
+                    prefix_bytes,
+                ),
                 visual: visual.map(Box::new),
                 line: wrapped,
                 source: range,

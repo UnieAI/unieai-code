@@ -38,6 +38,7 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
         Vec::new(),
         move |config| {
             config.model = Some("gpt-5.2".to_string());
+            config.compact_prompt = Some("Summarize the conversation.".to_string());
             config.model_provider = provider;
             config.model_provider.supports_websockets = false;
             config
@@ -96,6 +97,7 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
     let recorder = &session.services.executed_tool_calls;
     recorder.start_cell(&cell, "exec");
     recorder.record_tool_call(
+        &session,
         &ToolCall {
             tool_name: ToolName::plain("nested_tool"),
             call_id: "nested".into(),
@@ -181,15 +183,7 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
             .await?,
     );
     // OpenAI identity keeps the client from removing passthrough for compatibility.
-    run_compact_task(
-        Arc::clone(&session),
-        step,
-        world_state,
-        vec![ResolvedUserInput::text(
-            "Summarize the conversation.".to_string(),
-        )],
-    )
-    .await?;
+    run_compact_task(Arc::clone(&session), step, world_state).await?;
 
     let requests = mock.requests();
     assert_eq!(
@@ -205,6 +199,7 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
     );
     for request in &requests {
         assert!(request.inputs_of_type("compaction_trigger").is_empty());
+        assert!(request.has_content_kinds(&["compaction.prompt"]));
         assert_eq!(
             request.custom_tool_call_output("exec"),
             serde_json::to_value(&expected_code_mode_output)?,
@@ -307,7 +302,7 @@ async fn extension_window_prefix_precedes_retained_turns_and_is_not_repeated() {
         }),
     );
     let retained = vec![user_message("earlier turn"), user_message("latest turn")];
-    let (replacement, snapshot) =
+    let (replacement, snapshot, _) =
         build_compaction_replacement_history(&session, &step, &world, annotated(retained.clone()))
             .await;
     let items = raw(replacement);
@@ -357,7 +352,7 @@ fn content_items_to_text_joins_non_empty_segments() {
 fn content_items_to_text_ignores_image_only_content() {
     let items = vec![ContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: "file://image.png".to_string(),
+            image_url: Arc::from("file://image.png"),
         },
         detail: Some(DEFAULT_IMAGE_DETAIL),
     }];
@@ -773,7 +768,7 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
             {"type": "input_text", "text": "</image>"},
             {"type": "input_text", "text": "first user message"},
             {"type": "input_text", "text": "<audio>"},
-            {"type": "input_audio", "audio_url": "file://audio.wav"},
+            {"type": "input_audio", "file_id": "file-audio"},
             {"type": "input_text", "text": "</audio>"}
         ],
         "internal_chat_message_metadata_passthrough": {
@@ -787,9 +782,13 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
         }
     }))
     .unwrap();
+    let mut harness_metadata = CodexHarnessMetadata::default();
+    harness_metadata
+        .file_audio_transcripts
+        .insert("file-audio".to_string(), "discarded speech".into());
     let original = ResponseItemEnvelope {
         item: original,
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(harness_metadata),
     };
     let history = compact_items(std::slice::from_ref(&original), "summary text");
 

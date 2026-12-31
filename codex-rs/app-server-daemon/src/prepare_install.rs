@@ -75,7 +75,7 @@ pub async fn update_from_cli(
             .ok()
             .map(|info| info.app_server_version),
         managed_codex_path,
-        message: "The CLI package is selected and pinned. Run `codex app-server daemon update` to return to production updates.".to_string(),
+        message: "The CLI package is selected and pinned. Run `unieai app-server daemon update` to return to production updates.".to_string(),
     }))
 }
 
@@ -141,7 +141,7 @@ async fn prepare_from_package(
     if !installed {
         anyhow::ensure!(
             backend.is_none(),
-            "stop the daemon with `codex app-server daemon stop` before repairing its package"
+            "stop the daemon with `unieai app-server daemon stop` before repairing its package"
         );
         if previous_root == root && previous_link.is_none() {
             anyhow::ensure!(
@@ -477,7 +477,7 @@ async fn prepare_from_package(
             ..daemon.clone()
         };
         selected.start_managed_backend(settings).await.context(
-            "daemon package selected but could not start; retry with `codex app-server daemon start`",
+            "daemon package selected but could not start; retry with `unieai app-server daemon start`",
         )?;
         selected.wait_until_ready().await?;
     }

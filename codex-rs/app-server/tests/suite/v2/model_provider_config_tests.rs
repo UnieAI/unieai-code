@@ -93,7 +93,7 @@ async fn create_and_patch_gateway_providers_without_changing_the_default() -> Re
             .find(|p| p["id"] == "team-gateway"),
         Some(&expected)
     );
-    assert_eq!(after["defaultProviderId"], "openai");
+    assert_eq!(after["defaultProviderId"], "unieai");
     let persisted: Value = toml::from_str(&before)?;
     assert_eq!(
         persisted["model_providers"]["team-gateway"],

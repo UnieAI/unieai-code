@@ -32,7 +32,7 @@ pub(crate) use codex_app_server_client::unieai_uac::uac_endpoint;
 pub(crate) use codex_app_server_client::unieai_uac::uac_log_path;
 #[cfg(any(windows, test))]
 pub(crate) use codex_app_server_client::unieai_uac::uac_loopback_endpoint;
-pub(crate) use codex_app_server_client::unieai_uac::uac_unavailable_warning;
+pub(crate) use codex_app_server_client::unieai_uac::uac_start_refusal;
 pub(crate) use codex_app_server_client::unieai_uac::write_engine;
 
 const UAC_MODE_FILE: &str = "mode";
@@ -114,21 +114,6 @@ pub(crate) fn write_uac_mode(codex_home: &Path, mode: UacMode) -> std::io::Resul
 /// The engine this process's session runs on, recorded once the startup
 /// connection is settled (switching engines restarts the CLI).
 static SESSION_ENGINE: std::sync::OnceLock<EngineKind> = std::sync::OnceLock::new();
-
-/// Why uac did not start this launch, shown in full at the top of the
-/// session rather than folded into the startup-issues summary: it is the
-/// one startup problem that changes which engine the user is on.
-static UAC_UNAVAILABLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-pub(crate) fn record_uac_unavailable(warning: String) {
-    if let Ok(mut slot) = UAC_UNAVAILABLE.lock() {
-        *slot = Some(warning);
-    }
-}
-
-pub(crate) fn take_uac_unavailable() -> Option<String> {
-    UAC_UNAVAILABLE.lock().ok().and_then(|mut slot| slot.take())
-}
 
 pub(crate) fn record_session_engine(engine: EngineKind) {
     let _ = SESSION_ENGINE.set(engine);

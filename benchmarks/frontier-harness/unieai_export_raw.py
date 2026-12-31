@@ -4,9 +4,9 @@
 public FrontierHarness Eval v1.0 configurations.
 
   unieai_export_raw.py --out <dir> \\
-      --run "uac-dsh0.1.6=runs/X:dsh-unieai" \\
-      --run "uac-dsh0.2.1=runs/X:dsh-unieai-fix" \\
-      --run "uac-dsh0.2.1+patches=runs/Y:dsh-unieai-fix"
+      --run "uac-rabi0.1.6=runs/X:rabi-unieai" \\
+      --run "uac-rabi0.2.1=runs/X:rabi-unieai-fix" \\
+      --run "uac-rabi0.2.1+patches=runs/Y:rabi-unieai-fix"
 
 Writes into <dir>:
   per_task.csv     one row per (harness, task): source, model, version,
@@ -54,7 +54,7 @@ def solution_lookup(trial_dir: str | None) -> bool:
     """Whether the agent fetched a benchmark repository and got a real answer back."""
     if not trial_dir:
         return False
-    stream = Path(trial_dir) / "agent" / "dsh-stream.jsonl"
+    stream = Path(trial_dir) / "agent" / "rabi-stream.jsonl"
     if not stream.exists():
         return False
     pending = set()

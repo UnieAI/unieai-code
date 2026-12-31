@@ -4,7 +4,6 @@ use crate::config::PermissionProfileSnapshot;
 use crate::context::ContextualUserFragment;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::environment_selection::TurnEnvironmentState;
 use crate::session::turn_context::TurnEnvironment;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerStack;
@@ -379,47 +378,58 @@ async fn agents_md_paths(config: &TestConfig) -> std::io::Result<Vec<PathUri>> {
     .await
 }
 
+async fn read_agents_md(
+    config: &TestConfig,
+    fs: &dyn ExecutorFileSystem,
+) -> io::Result<LoadedAgentsMd> {
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    super::read_agents_md(
+        config,
+        fs,
+        environments.local_selection().expect("local environment"),
+        config.project_doc_max_bytes,
+        /*sandbox*/ None,
+        &mut Vec::new(),
+        &mut None,
+    )
+    .await
+}
+
 fn resolved_local_environments<const N: usize>(
     environments: [(&str, AbsolutePathBuf); N],
 ) -> TurnEnvironmentSnapshot {
-    TurnEnvironmentSnapshot {
-        environments: environments
-            .into_iter()
-            .map(|(environment_id, cwd)| {
-                TurnEnvironmentState::Ready(TurnEnvironment::new(
-                    TurnEnvironmentSelection {
-                        selected_capability_roots: Default::default(),
-                        environment_id: environment_id.to_string(),
-                        cwd: PathUri::from_abs_path(&cwd),
-                        workspace_roots: Vec::new(),
-                        config: EnvironmentConfigState::Ready(EnvironmentConfig {
-                            environment_hooks: Default::default(),
-                            allow_login_shell: true,
-                            workspace_roots: Vec::new(),
-                            windows_sandbox_level: WindowsSandboxLevel::Disabled,
-                            windows_sandbox_type: codex_protocol::sandbox::SandboxType::None,
-                            use_legacy_landlock: false,
-                            permission_profile: PermissionProfileSnapshot::legacy(
-                                PermissionProfile::read_only(),
-                            ),
-                            shell_environment_policy: Default::default(),
-                            exec_policy: None,
-                            plugins: Default::default(),
-                            mcp_policy: None,
-                            network_policy: None,
-                            selected_capability_roots: Vec::new(),
-                        }),
-                    },
-                    EnvironmentConfigOrigin::Thread,
-                    Arc::new(
-                        Environment::create_for_tests(/*exec_server_url*/ None)
-                            .expect("local environment"),
+    TurnEnvironmentSnapshot::from_ready(environments.into_iter().map(|(environment_id, cwd)| {
+        TurnEnvironment::new(
+            TurnEnvironmentSelection {
+                selected_capability_roots: Default::default(),
+                environment_id: environment_id.to_string(),
+                cwd: PathUri::from_abs_path(&cwd),
+                workspace_roots: Vec::new(),
+                config: EnvironmentConfigState::Ready(EnvironmentConfig {
+                    environment_hooks: Default::default(),
+                    allow_login_shell: true,
+                    workspace_roots: Vec::new(),
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
+                    windows_sandbox_type: codex_protocol::sandbox::SandboxType::None,
+                    use_legacy_landlock: false,
+                    permission_profile: PermissionProfileSnapshot::legacy(
+                        PermissionProfile::read_only(),
                     ),
-                    /*shell*/ None,
-                ))
-            })
-            .collect(),
-    }
+                    shell_environment_policy: Default::default(),
+                    exec_policy: None,
+                    plugins: Default::default(),
+                    mcp_policy: None,
+                    network_policy: None,
+                    selected_capability_roots: Vec::new(),
+                }),
+            },
+            EnvironmentConfigOrigin::Thread,
+            Arc::new(
+                Environment::create_for_tests(/*exec_server_url*/ None).expect("local environment"),
+            ),
+            /*shell*/ None,
+        )
+    }))
 }
 
 fn project_provenance(path: AbsolutePathBuf, cwd: AbsolutePathBuf) -> InstructionProvenance {
@@ -757,19 +767,9 @@ async fn read_agents_md_loads_cwd_instructions_when_parent_markers_are_unreadabl
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let loaded = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect("unreadable parent markers should not hide cwd instructions")
-    .expect("cwd instructions");
+    let loaded = read_agents_md(&config, &fs)
+        .await
+        .expect("unreadable parent markers should not hide cwd instructions");
 
     assert_eq!(loaded.text(), "project doc");
 }
@@ -785,18 +785,7 @@ async fn read_agents_md_propagates_read_errors() {
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let err = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect_err("read error");
+    let err = read_agents_md(&config, &fs).await.expect_err("read error");
 
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
@@ -812,20 +801,11 @@ async fn read_agents_md_ignores_files_removed_after_discovery() {
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let loaded = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect("removed file is recoverable");
+    let loaded = read_agents_md(&config, &fs)
+        .await
+        .expect("removed file is recoverable");
 
-    assert_eq!(loaded, None);
+    assert_eq!(loaded, LoadedAgentsMd::default());
 }
 
 #[tokio::test]

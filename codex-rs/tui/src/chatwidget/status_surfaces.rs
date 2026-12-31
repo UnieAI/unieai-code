@@ -4,6 +4,7 @@
 //! behavior easier to review without paging through the rest of `chatwidget.rs`.
 
 use super::*;
+use crate::app_server_session::user_message_submission::same_cloud_speed;
 use crate::bottom_pane::status_line_from_segments;
 use crate::branch_summary;
 use crate::branch_summary::PullRequestLookup;
@@ -15,6 +16,7 @@ use crate::status::format_credit_micros;
 use crate::status::format_estimated_usd_micros;
 use crate::status::format_tokens_compact;
 use crate::terminal_program_status::ProgramStatus;
+use crate::terminal_program_status::ProgramStatusKind;
 use crate::thread_label::ThreadLabelStyle;
 use codex_config::ConfigLayerSource;
 use codex_config::os_host_name;
@@ -72,6 +74,28 @@ impl StatusSurfaceSelections {
     }
 }
 
+/// Keep conversation and app fields in a Dot, whose model, usage and project are unknown.
+fn visible_in_dot(item: StatusSurfacePreviewItem) -> bool {
+    use StatusSurfacePreviewItem::*;
+
+    matches!(
+        item,
+        AppName
+            | Hostname
+            | Status
+            | ThreadName
+            | ThreadTitle
+            | FiveHourLimit
+            | WeeklyLimit
+            | CodexVersion
+            | SessionId
+            | RawOutput
+            | WorkspaceHeadline
+            | Profile
+            | Provider
+    )
+}
+
 /// Cached project-root display name keyed by the cwd used for the last lookup.
 ///
 /// Terminal-title refreshes can happen very frequently, so the title path avoids
@@ -88,6 +112,12 @@ impl ChatWidget {
         let (status_line_items, invalid_status_line_items) = self.status_line_items_with_invalids();
         let (terminal_title_items, invalid_terminal_title_items) =
             self.terminal_title_items_with_invalids();
+        let mut status_line_items = status_line_items;
+        let mut terminal_title_items = terminal_title_items;
+        if self.dot_room.is_some() {
+            status_line_items.retain(|item| visible_in_dot(item.preview_item()));
+            terminal_title_items.retain(|item| item.preview_item().is_none_or(visible_in_dot));
+        }
         StatusSurfaceSelections {
             status_line_items,
             invalid_status_line_items,
@@ -211,7 +241,9 @@ impl ChatWidget {
             if !line.line.spans.is_empty() {
                 line.line.spans.push(ratatui::text::Span::raw(" · ").dim());
             }
-            line.line.spans.push(ratatui::text::Span::raw(remote).cyan());
+            line.line
+                .spans
+                .push(ratatui::text::Span::raw(remote).cyan());
         }
         self.set_status_line(line.map(Into::into));
     }
@@ -238,7 +270,8 @@ impl ChatWidget {
     /// Animated titles record their next refresh for the foreground loop, independently
     /// of full TUI redraws.
     fn refresh_terminal_title_from_selections(&mut self, selections: &StatusSurfaceSelections) {
-        if self.app_event_tx.voice_only.load(Ordering::Relaxed) {
+        if !self.app_event_tx.view_focused() || self.app_event_tx.voice_only.load(Ordering::Relaxed)
+        {
             return;
         }
         self.last_terminal_title_requires_action =
@@ -305,8 +338,12 @@ impl ChatWidget {
         self.refresh_terminal_title_from_selections(&selections);
     }
 
+    fn has_actionable_question(&self) -> bool {
+        self.bottom_pane.has_pending_questions() && self.can_show_question_editor()
+    }
+
     fn terminal_title_requires_action(&self) -> bool {
-        self.bottom_pane.terminal_title_requires_action()
+        self.has_actionable_question() || self.bottom_pane.terminal_title_requires_action()
     }
 
     /// Reports the displayed thread's actual state independently of terminal
@@ -314,6 +351,8 @@ impl ChatWidget {
     pub(crate) fn desired_program_status(&self) -> ProgramStatus {
         if let Some(kind) = self.bottom_pane.program_status_blocked_kind() {
             ProgramStatus::Blocked(kind)
+        } else if !self.bottom_pane.is_task_running() && self.has_actionable_question() {
+            ProgramStatus::Blocked(ProgramStatusKind::Question)
         } else if self.is_user_turn_pending_or_running()
             || (self.status_state.program_status_after_turn == ProgramStatus::Done
                 && self
@@ -500,8 +539,38 @@ impl ChatWidget {
         &self.current_cwd
     }
 
+    /// The thread's single server-local environment. The server itself may be remote.
+    pub(crate) fn server_local_workspace(&self) -> Option<PathUri> {
+        self.default_environment_cwd
+            .as_ref()
+            .filter(|cwd| cwd.is_server_local)?
+            .path
+            .to_inferred_path_uri()
+    }
+
+    pub(crate) fn has_preview_workspace(&self) -> bool {
+        // A Cloud reply can identify its own computer even after the chat moved.
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            return true;
+        }
+        self.server_local_workspace().is_some_and(|path| {
+            path.infer_path_convention().is_some_and(|style| {
+                style == codex_utils_path_uri::PathConvention::Posix
+                    || style == codex_utils_path_uri::PathConvention::native()
+            })
+        })
+    }
+
     pub(crate) fn session_workspace_roots(&self) -> &[PathUri] {
         &self.current_workspace_roots
+    }
+
+    pub(crate) fn fork_parent_permissions(&self) -> Option<ConfirmedPermissions> {
+        let mut parent = self.confirmed_permissions.as_deref()?.clone();
+        // The display snapshot can describe a foreign executor. Only the app server's
+        // own roots can be sent back as native thread/fork paths.
+        parent.roots.clone_from(&self.current_workspace_roots);
+        Some(parent)
     }
 
     pub(super) fn status_line_workspace_cwd(&self) -> PathBuf {
@@ -793,7 +862,7 @@ impl ChatWidget {
     /// git metadata.
     pub(super) fn status_line_value_for_item(&mut self, item: StatusLineItem) -> Option<String> {
         match item {
-            StatusLineItem::ModelName => Some(self.status_model_display_name().to_string()),
+            StatusLineItem::ModelName => Some(self.status_model_display_name()),
             StatusLineItem::ModelWithReasoning => {
                 let service_tier = self.processing_tier_display_name().map(str::to_lowercase);
                 Some(self.model_with_reasoning_display_name(service_tier.as_deref()))
@@ -901,13 +970,14 @@ impl ChatWidget {
                     .unwrap_or("Standard")
                     .to_string(),
             ),
-            StatusLineItem::Daybreak => Some(
-                if self.daybreak_enabled && !self.side_conversation_active() {
+            StatusLineItem::Daybreak => {
+                let (model, _) = self.selected_model_and_effort();
+                Some(if self.daybreak_enabled_for_model(&model) {
                     "Daybreak on".to_string()
                 } else {
                     "Daybreak off".to_string()
-                },
-            ),
+                })
+            }
             StatusLineItem::RawOutput => self.raw_output_mode().then(|| "raw output".to_string()),
             StatusLineItem::ThreadName => {
                 self.status_surface_thread_label(/*fallback*/ None, /*max_chars*/ None)
@@ -1036,7 +1106,7 @@ impl ChatWidget {
                 self.status_line_value_for_item(StatusLineItem::Daybreak)
             }
             TerminalTitleItem::Model => Some(Self::truncate_terminal_title_part(
-                self.status_model_display_name().to_string(),
+                self.status_model_display_name(),
                 /*max_chars*/ 32,
             )),
             TerminalTitleItem::ModelWithReasoning => Some(Self::truncate_terminal_title_part(
@@ -1051,14 +1121,12 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn status_model_display_name(&self) -> &str {
-        self.cloud_picker_selection.as_ref().map_or_else(
-            || self.model_display_name(),
-            |selection| self.model_catalog.display_name(&selection.model),
-        )
+    fn status_model_display_name(&self) -> String {
+        let (model, _) = self.selected_model_and_effort();
+        self.model_display_name_for(&model).to_owned()
     }
 
-    pub(super) fn status_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
+    pub(super) fn accepted_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
         self.cloud_picker_selection.as_ref().map_or_else(
             || self.effective_reasoning_effort(),
             |selection| selection.effort.clone(),
@@ -1066,14 +1134,16 @@ impl ChatWidget {
     }
 
     fn reasoning_display_name(&self) -> String {
-        let effort = self.status_reasoning_effort();
+        let (_, effort) = self.selected_model_and_effort();
         Self::status_line_reasoning_effort_label(effort.as_ref())
     }
 
     fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
-        let model = self.status_model_display_name();
-        let label = self.reasoning_display_name();
+        let (selected, effort) = self.selected_model_and_effort();
+        let model = self.model_display_name_for(&selected);
+        let label = Self::status_line_reasoning_effort_label(effort.as_ref());
         let service_tier_label = service_tier
+            .filter(|_| selected == self.accepted_model())
             .map(|tier| format!(" {tier}"))
             .unwrap_or_default();
         format!("{model} {label}{service_tier_label}")
@@ -1081,11 +1151,20 @@ impl ChatWidget {
 
     pub(super) fn processing_tier_display_name(&self) -> Option<&str> {
         let id = self.current_service_tier()?;
+        let model = self.accepted_model();
         self.model_catalog
             .models()
             .iter()
-            .find(|preset| preset.model == self.selected_model())
-            .and_then(|preset| preset.service_tiers.iter().find(|tier| tier.id == id))
+            .find(|preset| preset.model == model)
+            .and_then(|preset| {
+                preset.service_tiers.iter().find(|tier| {
+                    if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+                        same_cloud_speed(&tier.id, id)
+                    } else {
+                        tier.id == id
+                    }
+                })
+            })
             .map(|tier| tier.name.as_str())
             .or_else(|| {
                 (id == ServiceTier::Flex.request_value()

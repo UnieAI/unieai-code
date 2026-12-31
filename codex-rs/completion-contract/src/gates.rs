@@ -134,10 +134,7 @@ pub fn deterministic_gates(workspace: &Path) -> Vec<String> {
         let imp = Command::new("python3")
             .args(["-c", &format!("import {module}")])
             .current_dir(workspace)
-            .env(
-                "PYTHONPATH",
-                format!("{0}/src:{0}", workspace.display()),
-            )
+            .env("PYTHONPATH", format!("{0}/src:{0}", workspace.display()))
             .output();
         if let Ok(o) = imp {
             if !o.status.success() {
@@ -185,9 +182,12 @@ pub fn static_diff_checks(workspace: &Path, task: &str) -> Vec<String> {
     // 2. `assert` used for validation where the task names an exception type.
     let task_lower = task.to_ascii_lowercase();
     let wants_exception = task_lower.contains("valueerror") || task_lower.contains("typeerror");
-    let added_assert = diff_text
-        .lines()
-        .any(|l| l.starts_with('+') && l.trim_start_matches('+').trim_start().starts_with("assert "));
+    let added_assert = diff_text.lines().any(|l| {
+        l.starts_with('+')
+            && l.trim_start_matches('+')
+                .trim_start()
+                .starts_with("assert ")
+    });
     if wants_exception && added_assert {
         out.push(
             "The task names an exception type, but the diff validates with `assert`. \

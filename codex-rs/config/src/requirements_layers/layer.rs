@@ -27,6 +27,10 @@ pub struct RequirementsLayerEntry {
 }
 
 impl RequirementsLayerEntry {
+    pub fn is_enterprise_managed(&self) -> bool {
+        matches!(self.source, RequirementSource::EnterpriseManaged { .. })
+    }
+
     pub fn from_toml(source: RequirementSource, contents: impl Into<String>) -> Self {
         Self {
             source,
@@ -248,6 +252,7 @@ impl ComposableRequirementsLayer {
             regular_toml,
             domain_fields: DomainMergedRequirementsFields {
                 gateway: requirements.gateway,
+                allowed_model_providers: requirements.allowed_model_providers,
                 rules: requirements.rules,
                 hooks: requirements.hooks,
                 permissions: requirements.permissions,
@@ -261,6 +266,7 @@ impl ComposableRequirementsLayer {
 #[derive(Clone, Debug)]
 pub(super) struct DomainMergedRequirementsFields {
     pub(super) gateway: Option<Box<crate::GatewayRequirementsToml>>,
+    pub(super) allowed_model_providers: Option<Vec<String>>,
     pub(super) rules: Option<RequirementsExecPolicyToml>,
     pub(super) hooks: Option<ManagedHooksRequirementsToml>,
     pub(super) permissions: Option<crate::config_requirements::PermissionsRequirementsToml>,

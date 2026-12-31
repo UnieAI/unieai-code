@@ -263,17 +263,17 @@ test("a billing refusal is not retried; other request failures go on to llm-retr
     },
     { socket: join(mkdtempSync(join(tmpdir(), "ctl-")), "c.sock") },
   );
-  assert.deepEqual(options["agent/request-error"], { prepend: true }, "ahead of llm-retry");
+  assert.deepEqual(options["agent/request-finish"], { prepend: true }, "ahead of llm-retry");
   let delegated = 0;
   const next = async () => {
     delegated += 1;
     return { kind: "retry" };
   };
-  const billing = { failure: { code: "RATE_LIMIT", message: '429 {"error":{"code":"plan_limit_reached","window":"week"}}' } };
-  assert.equal(await handlers["agent/request-error"](billing, next), undefined);
+  const billing = { reason: { kind: "error", failure: { code: "RATE_LIMIT", message: '429 {"error":{"code":"plan_limit_reached","window":"week"}}' } } };
+  assert.equal(await handlers["agent/request-finish"](billing, next), undefined);
   assert.equal(delegated, 0);
-  const transient = { failure: { code: "RATE_LIMIT", message: "429 Too Many Requests" } };
-  assert.deepEqual(await handlers["agent/request-error"](transient, next), { kind: "retry" });
+  const transient = { reason: { kind: "error", failure: { code: "RATE_LIMIT", message: "429 Too Many Requests" } } };
+  assert.deepEqual(await handlers["agent/request-finish"](transient, next), { kind: "retry" });
   assert.equal(delegated, 1);
   handlers.dispose();
 });
