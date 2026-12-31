@@ -35,7 +35,7 @@ import { pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-exec-notify";
-export const inject = ["systemPrompt"];
+export const inject = ["systemPrompt", "agents"];
 
 export const DEFAULTS = Object.freeze({
   noticeOutputTokens: 2_000,
@@ -130,7 +130,26 @@ export function apply(ctx, rawConfig = {}) {
     return texts;
   };
 
+  /** Whether `agent` is still the live registry entry for its id. */
+  const isLive = (agent) => {
+    if (!agent) return false;
+    // `agents` is injected, so the registry exists wherever this plugin runs;
+    // a missing one means it is going away: deliver nothing rather than risk
+    // appending to a session that no longer has a store.
+    const registry = ctx.agents;
+    if (!registry?.get) return false;
+    try {
+      return registry.get(agent.id) === agent;
+    } catch {
+      return false;
+    }
+  };
+
   const deliver = (agent, texts) => {
+    // The agent may be disposed while the exit is in flight; appending to its
+    // session then throws `cannot append outside a SessionStore` and takes
+    // rabi down with it. An agent that is no longer live has no one to tell.
+    if (!isLive(agent)) return;
     const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
     const notice = pluginNotice(name, MESSAGES.finished(texts), summary);
     if (agent.status === "idle" && idleDelivery === "wakeup") agent.followup(notice);
@@ -139,14 +158,17 @@ export function apply(ctx, rawConfig = {}) {
 
   const unsubscribe = onBackground((agent, handle) => {
     if (disposed) return;
-    void handle.whenExited(Infinity, lifetime.signal).then(async (exited) => {
-      // A poll in flight reports the exit itself; the stop hold takes its own.
-      if (!exited || disposed || handle.interrupted || holding.has(agent)) return;
-      const texts = await finish([handle]);
-      if (texts.length === 0 || disposed) return;
-      ctx.logger?.info?.(`${name}: session ${handle.id} finished; notifying`);
-      deliver(agent, texts);
-    });
+    void handle
+      .whenExited(Infinity, lifetime.signal)
+      .then(async (exited) => {
+        // A poll in flight reports the exit itself; the stop hold takes its own.
+        if (!exited || disposed || handle.interrupted || holding.has(agent)) return;
+        const texts = await finish([handle]);
+        if (texts.length === 0 || disposed) return;
+        ctx.logger?.info?.(`${name}: session ${handle.id} finished; notifying`);
+        deliver(agent, texts);
+      })
+      .catch((error) => ctx.logger?.warn?.(`${name}: could not notify the exit of session ${handle.id}: ${error?.message ?? error}`));
   });
   if (typeof ctx.effect === "function") {
     ctx.effect(
@@ -198,15 +220,18 @@ export function apply(ctx, rawConfig = {}) {
         return;
       }
       const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
+      if (!isLive(agent)) return;
       agent.steer(pluginNotice(name, MESSAGES.finishedAtStop(texts), summary));
     } finally {
       holding.delete(agent);
       // Exits that landed while the stop was held but were not waited on.
       const late = backgroundSessions(agent).filter((handle) => !handle.running && !handle.interrupted);
       if (late.length > 0 && !disposed) {
-        void finish(late).then((texts) => {
-          if (texts.length > 0) deliver(agent, texts);
-        });
+        void finish(late)
+          .then((texts) => {
+            if (texts.length > 0) deliver(agent, texts);
+          })
+          .catch((error) => ctx.logger?.warn?.(`${name}: could not notify the late exits: ${error?.message ?? error}`));
       }
     }
   });
