@@ -721,6 +721,16 @@ export function renderPatch({
     "- id: tool-fs",
     "  config:",
     "    readMaxBytes: 65536",
+    // unieai-apply-patch is the `apply_patch` tool; two of one name keep
+    // every file tool from loading.
+    "    applyPatch: false",
+    // Titles and other helper requests run on the conversation's own model:
+    // the harness would otherwise look for a DeepSeek one first.
+    ...["session-title", "timeline-report", "translation"].flatMap((slot) => [
+      `- id: auxiliary-model-${slot}`,
+      "  config:",
+      "    model: primary",
+    ]),
     "- id: tool-jobs",
     "  config:",
     "    waitTimeoutMs: 60000",

@@ -245,7 +245,8 @@ export function createHandlers({
   const requireSandbox = (params, thread = null) => {
     const sandbox = requestedPermissions(params).sandbox ?? thread?.permissions?.sandbox ?? SANDBOX_NAMES[sandboxMode];
     const problem = sandboxProblem(sandbox === "danger-full-access");
-    if (problem) throw new RpcError(RPC.INVALID_REQUEST, problem);
+    // On its own lines: clients put their own words before and after it.
+    if (problem) throw new RpcError(RPC.INVALID_REQUEST, `\n\n${problem}\n`);
   };
   // Thread state lives here, not in the Rust process: its ThreadStateManager
   // keeps threads in an in-process HashMap, so a thread created there is not
