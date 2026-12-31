@@ -2221,12 +2221,14 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        audience: Audience::General,
         id: Feature::SessionMesh,
         key: "session_mesh",
         stage: Stage::Stable,
         default_enabled: true,
     },
     FeatureSpec {
+        audience: Audience::General,
         id: Feature::SessionMeshTasks,
         key: "session_mesh_tasks",
         stage: Stage::UnderDevelopment,

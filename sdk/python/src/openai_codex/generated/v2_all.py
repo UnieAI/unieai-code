@@ -7665,6 +7665,13 @@ class ToolRequestUserInputQuestion(BaseModel):
     id: str
     is_other: Annotated[bool | None, Field(alias="isOther")] = False
     is_secret: Annotated[bool | None, Field(alias="isSecret")] = False
+    multi_select: Annotated[
+        bool | None,
+        Field(
+            alias="multiSelect",
+            description="When true, the user may pick any number of `options` and every picked label is returned in the answer; otherwise at most one is picked.",
+        ),
+    ] = None
     options: list[ToolRequestUserInputOption] | None = None
     question: str
 
