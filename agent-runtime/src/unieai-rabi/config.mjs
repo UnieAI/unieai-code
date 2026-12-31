@@ -704,6 +704,9 @@ export function renderPatch({
     "    retainTail: true",
     "    retainRatio: 0.15",
     "    maxTokens: 16384",
+    // The least room a summary needs. At rabi's 16384 a 32k window never has
+    // it, and compaction would be off for that model.
+    "    minSummaryTokens: 4096",
     "    maxOverflowRetries: 2",
     // Codex keeps ~10k tokens of a tool result. The spill preview keeps head
     // and tail and the full text stays readable. rabi's key is
@@ -748,15 +751,13 @@ export function renderPatch({
     "    maxDepth: 1",
     "    maxActiveSubagents: 8",
   );
-  // Full-text search over earlier sessions of this workspace. rabi-base mounts
-  // the sqlite query index with `openAt: never` (the web sidebar then matches
-  // titles only) and the ACP profile ships no model-facing session tools.
-  // `first-search` builds a throwaway index from the persisted sessions when
-  // the agent first asks, so nothing extra has to be kept tidy on disk.
+  // Search over earlier sessions: rabi-base mounts the index without filling
+  // it, and the ACP profile ships no model-facing session tools (inserted
+  // below).
   if (mode !== "minimal") {
-    // A patch row replaces the whole config object, so restate `path` (the
-    // row's only required key).
-    lines.push("- id: session-query-sqlite", "  config:", "    path: ':memory:'", "    openAt: first-search");
+    // Index past sessions soon after start, and let a search wait for it: the
+    // model asks once and takes "no matches" for the answer.
+    lines.push("- id: session-search-sqlite", "  config:", "    warmup: true", "    queryWaitMs: 10000");
   }
   // rabi's web_search needs a DeepSeek key uac does not have. unieai-web-search
   // replaces it (and owns this row); without that plugin, just turn it off.
@@ -838,8 +839,8 @@ export function renderPatch({
     inserts.push("    - id: unieai-artifacts", `      name: ${q(artifactsUrl)}`, "      config:", `        home: ${q(home)}`);
   }
   // Reading earlier sessions: what `rabi-experimental-session-search` bundles,
-  // spelled out so it shares the index opened above instead of mounting a
-  // second one in an isolated scope.
+  // spelled out since the ACP profile
+  // has no bundle of its own for it.
   if (mode !== "minimal") {
     inserts.push("    - id: tool-session-query", "      name: '@unieai/rabi-tool-session-query'");
   }

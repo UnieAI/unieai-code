@@ -226,7 +226,7 @@ test("the uac patch: compaction is ratio-led and tool search is loaded unless tu
   const patch = renderPatch({ defaultModel: "A", plugins: [], persona: false, toolSearch: {} });
   const block = /- id: compaction-basic\n {2}config:\n((?: {4}.+\n)+)/.exec(patch)?.[1] ?? "";
   const config = Object.fromEntries(block.trim().split("\n").map((line) => line.trim().split(": ")).map(([k, v]) => [k, v === "true" ? true : Number(v)]));
-  assert.deepEqual(config, { thresholdRatio: 0.75, headroomTokens: 8192, retainTail: true, retainRatio: 0.15, maxTokens: 16384, maxOverflowRetries: 2 });
+  assert.deepEqual(config, { thresholdRatio: 0.75, headroomTokens: 8192, retainTail: true, retainRatio: 0.15, maxTokens: 16384, minSummaryTokens: 4096, maxOverflowRetries: 2 });
   // rabi-compaction-basic's trigger: floor(min(W x ratio, W - reserved - headroom)).
   const trigger = (window) => Math.floor(Math.min(window * config.thresholdRatio, window - 0 - config.headroomTokens));
   assert.equal(trigger(131072), 98304);

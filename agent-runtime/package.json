@@ -16,8 +16,8 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "dependencies": {
-    "@unieai/rabi": "0.2.2-rc.5",
-    "@unieai/rabi-llm": "0.2.2-rc.5",
+    "@unieai/rabi": "0.4.0-rc.2",
+    "@unieai/rabi-llm": "0.4.0-rc.2",
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0"

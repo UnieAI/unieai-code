@@ -54,6 +54,8 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 - **關掉終端機後，Remote Control 繼續運作。** 開著 Remote Control 時 server 會留著，重新
   啟動後同一個帳號會自動恢復；用
   `unieai remote-control stop` 結束。
+- **Rabi Harness 升級到 0.4.0-rc.2。** 既有對話照常接續。Rabi 已移除 `ralph` 與
+  `workflow` 工具，長時間工作請改用 `/goal`。對話標題等輔助請求固定使用目前的模型。
 - **需要 Node.js 24.22.3 以上（24.x），或 26.13.1 以上。** 版本不符時 `unieai` 會說明
   怎麼升級，並直接停止，不會啟動。Node 22 不再支援。
 - **環境沒設定好就不啟動，並說明怎麼設定。** Linux 沒有可用的沙盒（bubblewrap 或
