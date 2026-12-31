@@ -143,7 +143,9 @@ async fn cloud_task_reads_require_both_a_device_selection_and_a_retained_message
                 .await
         );
         if mode == ThreadHistoryMode::Paginated {
-            server.revert_thread(caller, turn.into()).await?;
+            server
+                .revert_thread(caller, turn.into(), /*restore_files*/ false)
+                .await?;
             assert!(!restored.retained(&mut server, caller, target).await);
         } else {
             // A fork really does copy the structured mention and its client ID.

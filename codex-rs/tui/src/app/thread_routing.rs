@@ -1517,8 +1517,7 @@ impl App {
             _ => false,
         };
         let was_running = self
-            .threads
-            .agent_navigation
+            .agents()
             .get(&thread_id)
             .is_some_and(|entry| entry.is_running);
         // Fallback for `turn_stopped`, which needs the cached active turn id that
