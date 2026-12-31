@@ -1349,7 +1349,7 @@ impl App {
                 }
                 Err(err) => self
                     .chat_widget
-                    .add_error_message(format!("/remote-control failed: {err}")),
+                    .add_error_message(format!("/remote-control: {err}")),
             },
             AppEvent::RemoteViewersChanged => self.chat_widget.refresh_status_line(),
             AppEvent::OpenTasks => self.open_tasks(),

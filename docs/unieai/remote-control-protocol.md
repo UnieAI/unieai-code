@@ -68,6 +68,19 @@ The host resolves the relay base from, in order: the `--relay` flag of
 `unieai remote-control start`, `UNIEAI_REMOTE_RELAY_URL`,
 `$CODEX_HOME/remote-control/settings.json` (`relayUrl`), then the default.
 
+A relay that is not in service answers `host/register` with an error code the
+host explains to the user, and does not retry:
+
+| Answer | Meaning |
+|---|---|
+| `404` `feature_disabled` | The deployment has not turned Remote Control on |
+| `503` `relay_unavailable` | It is turned on, but the relay is not set up |
+| `404` without a code | No relay at that URL |
+
+When the first registration fails for another reason (network, `5xx`), `start`
+reports it at once instead of waiting; only a link that was already on keeps
+retrying.
+
 ### 2.1 Streams (down)
 
 `GET <relay>/host/stream` and `GET <relay>/client/stream` answer

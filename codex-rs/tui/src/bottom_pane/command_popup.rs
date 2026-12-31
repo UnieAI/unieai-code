@@ -806,7 +806,6 @@ mod tests {
                     uac_engine: true,
                     no_openai_services: true,
                     feedback_to_openai: true,
-                    no_remote_relay: true,
                 },
                 ..CommandPopupFlags::default()
             },

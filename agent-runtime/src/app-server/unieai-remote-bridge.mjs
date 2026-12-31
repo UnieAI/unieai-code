@@ -195,6 +195,35 @@ export function hostCredential(codexHome) {
 }
 
 /**
+ * Why the relay did not register this computer, said so the user knows whose
+ * move it is. `permanent` stops the retries: asking again changes nothing
+ * until someone turns the relay on, fixes the URL or signs in.
+ */
+export function relayRefusal({ relayUrl, status, error = null }) {
+  const { host } = new URL(relayUrl);
+  const refusal = (message, permanent = true) => Object.assign(new Error(message), { permanent });
+  if (error?.code === "feature_disabled") {
+    return refusal(
+      `Remote Control is not turned on at ${host} yet. This computer is set up correctly; ask the ${host} administrator to turn on Remote Control, then try again.\n`
+        + `${host} 還沒開通遠端控制。這台電腦的設定沒有問題；請 ${host} 的管理員開通後再試一次。`,
+    );
+  }
+  if (error?.code === "relay_unavailable") {
+    return refusal(
+      `Remote Control is turned on at ${host}, but its relay is not set up yet. This computer is set up correctly; ask the ${host} administrator to finish the setup, then try again.\n`
+        + `${host} 已開通遠端控制，但中繼還沒設定完成。這台電腦的設定沒有問題；請 ${host} 的管理員完成設定後再試一次。`,
+    );
+  }
+  if (status === 404) {
+    return refusal(
+      `no Remote Control relay at ${relayUrl} (it answered 404): check the relay URL.\n`
+        + `${relayUrl} 沒有遠端控制中繼（回應 404），請確認網址。`,
+    );
+  }
+  return refusal(error?.message || `the relay answered ${status}`, status === 401 || status === 403);
+}
+
+/**
  * Where the relay is (§2): an explicit choice, then UNIEAI_REMOTE_RELAY_URL,
  * then settings.json, then Ava.
  */
@@ -277,18 +306,24 @@ export function createRemoteBridge({
       connected: false,
       stopped: false,
       error: null,
+      waiting: [],
+      retryNow: null,
       abort: null,
       outbox: [],
       sending: false,
-      ready: null,
     };
-    let resolveReady;
-    let rejectReady;
-    state.ready = new Promise((resolve, reject) => {
-      resolveReady = resolve;
-      rejectReady = reject;
-    });
-    state.ready.catch(() => {});
+    const settle = (how, value) => {
+      for (const waiter of state.waiting.splice(0)) waiter[how](value);
+    };
+    // The registration, or why the attempt under way failed. The link itself
+    // keeps retrying; someone waiting at the prompt needs the answer now, so a
+    // pause between attempts ends.
+    state.registered = () => {
+      if (state.registration) return Promise.resolve(state.registration);
+      const answer = new Promise((resolve, reject) => state.waiting.push({ resolve, reject }));
+      state.retryNow?.();
+      return answer;
+    };
 
     const register = async () => {
       const credential = hostCredential(codexHome);
@@ -306,20 +341,7 @@ export function createRemoteBridge({
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        // A 404 here means nothing serves Remote Control at that URL (UnieAI's
-        // hosted relay before it goes live, or a mistyped --relay). Retrying
-        // would leave /remote-control waiting with no link and no error.
-        if (response.status === 404) {
-          const hint = relayUrl === DEFAULT_RELAY_URL
-            ? "UnieAI's hosted relay is not available yet; use `unieai remote-control start --relay <URL>` or set UNIEAI_REMOTE_RELAY_URL to a relay you run."
-            : "check the relay URL.";
-          throw Object.assign(
-            new Error(`no Remote Control relay at ${relayUrl} (it answered 404): ${hint}`),
-            { permanent: true },
-          );
-        }
-        const message = body?.error?.message || `the relay answered ${response.status}`;
-        throw Object.assign(new Error(message), { permanent: response.status === 401 || response.status === 403 });
+        throw relayRefusal({ relayUrl, status: response.status, error: body?.error });
       }
       const registration = await response.json();
       if (!registration?.roomId || !registration?.hostSession) throw new Error("the relay's registration answer is incomplete");
@@ -369,7 +391,7 @@ export function createRemoteBridge({
           if (!state.registration) {
             state.registration = await register();
             state.error = null;
-            resolveReady(state.registration);
+            settle("resolve", state.registration);
           }
           const abort = new AbortController();
           state.abort = abort;
@@ -400,9 +422,9 @@ export function createRemoteBridge({
         } catch (error) {
           if (state.stopped) return;
           state.error = error.message;
+          if (!state.registration) settle("reject", error);
           if (error.permanent) {
             log(`[remote] ${error.message}`);
-            rejectReady(error);
             state.stopped = true;
             onStopped();
             return;
@@ -415,7 +437,11 @@ export function createRemoteBridge({
         if (state.stopped) return;
         if (openedAt !== null && now() - openedAt > 60_000) delay = 1000;
         const jitter = delay * (0.8 + Math.random() * 0.4);
-        await new Promise((resolve) => setTimeout(resolve, jitter).unref?.());
+        await new Promise((resolve) => {
+          state.retryNow = resolve;
+          setTimeout(resolve, jitter).unref?.();
+        });
+        state.retryNow = null;
         delay = Math.min(delay * 2, BACKOFF_MAX_MS);
       }
     };
@@ -423,8 +449,8 @@ export function createRemoteBridge({
     /** `unregister: false` leaves the room to whichever server serves it next. */
     state.stop = async ({ unregister = true } = {}) => {
       state.stopped = true;
+      settle("reject", new Error("Remote Control was stopped"));
       state.abort?.abort();
-      rejectReady(new Error("stopped"));
       if (unregister && state.registration) {
         await fetchImpl(`${relayUrl}/host/unregister`, {
           method: "POST",
@@ -778,8 +804,19 @@ export function createRemoteBridge({
       if (link && (link.stopped || link.relayUrl !== relay)) {
         await end();
       }
+      const fresh = !link;
       if (!link) link = startLink({ relayUrl: relay, webUrl });
-      const registration = await link.ready;
+      const current = link;
+      let registration;
+      try {
+        registration = await current.registered();
+      } catch (error) {
+        // Not on yet, so nothing goes on retrying behind the error. A link
+        // that was already on keeps trying.
+        if (fresh && link === current) await end();
+        if (error.permanent) throw error;
+        throw new Error(`could not connect to the Remote Control relay at ${relay} (${error.cause?.code ?? error.cause?.message ?? error.message}).\n無法連上遠端控制中繼 ${relay}，請確認網路後再試一次。`);
+      }
       store.saveState({ enabled: true, relayUrl: relay, webUrl, identity: identity() });
       const key = store.hostKey();
       pairing = { psk: randomBytes(32), expiresAt: now() + PAIRING_TTL_MS };

@@ -132,14 +132,15 @@ pub(crate) fn assumed_coming_soon_context() -> crate::slash_command::ComingSoonC
         uac_engine: session_is_uac(),
         no_openai_services: true,
         feedback_to_openai: true,
-        no_remote_relay: true,
     }
 }
 
 /// Slash commands only the uac engine serves: `/context` (rabi measures the
-/// context). Hidden from the popup on codex; dispatch says why when typed.
+/// context) and `/remote-control` (its server runs the bridge). Hidden from the
+/// popup on codex; dispatch says why when typed.
 pub(crate) fn only_uac_serves(command: crate::slash_command::SlashCommand) -> bool {
-    !session_is_uac() && command == crate::slash_command::SlashCommand::Context
+    use crate::slash_command::SlashCommand;
+    !session_is_uac() && matches!(command, SlashCommand::Context | SlashCommand::RemoteControl)
 }
 
 /// Whether images reach the model whatever its own modalities: uac passes
