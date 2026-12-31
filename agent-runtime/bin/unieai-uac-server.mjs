@@ -14,7 +14,9 @@
  * Environment:
  *   UNIEAI_RABI_BIN    rabi's bin.js or executable (default: the pinned
  *                      @unieai/rabi dependency, then `rabi` on PATH)
- *   UNIEAI_RABI_PATCH  extra cordis patch for rabi (default: generated)
+ *   UNIEAI_RABI_PATCH  extra cordis patch layer for rabi (applied after the
+ *                      patch generated per this server's control socket
+ *                      under the rabi home)
  *   UNIEAI_MODEL       default model (default: config.toml `model`)
  *   UNIEAI_SANDBOX     read-only | workspace-write | danger-full-access
  *   RABI_HOME          rabi's home (default: $CODEX_HOME/uac/rabi-home)
@@ -52,7 +54,7 @@ import { acpMcpServers, attachOAuthTokens, sessionMcpServers, storedOAuthAccessT
 import { codexTokenSource, createMcpAuthProxy } from "../src/unieai-rabi/unieai-mcp-auth-proxy.mjs";
 import { agentFailureReason } from "../src/unieai-rabi/acp-client.mjs";
 import { createOneShotEngine, createOneShotModel } from "../src/unieai-rabi/unieai-oneshot.mjs";
-import { claimServer } from "../src/unieai-rabi/unieai-server-lock.mjs";
+import { claimServer, controlSocketPid } from "../src/unieai-rabi/unieai-server-lock.mjs";
 import { IS_WINDOWS, nodeSocketEndpoint } from "../src/app-server/unieai-local-endpoint.mjs";
 import { adoptLegacyEnv } from "../src/unieai-rabi/rabi-legacy.mjs";
 
@@ -118,10 +120,10 @@ process.once("exit", claimed.release);
 const controlSocketPathFor = (mode) =>
   appSocket.replace(/(\.sock)?$/, mode === "standard" ? `.${process.pid}.rabi.sock` : `.${process.pid}.${mode}.rabi.sock`);
 const controlSocketFor = (mode) => nodeSocketEndpoint(controlSocketPathFor(mode));
-removeStaleControlSockets(dirname(appSocket));
+removeStaleControlSockets(dirname(appSocket), appSocket);
 
-/** Control sockets of uac servers that are no longer running. */
-function removeStaleControlSockets(dir) {
+/** Control sockets of uac servers at `appSocket` that are no longer running. */
+function removeStaleControlSockets(dir, socket) {
   let names = [];
   try {
     names = readdirSync(dir);
@@ -129,7 +131,7 @@ function removeStaleControlSockets(dir) {
     return;
   }
   for (const name of names) {
-    const pid = Number(/^app-server\.(\d+)\..*rabi\.sock$/.exec(name)?.[1]);
+    const pid = controlSocketPid(name, socket);
     if (!pid || pid === process.pid) continue;
     try {
       process.kill(pid, 0);

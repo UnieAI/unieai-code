@@ -994,3 +994,58 @@ test("an approval card shows the line to run, not the call's JSON", () => {
   assert.match(mcp, /"db": "x"/);
   assert.equal(approvalDetail("ping", {}, {}), "ping");
 });
+
+test("each uac server writes its own patch, named by its control socket", async () => {
+  // Two servers can share one rabi home (same ~/.unieai, two app-server
+  // sockets); a shared uac.patch.yml let the later server overwrite the
+  // earlier one's control socket, so a restarted rabi listened somewhere
+  // nobody dialed and every turn/steer hung on ECONNREFUSED.
+  const { patchName } = await import("./config.mjs");
+  const a = patchName("/Users/pascal/.unieai/uac/app-server.64846.rabi.sock");
+  const b = patchName("/Users/pascal/unieai/starhop-scratch/uac-games.62073.rabi.sock");
+  assert.equal(a, "uac.app-server.64846.rabi.patch.yml");
+  assert.equal(b, "uac.uac-games.62073.rabi.patch.yml");
+  assert.notEqual(a, b);
+  assert.equal(patchName(null), "uac.patch.yml");
+  assert.equal(patchName("/x/app-server.5.rabi.sock", "minimal"), "uac.app-server.5.rabi.minimal.patch.yml");
+  // A Windows named pipe is not a path.
+  assert.equal(patchName("\\\\.\\pipe\\unieai-abc123"), "uac.unieai-abc123.patch.yml");
+  assert.doesNotMatch(patchName("\\\\.\\pipe\\unieai-abc123"), /[\\/]/);
+});
+
+test("UNIEAI_RABI_PATCH is an extra layer over the generated patch", async () => {
+  const { rabiCommand } = await import("./config.mjs");
+  const env = { UNIEAI_RABI_BIN: "/usr/local/bin/rabi", UNIEAI_RABI_PATCH: "/tmp/extra.yml" };
+  const { args } = rabiCommand(env, { patch: "/home/uac.app-server.1.rabi.patch.yml" });
+  // `--patch` is repeatable and later layers win: the user's overlay comes last.
+  assert.deepEqual(args, ["--profile", "acp", "--patch", "/home/uac.app-server.1.rabi.patch.yml", "--patch", "/tmp/extra.yml"]);
+  assert.deepEqual(rabiCommand(env).args, ["--profile", "acp", "--patch", "/tmp/extra.yml"], "without a generated patch the user's is the only one");
+  assert.deepEqual(rabiCommand({ UNIEAI_RABI_BIN: "/usr/local/bin/rabi" }, { patch: "/p.yml" }).args, ["--profile", "acp", "--patch", "/p.yml"]);
+});
+
+test("the generated patch is private, and a set UNIEAI_RABI_PATCH overlays it", async () => {
+  const { prepareRabi, patchName } = await import("./config.mjs");
+  const { mkdtempSync, statSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "uac-patch-"));
+  writeFileSync(
+    join(home, "unieai.json"),
+    JSON.stringify({ studio_url: "https://studio.example", gateway_base_url: "https://gw.example/v1", gateway_api_key: "sk-gw", available_models: [{ id: "DeepSeek-V4-Flash" }] }),
+  );
+  const saved = process.env.UNIEAI_HOME;
+  process.env.UNIEAI_HOME = home;
+  try {
+    const controlSocket = "/tmp/uac.4242.rabi.sock";
+    const env = { RABI_HOME: join(home, "rabi-home"), UNIEAI_RABI_BIN: "/usr/local/bin/rabi", UNIEAI_RABI_PATCH: "/tmp/extra.yml" };
+    const rabi = prepareRabi({ env, controlSocket });
+    const patchPath = join(env.RABI_HOME, patchName(controlSocket));
+    assert.equal(statSync(patchPath).mode & 0o777, 0o600, "the patch carries the control socket and is private");
+    assert.deepEqual(rabi.args.slice(0, 5), ["--profile", "acp", "--patch", patchPath, "--patch"]);
+    assert.equal(rabi.args[5], "/tmp/extra.yml");
+    assert.equal(rabi.env.UNIEAI_RABI_PATCH, "/tmp/extra.yml");
+  } finally {
+    if (saved === undefined) delete process.env.UNIEAI_HOME;
+    else process.env.UNIEAI_HOME = saved;
+  }
+});

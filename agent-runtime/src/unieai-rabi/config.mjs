@@ -12,7 +12,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadCredentials, unieaiHome } from "../config.mjs";
 import { HOME_NAME, migrateLegacyHome } from "./rabi-legacy.mjs";
@@ -71,13 +71,17 @@ export function installedRabiBin() {
  *
  * `UNIEAI_RABI_BIN` names either rabi's `bin.js` (run with node) or an
  * executable. Otherwise the pinned `@unieai/rabi` dependency is used,
- * then `rabi` on PATH.
+ * then `rabi` on PATH. `patch` is the generated patch layer; a set
+ * `UNIEAI_RABI_PATCH` is an extra layer after it.
  */
-export function rabiCommand(env = process.env) {
+export function rabiCommand(env = process.env, { patch = null } = {}) {
   const target = env.UNIEAI_RABI_BIN || installedRabiBin();
   const args = ["--profile", "acp"];
-  const patch = env.UNIEAI_RABI_PATCH;
+  // The generated layer first, the user's UNIEAI_RABI_PATCH as an extra
+  // overlay after it (later --patch layers win, and `--patch` is repeatable).
   if (patch) args.push("--patch", patch);
+  const extra = env.UNIEAI_RABI_PATCH;
+  if (extra && extra !== patch) args.push("--patch", extra);
   if (!target) return { command: "rabi", args };
   // Through the launcher: rabi's bin.js does not start on a Node without import.meta.main.
   if (/\.[cm]?js$/.test(target)) return { command: process.execPath, args: [RABI_LAUNCHER, target, ...args] };
@@ -86,6 +90,25 @@ export function rabiCommand(env = process.env) {
 
 export function rabiHome(env = process.env) {
   return env.RABI_HOME || join(unieaiHome(), "uac", HOME_NAME);
+}
+
+/**
+ * The patch file's name for one uac server. The control socket's basename
+ * names it (`app-server.64846.rabi.sock` → `uac.app-server.64846.rabi.patch.yml`),
+ * so two servers sharing a rabi home write separate patches and a rabi
+ * restarted by one of them re-reads that server's own socket path. Without a
+ * control socket the name describes only the mode.
+ */
+export function patchName(controlSocket = null, mode = "standard") {
+  const suffix = mode === "standard" ? "" : `.${mode}`;
+  if (!controlSocket) return `uac${suffix}.patch.yml`;
+  // A Windows named pipe (`\\.\pipe\unieai-<hash>`) is not a path: take its
+  // token after the last separator, and keep only filename-safe characters.
+  const raw = String(controlSocket);
+  const base = (raw.includes("\\") ? raw.slice(raw.lastIndexOf("\\") + 1) : basename(raw))
+    .replace(/\.sock$/, "")
+    .replace(/[^A-Za-z0-9._-]/g, "-");
+  return `uac.${base}${suffix}.patch.yml`;
 }
 
 /** The model the TUI defaults to, from `$CODEX_HOME/config.toml`. */
@@ -981,9 +1004,13 @@ export function windowsSandboxWarning(sandbox) {
  */
 export function prepareRabi({ env = process.env, sandboxMode = "workspace-write", controlSocket = null, mode = "standard" } = {}) {
   const { home, defaultModel, defaultRoute, models, gatewayBaseUrl, vision } = writeRabiAccount({ env });
-  // One rabi process per mode, each with its own patch; standard keeps the
-  // name it always had.
-  const patchPath = join(home, mode === "standard" ? "uac.patch.yml" : `uac.${mode}.patch.yml`);
+  // One rabi process per mode and per uac server: two servers can share the
+  // same rabi home (the same `~/.unieai`, two app-server sockets), and each
+  // writes its own control socket into the patch. A shared file would let
+  // the later writer point the earlier server's rabi at a socket nobody
+  // listens on. The control socket path (it carries the server's pid) names
+  // the patch, so a restart re-reads the patch of the server that wrote it.
+  const patchPath = join(home, patchName(controlSocket, mode));
   const plugins = pluginsForMode(selectPlugins(env), mode);
   // UNIEAI_AUTO_APPROVAL_MODEL names a cheaper reviewer for auto mode; only
   // a model the account serves (the session's provider routes it).
@@ -991,7 +1018,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   const artifacts = artifactsEnabled(env);
   // Asked once per server: a cold WSL takes seconds to answer.
   windowsSandbox ??= { found: resolveWindowsSandbox({ env }) };
-  writeFileSync(
+  writePrivate(
     patchPath,
     renderPatch({
       defaultModel: defaultRoute.model,
@@ -1013,13 +1040,12 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
     RABI_HOME: home,
     RABI_TELEMETRY_DISABLED: "1",
     RABI_PERMISSION_MODE: permissionMode(sandboxMode),
-    UNIEAI_RABI_PATCH: env.UNIEAI_RABI_PATCH || patchPath,
   };
   // The launch environment outranks the credential store and is frozen at
   // launch, so a key there would pin rabi to it across a Studio key rotation.
   delete childEnv[GATEWAY_KEY_ENV];
   for (const name of Object.keys(childEnv)) if (/^UNIEAI_SELF_HOSTED_.*_API_KEY$/.test(name)) delete childEnv[name];
-  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), warning: windowsSandboxWarning(windowsSandbox.found), ...rabiCommand(childEnv) };
+  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), warning: windowsSandboxWarning(windowsSandbox.found), ...rabiCommand(childEnv, { patch: patchPath }) };
 }
 
 /** The app-server protocol's sandbox names -> rabi's permission modes. */
