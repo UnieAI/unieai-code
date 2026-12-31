@@ -255,6 +255,11 @@ pub(crate) fn remote_control_lines(info: &RemoteControlInfo) -> Vec<Line<'static
         .into(),
     );
     lines.push(
+        "  It stays on after you close UnieAI Code, until `unieai remote-control stop`."
+            .dim()
+            .into(),
+    );
+    lines.push(
         "  Traffic is end-to-end encrypted; the relay sees only ciphertext. Manage devices with `unieai remote-control devices`."
             .dim()
             .into(),

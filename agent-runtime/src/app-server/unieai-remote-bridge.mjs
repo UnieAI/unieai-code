@@ -146,6 +146,7 @@ export function remoteControlStore(codexHome) {
   const hostPath = join(dir, "host.json");
   const devicesPath = join(dir, "devices.json");
   const settingsPath = join(dir, "settings.json");
+  const statePath = join(dir, "state.json");
   return {
     dir,
     /** The host's static key and id, made on first use. */
@@ -172,6 +173,12 @@ export function remoteControlStore(codexHome) {
       writePrivateJson(devicesPath, { devices });
     },
     settings: () => readJson(settingsPath, {}),
+    /** Whether the user left Remote Control on, and how it was started. */
+    state: () => readJson(statePath, {}),
+    saveState(state) {
+      ensureDir();
+      writePrivateJson(statePath, state);
+    },
   };
 }
 
@@ -183,6 +190,7 @@ export function hostCredential(codexHome) {
     account: stored.account === "rabi" ? "rabi" : "studio",
     token: stored.access_token,
     origin: canonicalRabiUrl(String(stored.studio_url).replace(/\/+$/, "")),
+    email: String(stored.email ?? ""),
   };
 }
 
@@ -239,7 +247,8 @@ async function readEventStream(body, { onFrame, onBytes }) {
 /**
  * Build the bridge over the server's `handlers` (createHandlers).
  *
- * `fetch`, `now`, `random` and `log` are injectable for tests.
+ * `fetch`, `now`, `random` and `log` are injectable for tests. `onStopped`
+ * runs when the link gives up by itself (a sign-in the relay refuses).
  */
 export function createRemoteBridge({
   handlers,
@@ -250,6 +259,7 @@ export function createRemoteBridge({
   env = process.env,
   log = () => {},
   now = () => Date.now(),
+  onStopped = () => {},
 }) {
   const store = remoteControlStore(codexHome);
   const sessions = new Map(); // cid -> session
@@ -394,6 +404,7 @@ export function createRemoteBridge({
             log(`[remote] ${error.message}`);
             rejectReady(error);
             state.stopped = true;
+            onStopped();
             return;
           }
           log(`[remote] relay link: ${error.message}`);
@@ -409,11 +420,12 @@ export function createRemoteBridge({
       }
     };
 
-    state.stop = async () => {
+    /** `unregister: false` leaves the room to whichever server serves it next. */
+    state.stop = async ({ unregister = true } = {}) => {
       state.stopped = true;
       state.abort?.abort();
       rejectReady(new Error("stopped"));
-      if (state.registration) {
+      if (unregister && state.registration) {
         await fetchImpl(`${relayUrl}/host/unregister`, {
           method: "POST",
           headers: { authorization: `Bearer ${state.registration.hostSession}` },
@@ -744,16 +756,31 @@ export function createRemoteBridge({
     error: link?.error ?? null,
   });
 
+  /** The account Remote Control was turned on for: another one's is not. */
+  const identity = () => {
+    const credential = hostCredential(codexHome);
+    return credential ? [credential.account, credential.origin, credential.email].join("|") : null;
+  };
+
+  const end = async (options) => {
+    const current = link;
+    link = null;
+    pairing = null;
+    for (const cid of [...sessions.keys()]) dropSession(cid);
+    await current?.stop(options);
+  };
+
   return {
     /** Start (or keep) the relay link and open a fresh pairing link. */
     async start({ relayUrl = null, webUrl = null } = {}) {
       const settings = store.settings();
       const relay = resolveRelayUrl({ requested: relayUrl, env, settings });
       if (link && (link.stopped || link.relayUrl !== relay)) {
-        await this.stop();
+        await end();
       }
       if (!link) link = startLink({ relayUrl: relay, webUrl });
       const registration = await link.ready;
+      store.saveState({ enabled: true, relayUrl: relay, webUrl, identity: identity() });
       const key = store.hostKey();
       pairing = { psk: randomBytes(32), expiresAt: now() + PAIRING_TTL_MS };
       const web = webUrl || env.UNIEAI_REMOTE_WEB_URL || settings.webUrl || registration.webUrl;
@@ -774,12 +801,20 @@ export function createRemoteBridge({
     },
 
     async stop() {
-      const current = link;
-      link = null;
-      pairing = null;
-      for (const cid of [...sessions.keys()]) dropSession(cid);
-      await current?.stop();
+      if (store.state().enabled) store.saveState({ enabled: false });
+      await end();
       return { running: false };
+    },
+
+    /**
+     * Turn Remote Control back on after a restart, if the user left it on for
+     * this account. Paired browsers come back by themselves; no pairing opens.
+     */
+    restore() {
+      const state = store.state();
+      if (link || !state.enabled || !state.relayUrl || state.identity !== identity()) return false;
+      link = startLink({ relayUrl: state.relayUrl, webUrl: state.webUrl ?? null });
+      return true;
     },
 
     status,
@@ -808,7 +843,9 @@ export function createRemoteBridge({
 
     async close() {
       clearInterval(sweeper);
-      await this.stop();
+      // This process ends, not Remote Control: browsers see the computer
+      // offline, and the next server takes the room.
+      await end({ unregister: false });
     },
 
     /** For tests. */

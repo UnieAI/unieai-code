@@ -37,4 +37,5 @@ expression: text(&remote_control_lines(&started()))
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
   The link pairs one device, once, for 10 minutes (until 2026-10-20T12:10:00.000Z). Paired devices reconnect without it.
+  It stays on after you close UnieAI Code, until `unieai remote-control stop`.
   Traffic is end-to-end encrypted; the relay sees only ciphertext. Manage devices with `unieai remote-control devices`.

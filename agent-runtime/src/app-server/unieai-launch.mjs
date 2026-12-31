@@ -32,6 +32,21 @@ const IDLE_EXIT_MS = Number(process.env.UNIEAI_UAC_IDLE_EXIT_MS) || 15_000;
 
 export async function launchAppServer({ name, version, buildEngine, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, startupWarning = null, onShutdown = async () => {}, onHandOver = () => {} }) {
   let idleTimer = null;
+  // The server is its clients': when the last one goes, so does it, unless
+  // another connects first (an engine switch or an update relaunches the
+  // client within seconds). Left running, it would serve the next client
+  // with another account's models and an older release's behaviour. Remote
+  // Control keeps it: its browsers are why the user left it on.
+  const stopWhenIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (server?.connections?.() !== 0) return;
+      if (server.remoteRunning()) return log("no client, but Remote Control is on; staying");
+      log(`no client for ${IDLE_EXIT_MS}ms; stopping`);
+      shutdown();
+    }, IDLE_EXIT_MS);
+    idleTimer.unref?.();
+  };
   const codexHome = process.env.CODEX_HOME || process.env.UNIEAI_HOME || join(homedir(), ".unieai");
   const socketPath =
     process.env.UNIEAI_APP_SERVER_SOCKET || join(codexHome, "app-server-control", "app-server-control.sock");
@@ -75,20 +90,8 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     resolveModel: (model, provider, options) => resolveModel
       ? resolveModel(model, provider, () => forwarder.forward("model/list", { modelProvider: "unieai" }), options)
       : model,
-    // The server is this client's: when the client goes, so does it, unless
-    // another connects first (an engine switch or an update relaunches the
-    // client within seconds). Left running, it would serve the next client
-    // with another account's models and an older release's behaviour.
-    onIdle: () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        if (server?.connections?.() === 0) {
-          log(`no client for ${IDLE_EXIT_MS}ms; stopping`);
-          shutdown();
-        }
-      }, IDLE_EXIT_MS);
-      idleTimer.unref?.();
-    },
+    onIdle: stopWhenIdle,
+    onRemoteStopped: stopWhenIdle,
     forward: (method, params) => forwarder.forward(method, params),
     onError: (error) => log("[app-server]", error.message),
     onTurnError: (message, { threadId }) => log(`[turn] ${threadId} failed: ${message}`),
@@ -193,6 +196,7 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
   });
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", drain);
+  if (server.restoreRemote()) log("[remote] Remote Control was left on; turning it back on");
   return { server, socketPath, shutdown };
 }
 
@@ -230,6 +234,7 @@ export function createStopControls({
     stopping = true;
     log("shutting down");
     beforeShutdown();
+    await server.stopRemote?.();
     await onShutdown().catch((error) => log("[shutdown]", error.message));
     await server.close();
     // After a hand-over these paths are the new server's.
@@ -243,6 +248,9 @@ export function createStopControls({
     if (stopping || draining) return;
     if (server.connections() === 0) return shutdown();
     draining = true;
+    // The room has one host: the server taking the socket turns Remote
+    // Control back on, and two would keep taking the room from each other.
+    server.stopRemote?.()?.catch?.(() => {});
     log(`handing the socket over; serving ${server.connections()} client(s) until they leave`);
     rmSync(socketPath, { force: true });
     rmSync(stampPath, { force: true });
