@@ -42,6 +42,33 @@ const REVIEWERS = ["auto", "user"];
 
 export const inject = ["agents", "compaction", "sessionQuery", "sessions", "tools"];
 
+/** Image media types rabi's attachment store accepts. */
+const IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+/**
+ * Turn one steered message's content into blocks rabi can persist: encoded
+ * images (`mimeType` + base64 `data`, or `mediaType`) become durable
+ * `{ type: "image", attachment }` references through the attachment store,
+ * the same admission ACP and HTTP prompts go through. Text, already-stored
+ * attachments, and files pass through. Refuses (throws) rather than letting a
+ * raw or malformed image into the session log, which would break every later
+ * request in the thread.
+ */
+export async function admitSteerContent(ctx, content) {
+  const hasImage = content.some((block) => block?.type === "image");
+  if (!hasImage) return content;
+  const attachments = ctx.reflect?.get?.("attachments") ?? ctx.get?.("attachments");
+  if (!attachments?.admitPromptContent) throw new Error("steered image requires the attachment service, which is not available");
+  const parts = content.map((block) => {
+    if (block?.type !== "image" || "attachment" in block) return block;
+    const mediaType = block.mediaType ?? block.mimeType;
+    if (!IMAGE_MEDIA_TYPES.has(mediaType)) throw new Error(`steered image has unsupported or missing media type: ${String(mediaType)}`);
+    if (typeof block.data !== "string" || block.data.length === 0) throw new Error("steered image is missing its encoded data");
+    return { type: "image", mediaType, data: block.data };
+  });
+  return attachments.admitPromptContent(parts);
+}
+
 /** Client tool specs (the app-server `DynamicToolSpec` shape) -> flat tool list. */
 export function flattenClientTools(specs) {
   const out = [];
@@ -902,12 +929,17 @@ export function apply(ctx, config = {}) {
     async steer({ sessionId, text, content = null, clientId = null }, peer) {
       const agent = ctx.agents.get(sessionId);
       if (!agent || !String(text ?? "").trim()) return { delivered: false };
+      // `content` carries the message's images; `text` is what the client
+      // showed, and what the delivered message is matched by. Images arrive
+      // encoded (`mimeType` + base64 `data`, as the engine's promptContent
+      // emits them); a user message must reference a durable attachment, or
+      // every later request fails reading `attachment.attachmentId`. Admit
+      // them through the same store ACP and HTTP prompts use, before queueing
+      // anything, so a refused image delivers nothing.
+      const blocks = await admitSteerContent(ctx, Array.isArray(content) && content.length ? content : [{ type: "text", text }]);
       const waiting = steersWaiting.get(sessionId) ?? [];
       waiting.push({ text, clientId, peer });
       steersWaiting.set(sessionId, waiting);
-      // `content` carries the message's images; `text` is what the client
-      // showed, and what the delivered message is matched by.
-      const blocks = Array.isArray(content) && content.length ? content : [{ type: "text", text }];
       // The persona says what to do with a message that arrives mid-work, but
       // it says it thousands of characters earlier, at the top of the turn.
       // Measured: the model read the steer and went straight at it, leaving
