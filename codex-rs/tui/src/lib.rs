@@ -1827,7 +1827,7 @@ async fn run_ratatui_app(
             terminal_restore_guard.restore_silently();
             let _ = tui.terminal.clear();
             Ok(AppExitInfo::fatal(format!(
-                "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
+                "No saved session found with ID {id_str}. Run `unieai {action}` without an ID to choose from existing sessions."
             )))
         };
 
