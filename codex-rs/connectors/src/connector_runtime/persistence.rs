@@ -227,8 +227,7 @@ struct CodexAppsServerInfoDiskCache {
 pub(super) fn sha1_hex(s: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(s.as_bytes());
-    let sha1 = hasher.finalize();
-    format!("{sha1:x}")
+    hex::encode(hasher.finalize())
 }
 
 #[cfg(test)]
