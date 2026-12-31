@@ -883,3 +883,21 @@ test("thread/start takes config.toml's effort from the config override, and repo
   const title = await h["thread/start"]({ cwd: "/repo", ephemeral: true, sandbox: "read-only", config: { model_reasoning_effort: "xhigh" } }, ctx);
   assert.equal(title.reasoningEffort, null, "a one-shot title thread does not think");
 });
+
+test("a resume that changes -s / -a names the profile in force and reaches a live engine", async () => {
+  const configured = [];
+  const h = createHandlers({
+    createEngineFor: () => ({ send: async () => ({}), configure: async (c) => configured.push(c) }),
+    codexHome: "/h",
+  });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", permissions: ":workspace", approvalPolicy: "on-request" }, ctx);
+  const id = started.thread.id;
+  await h["turn/start"]({ threadId: id, input: "hi" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const resumed = await h["thread/resume"]({ threadId: id, excludeTurns: true, permissions: ":danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" }, ctx);
+  assert.equal(resumed.sandbox.type, "dangerFullAccess");
+  assert.equal(resumed.approvalPolicy, "never");
+  assert.equal(resumed.activePermissionProfile.id, ":danger-full-access", "the profile named is the one reported");
+  assert.deepEqual(configured, [{ effort: null, permissions: true }], "a live engine is told to re-apply permissions");
+});

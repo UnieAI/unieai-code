@@ -1032,14 +1032,27 @@ export function createHandlers({
    */
   /** A resumed session takes the -s / -a the launch resuming it named; the rest stays the thread's own. */
   const resumeWith = (thread, params) => {
-    const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
+    // A one-shot thread has no execution environment to configure.
+    const wanted = thread.oneShot ? {} : Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
     if (Object.keys(wanted).length) thread.permissions = { ...thread.permissions, ...wanted };
+    // A named profile the client resumed with is the one in force, as at
+    // thread/start: without it the answer said dangerFullAccess while
+    // activePermissionProfile still named the previous profile, and the TUI
+    // never matched the change it asked for.
+    if (!thread.oneShot && typeof params?.permissions === "string" && params.permissions !== thread.permissionProfile) {
+      thread.permissionProfile = params.permissions;
+    }
     // The TUI sends an effort only when the launch chose one over the thread's.
     const effort = requestedEffort(params);
-    if (effort && effort !== thread.effort) {
+    const effortChanged = Boolean(effort) && effort !== thread.effort;
+    if (effortChanged) {
       thread.effort = effort;
+    }
+    if (effortChanged || Object.keys(wanted).length) {
       persist(thread);
-      void thread.engine?.configure?.({ effort });
+      // An engine already live keeps the session it opened, so a resumed -s/-a
+      // has to reach it or the thread goes on asking/confined as before.
+      void thread.engine?.configure?.({ effort: effortChanged ? effort : null, permissions: Object.keys(wanted).length > 0 });
     }
   };
 
