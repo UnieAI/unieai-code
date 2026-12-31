@@ -124,6 +124,33 @@ test("a registry whose get throws counts as not live", async () => {
   assert.equal(h.injected.length, 0);
 });
 
+test("a registry that cannot be read counts as not live", async () => {
+  const h = harness();
+  Object.defineProperty(h.ctx, "agents", {
+    configurable: true,
+    get() {
+      throw new Error('cannot get required service "agents" in inactive context');
+    },
+  });
+  const session = handle();
+  publishBackground(h.agent, session);
+  session.trigger();
+  await tick();
+  assert.equal(h.injected.length, 0);
+});
+
+test("an append that throws while the exit is in flight is not fatal", async () => {
+  const h = harness();
+  h.agent.inject = () => {
+    throw new Error("cannot append outside a SessionStore");
+  };
+  const session = handle();
+  publishBackground(h.agent, session);
+  session.trigger();
+  await tick();
+  assert.equal(h.injected.length, 0);
+});
+
 test("the plugin is named and injects the agents registry", () => {
   assert.equal(name, "unieai-exec-notify");
   assert.deepEqual(inject, ["systemPrompt", "agents"]);

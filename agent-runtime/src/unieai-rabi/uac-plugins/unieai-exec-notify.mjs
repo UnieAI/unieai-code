@@ -31,7 +31,7 @@
  */
 import { formatOutput, renderResponse } from "./unieai-exec.mjs";
 import { backgroundSessions, onBackground } from "./unieai-exec-state.mjs";
-import { pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
+import { isLiveAgent, pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-exec-notify";
@@ -130,20 +130,9 @@ export function apply(ctx, rawConfig = {}) {
     return texts;
   };
 
-  /** Whether `agent` is still the live registry entry for its id. */
-  const isLive = (agent) => {
-    if (!agent) return false;
-    // `agents` is injected, so the registry exists wherever this plugin runs;
-    // a missing one means it is going away: deliver nothing rather than risk
-    // appending to a session that no longer has a store.
-    const registry = ctx.agents;
-    if (!registry?.get) return false;
-    try {
-      return registry.get(agent.id) === agent;
-    } catch {
-      return false;
-    }
-  };
+  // The shared check: a context without a registry (or an unreadable one)
+  // counts as not live, the same as a missing row.
+  const isLive = (agent) => isLiveAgent(ctx, agent);
 
   const deliver = (agent, texts) => {
     // The agent may be disposed while the exit is in flight; appending to its
@@ -152,8 +141,14 @@ export function apply(ctx, rawConfig = {}) {
     if (!isLive(agent)) return;
     const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
     const notice = pluginNotice(name, MESSAGES.finished(texts), summary);
-    if (agent.status === "idle" && idleDelivery === "wakeup") agent.followup(notice);
-    else agent.inject(notice);
+    // The liveness check is not a lock: the agent can still be torn down
+    // between it and the append. A failed append is not worth a crash.
+    try {
+      if (agent.status === "idle" && idleDelivery === "wakeup") agent.followup(notice);
+      else agent.inject(notice);
+    } catch (error) {
+      ctx.logger?.warn?.(`${name}: could not tell session ${agent.id} about its finished command: ${error?.message ?? error}`);
+    }
   };
 
   const unsubscribe = onBackground((agent, handle) => {
@@ -221,7 +216,11 @@ export function apply(ctx, rawConfig = {}) {
       }
       const summary = texts.length === 1 ? "background command finished" : `${texts.length} background commands finished`;
       if (!isLive(agent)) return;
-      agent.steer(pluginNotice(name, MESSAGES.finishedAtStop(texts), summary));
+      try {
+        agent.steer(pluginNotice(name, MESSAGES.finishedAtStop(texts), summary));
+      } catch (error) {
+        ctx.logger?.warn?.(`${name}: could not steer session ${agent.id} with its finished command: ${error?.message ?? error}`);
+      }
     } finally {
       holding.delete(agent);
       // Exits that landed while the stop was held but were not waited on.
