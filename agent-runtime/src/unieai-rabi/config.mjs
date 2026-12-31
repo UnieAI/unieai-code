@@ -19,6 +19,7 @@ import { HOME_NAME, migrateLegacyHome } from "./rabi-legacy.mjs";
 import { DEFAULT_ATTRIBUTION, buildPersona } from "./unieai-persona.mjs";
 import { renderPatchParts, selectPlugins as selectCatalogPlugins } from "./uac-plugins/unieai-catalog.mjs";
 import { toolSearchConfig } from "./unieai-tool-search.mjs";
+import { resolveWindowsSandbox, shellNote } from "./unieai-wsl.mjs";
 
 export const RABI_PROVIDER_ID = "unieai";
 export const GATEWAY_KEY_ENV = "UNIEAI_GATEWAY_API_KEY";
@@ -34,6 +35,9 @@ export const ARTIFACTS_PLUGIN_URL = pathToFileURL(join(here, "unieai-artifacts.m
 
 /** `tool_search` and MCP schema deferral (see unieai-tool-search.mjs), loaded by URL. */
 export const TOOL_SEARCH_PLUGIN_URL = pathToFileURL(join(here, "unieai-tool-search.mjs")).href;
+
+/** rabi's sandbox on Windows, with the shell in WSL (see unieai-wsl-sandbox.mjs), loaded by URL. */
+export const WSL_SANDBOX_PLUGIN_URL = pathToFileURL(join(here, "unieai-wsl-sandbox.mjs")).href;
 
 /** Skills that ship with UnieAI Code (the `artifact` skill); user and project skills outrank them. */
 export const BUNDLED_SKILLS_DIR = join(here, "skills");
@@ -626,11 +630,17 @@ export function renderPatch({
   // unieai-tool-search's config, or null to leave it out (UNIEAI_TOOL_SEARCH=off).
   toolSearch = toolSearchConfig(),
   toolSearchUrl = TOOL_SEARCH_PLUGIN_URL,
+  // Windows only: what resolveWindowsSandbox found, or null.
+  windowsSandbox = null,
+  wslSandboxUrl = WSL_SANDBOX_PLUGIN_URL,
 }) {
   const q = yamlQuote;
   plugins = pluginsForMode(plugins, mode);
   artifacts = artifacts && mode !== "minimal";
   const execTools = plugins.some((plugin) => plugin.execTools);
+  // The shell goes to WSL when WSL works, or when it is required (it then
+  // refuses to run). Only unieai-exec knows how to get there.
+  const wsl = execTools && (windowsSandbox?.available || windowsSandbox?.required) ? windowsSandbox : null;
   const lines = [];
   if (acp) {
     lines.push("- id: acp", "  config:", `    provider: ${defaultProvider}`, `    model: ${q(defaultModel)}`);
@@ -731,6 +741,7 @@ export function renderPatch({
     plugins,
     profile: "cli",
     config: {
+      "unieai-exec": wsl ? { shellNote: shellNote(wsl) } : {},
       "unieai-skills": artifacts ? { home, bundledSkillDir: BUNDLED_SKILLS_DIR } : { home },
       "unieai-agents": { home },
       "unieai-web-search": { gatewayBaseUrl },
@@ -744,6 +755,16 @@ export function renderPatch({
   const modeRows = modePatch(mode);
   lines.push(...modeRows.rows);
   const inserts = [];
+  if (wsl) {
+    // One shell, not two: PowerShell would run under the Windows runner.
+    lines.push("- id: sandbox", "  disabled: true", "- id: tool-pwsh", "  disabled: true");
+    inserts.push(
+      "    - id: unieai-wsl-sandbox",
+      `      name: ${q(wslSandboxUrl)}`,
+      "      config:",
+      ...Object.entries(wsl).map(([key, value]) => `        ${key}: ${JSON.stringify(value)}`),
+    );
+  }
   if (controlSocket) {
     inserts.push(
       "    - id: unieai-control",
@@ -940,6 +961,20 @@ export function pickVisionRoute({ catalog, defaultModel, selfHosted = [], gatewa
   return gatewayBaseUrl ? { visionModel: route.model, visionBaseUrl: null, visionKeyRef: null } : null;
 }
 
+/** What resolveWindowsSandbox answered, for the life of this process. */
+let windowsSandbox = null;
+
+/**
+ * What to tell a Windows user whose commands are not in WSL, or null. Without
+ * WSL they run under rabi's weaker Windows runner (or, required, not at all).
+ */
+export function windowsSandboxWarning(sandbox) {
+  if (!sandbox || sandbox.available) return null;
+  return sandbox.required
+    ? `Commands cannot run: UNIEAI_WINDOWS_SANDBOX=wsl and ${sandbox.reason}.`
+    : `Commands are not in the WSL sandbox: ${sandbox.reason}. Until then they use the weaker Windows sandbox (UNIEAI_WINDOWS_SANDBOX=native hides this message).`;
+}
+
 /**
  * Write rabi's home for the account and return the child environment and command.
  * Throws when the user is not signed in: without a gateway rabi has no model.
@@ -954,6 +989,8 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   // a model the account serves (the session's provider routes it).
   const autoApprovalModel = models.includes(env.UNIEAI_AUTO_APPROVAL_MODEL) ? env.UNIEAI_AUTO_APPROVAL_MODEL : null;
   const artifacts = artifactsEnabled(env);
+  // Asked once per server: a cold WSL takes seconds to answer.
+  windowsSandbox ??= { found: resolveWindowsSandbox({ env }) };
   writeFileSync(
     patchPath,
     renderPatch({
@@ -967,6 +1004,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
       mode,
       artifacts,
       toolSearch: toolSearchConfig(env),
+      windowsSandbox: windowsSandbox.found,
     }),
   );
 
@@ -981,7 +1019,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   // launch, so a key there would pin rabi to it across a Studio key rotation.
   delete childEnv[GATEWAY_KEY_ENV];
   for (const name of Object.keys(childEnv)) if (/^UNIEAI_SELF_HOSTED_.*_API_KEY$/.test(name)) delete childEnv[name];
-  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), ...rabiCommand(childEnv) };
+  return { env: childEnv, defaultModel, models, controlSocket, mode, plugins: plugins.map((p) => p.id), warning: windowsSandboxWarning(windowsSandbox.found), ...rabiCommand(childEnv) };
 }
 
 /** The app-server protocol's sandbox names -> rabi's permission modes. */

@@ -87,9 +87,7 @@ merges upstream Codex through 2026-10-23 and moves uac to rabi-harness 0.2.1-rc.
   under the composer now shows only live work.
 - **Fixed on Node 23** — uac turns no longer fail with "ACP agent closed the connection"
   on Node 23 (or 22 before 22.18, 24 before 24.2).
-- **Previews** — Remote Control (`/remote-control`, end-to-end encrypted; the hosted
-  relay is not live yet) and Artifacts (`publish_artifact`, `unieai artifact`; needs
-  a Rabi sign-in).
+- **Preview** — Artifacts (`publish_artifact`, `unieai artifact`; needs a Rabi sign-in).
 
 Every release, newest first: [CHANGELOG.md](CHANGELOG.md).
 
@@ -134,6 +132,21 @@ Installs the `unieai` command. For a machine with no network or no Node, each
 [GitHub Release](https://github.com/UnieAI/unieai-code/releases) has an offline bundle
 per platform: unpack it and run `sh install.sh` (Windows: `install.ps1`). Pin a version
 with `npm install -g @unieai/code@<version>`.
+
+**Windows: commands run in WSL 2.** With the default engine (Rabi Harness), shell
+commands run in your WSL distribution under bubblewrap, and file edits stay on Windows.
+Set it up once, in PowerShell:
+
+```powershell
+wsl --install                                   # then restart Windows
+wsl -u root apt-get install -y bubblewrap       # Ubuntu / Debian
+```
+
+Install the tools your project needs (node, python, …) in WSL too. Without WSL,
+UnieAI Code says so at the start of a session and uses the weaker native Windows
+sandbox. `UNIEAI_WINDOWS_SANDBOX=wsl` refuses to run commands without WSL, `native`
+never uses it, and `UNIEAI_WSL_DISTRO` picks a distribution other than the default.
+The codex engine keeps its own Windows sandbox.
 
 ### Run
 
