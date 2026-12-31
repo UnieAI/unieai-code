@@ -17,18 +17,18 @@ const CLEARED_AUTH_ENV: &[(&str, Option<&str>)] = &[
 ];
 
 #[tokio::test]
-async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
+async fn list_without_provider_definitions_returns_unieai_and_openai() -> Result<()> {
     for (config, default_id, base_url) in [
-        ("", "openai", None),
+        ("", "unieai", None),
         ("model_provider = 'ollama'", "ollama", None),
         (
             "openai_base_url = 'https://proxy.example.test/v1'",
-            "openai",
+            "unieai",
             Some("https://proxy.example.test/v1"),
         ),
         (
             "openai_base_url = 'https://proxy.example.test/v1?token=test-only'",
-            "openai",
+            "unieai",
             None,
         ),
     ] {
@@ -47,7 +47,9 @@ async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
             list,
             json!({
                 "data": [{"id":"openai", "name":"OpenAI", "canEdit":false,
-                    "baseUrl":base_url, "settings":{"type":"openai"}}],
+                    "baseUrl":base_url, "settings":{"type":"openai"}},
+                    {"id":"unieai", "name":"UnieAI", "canEdit":false,
+                    "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}}],
                 "defaultProviderId":default_id, "canChangeDefault":true,
             })
         );
@@ -145,6 +147,10 @@ base_url = "https://managed.example.test"
                 {
                     "id":"team", "name":"Team Gateway", "canEdit":true,
                     "baseUrl":"https://gateway.example.test/v1", "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TEAM_KEY"}},
+                },
+                {
+                    "id":"unieai", "name":"UnieAI", "canEdit":false,
+                    "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}},
                 },
             ],
         })

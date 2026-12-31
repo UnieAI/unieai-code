@@ -412,7 +412,7 @@ async fn model_list_reuses_catalog_until_account_change() -> Result<()> {
         .request(|request_id| ClientRequest::ModelList {
             request_id,
             params: ModelListParams {
-                model_provider: Some("openai".into()),
+                model_provider: Some("unieai".into()),
                 ..Default::default()
             },
         })
