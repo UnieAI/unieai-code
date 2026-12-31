@@ -29,9 +29,9 @@ from pathlib import Path
 ARM_ORDER = [
     "openai-codex",
     "unieai-codex",
-    "dsh-standard",
-    "dsh-unieai",
-    "dsh-unieai-fix",
+    "rabi-standard",
+    "rabi-unieai",
+    "rabi-unieai-fix",
 ]
 
 

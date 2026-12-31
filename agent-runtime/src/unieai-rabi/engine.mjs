@@ -11,11 +11,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { extname, join } from "node:path";
 import { AcpError } from "./acp-client.mjs";
 import { blamedServer } from "./unieai-mcp-servers.mjs";
-import { RABI_PROVIDER_ID, rabiHome } from "./config.mjs";
-import { legacySessionPresent } from "./rabi-legacy.mjs";
+import { RABI_PROVIDER_ID } from "./config.mjs";
 import { completedItem, reasoningItem, agentMessageItem, userMessageItem } from "../app-server/items.mjs";
 
 /**
@@ -998,14 +997,6 @@ export function createRabiEngine({
       try {
         resumed = await withMcpServers((servers) => acp.request("session/resume", { sessionId, cwd: workspace, mcpServers: servers }));
       } catch (error) {
-        // Still in the old home, whose move waits for an older release to
-        // exit (rabi-legacy.mjs): a fresh session here would leave the
-        // conversation behind for good.
-        if (!process.env.RABI_HOME && legacySessionPresent(dirname(rabiHome()), sessionId)) {
-          throw new Error(
-            "This conversation is still open in an older UnieAI Code. Close the older UnieAI Code windows, then resume it again.",
-          );
-        }
         onLog(`rabi could not resume ${sessionId} (${error.message}); starting a new session`);
       }
       if (resumed) {

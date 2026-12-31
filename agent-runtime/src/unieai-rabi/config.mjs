@@ -16,7 +16,6 @@ import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadCredentials, unieaiHome } from "../config.mjs";
-import { HOME_NAME, migrateLegacyHome } from "./rabi-legacy.mjs";
 import { DEFAULT_ATTRIBUTION, buildPersona } from "./unieai-persona.mjs";
 import { renderPatchParts, selectPlugins as selectCatalogPlugins } from "./uac-plugins/unieai-catalog.mjs";
 import { toolSearchConfig } from "./unieai-tool-search.mjs";
@@ -90,7 +89,7 @@ export function rabiCommand(env = process.env, { patch = null } = {}) {
 }
 
 export function rabiHome(env = process.env) {
-  return env.RABI_HOME || join(unieaiHome(), "uac", HOME_NAME);
+  return env.RABI_HOME || join(unieaiHome(), "uac", "rabi-home");
 }
 
 /**
@@ -955,11 +954,6 @@ export function writeRabiAccount({ env = process.env, localProviders = [], provi
     throw new Error("unieai-agent-core needs a UnieAI sign-in or a self-hosted model server; run `unieai login` (or `unieai login --api <PRESET|URL>`) first");
   }
   const home = rabiHome(env);
-  // An install from before the Rabi rename keeps its sessions.
-  if (!env.RABI_HOME) {
-    const socketDirs = env.UNIEAI_APP_SERVER_SOCKET ? [dirname(env.UNIEAI_APP_SERVER_SOCKET)] : [];
-    migrateLegacyHome(dirname(home), { socketDirs, log: (line) => process.stderr.write(`${line}\n`) });
-  }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const gatewayCatalog = gateway ? credentials.models.filter((m) => m?.id) : [];
   const selfHostedCatalog = selfHosted.flatMap((server) =>

@@ -3,8 +3,8 @@
 #
 # Stage everything the FrontierHarness runner needs on the host, outside the repo:
 #
-#   $UNIEAI_BENCH_CACHE/runtime/node          node 22 (linux-x64), runs dsh in task containers
-#   $UNIEAI_BENCH_CACHE/runtime/dsh           @deepseek-ai/dsh from agent-runtime's package-lock.json
+#   $UNIEAI_BENCH_CACHE/runtime/node          node 22 (linux-x64), runs rabi in task containers
+#   $UNIEAI_BENCH_CACHE/runtime/rabi           @unieai/rabi from agent-runtime's package-lock.json
 #   $UNIEAI_BENCH_CACHE/runtime/codex/<label> static musl codex builds (bin/codex, path/rg)
 #   $UNIEAI_BENCH_CACHE/tasks/terminal-bench  terminal-bench/terminal-bench-2-1 (Harbor registry)
 #   $UNIEAI_BENCH_CACHE/tasks/deep-swe        datacurve-ai/deep-swe at the eval's reproduction ref
@@ -59,14 +59,14 @@ export PATH="$RUNTIME/node/bin:$PATH"
 mkdir -p "$RUNTIME/certs"
 cp -L /etc/ssl/certs/ca-certificates.crt "$RUNTIME/certs/ca-certificates.crt"
 
-# ── dsh (same resolution UnieAI Code ships: agent-runtime's lockfile) ───────
-# Installed into dsh-<lock hash>; `dsh` is a relative symlink, swapped atomically
+# ── rabi (same resolution UnieAI Code ships: agent-runtime's lockfile) ───────
+# Installed into rabi-<lock hash>; `rabi` is a relative symlink, swapped atomically
 # so trials already running on an older install keep their files.
 lock="$REPO/agent-runtime/package-lock.json"
 want=$(sha256sum "$lock" | cut -c1-12)
-target="$RUNTIME/dsh-$want"
+target="$RUNTIME/rabi-$want"
 if [ "$FORCE" = 1 ] || [ ! -f "$target/.complete" ]; then
-  say "dsh from $lock -> dsh-$want"
+  say "rabi from $lock -> rabi-$want"
   rm -rf "$target"
   mkdir -p "$target"
   cp "$REPO/agent-runtime/package.json" "$lock" "$target/"
@@ -74,13 +74,13 @@ if [ "$FORCE" = 1 ] || [ ! -f "$target/.complete" ]; then
   echo "$want" > "$target/.lock-sha256"
   touch "$target/.complete"
 fi
-if [ -d "$RUNTIME/dsh" ] && [ ! -L "$RUNTIME/dsh" ]; then
-  old="$RUNTIME/dsh-legacy-$(date +%s)"
-  mv "$RUNTIME/dsh" "$old"
+if [ -d "$RUNTIME/rabi" ] && [ ! -L "$RUNTIME/rabi" ]; then
+  old="$RUNTIME/rabi-legacy-$(date +%s)"
+  mv "$RUNTIME/rabi" "$old"
   say "kept the previous unversioned install at $old (remove it once no trial uses it)"
 fi
-ln -sfn "dsh-$want" "$RUNTIME/dsh.tmp" && mv -T "$RUNTIME/dsh.tmp" "$RUNTIME/dsh"
-say "dsh $("$NODE" -p "require('$RUNTIME/dsh/node_modules/@deepseek-ai/dsh/package.json').version") (dsh-$want)"
+ln -sfn "rabi-$want" "$RUNTIME/rabi.tmp" && mv -T "$RUNTIME/rabi.tmp" "$RUNTIME/rabi"
+say "rabi $("$NODE" -p "require('$RUNTIME/rabi/node_modules/@unieai/rabi/package.json').version") (rabi-$want)"
 
 # ── codex payloads ──────────────────────────────────────────────────────────
 # stage_codex <npm spec> <label>: unpack the linux-x64 platform package and keep

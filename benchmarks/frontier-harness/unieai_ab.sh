@@ -2,7 +2,7 @@
 # Copyright (c) 2026 UnieAI. All rights reserved.
 #
 # One-command FrontierHarness A/B of the uac harness: a base git ref against
-# the working tree, each with its own dsh (from that tree's agent-runtime
+# the working tree, each with its own rabi (from that tree's agent-runtime
 # package-lock.json) and its own UnieAI plugin pack, on the same tasks, model
 # and gateway, interleaved so both arms see the same gateway conditions.
 #
@@ -10,8 +10,8 @@
 #        [--base HEAD] [--tasks unieai_tasks.txt] [--out runs/<name>] \
 #        [--concurrency 4] [--smoke] [-- <extra unieai_run.py args>]
 #
-#   arm dsh-unieai      = <base>'s agent-runtime/src + <base>'s dsh
-#   arm dsh-unieai-fix  = working tree's agent-runtime/src + working tree's dsh
+#   arm rabi-unieai      = <base>'s agent-runtime/src + <base>'s rabi
+#   arm rabi-unieai-fix  = working tree's agent-runtime/src + working tree's rabi
 #
 # Both packs are copied into <out>/pack-{base,new} first, so editing the tree
 # while it runs changes nothing. Re-running with the same --out resumes.
@@ -61,24 +61,24 @@ code=$(curl -s -m 90 -o /dev/null -w '%{http_code}' "${UNIEAI_BENCH_GATEWAY_URL:
   -d "{\"model\":\"${MODEL#unieai/}\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":16}")
 [ "$code" = 200 ] || { say "the gateway answers $code for ${MODEL#unieai/}; not starting"; exit 1; }
 
-# Node, tasks and the working tree's dsh (unieai_prepare.sh is idempotent).
+# Node, tasks and the working tree's rabi (unieai_prepare.sh is idempotent).
 bash "$HERE/unieai_prepare.sh" >&2
 NPM="$RUNTIME/node/bin/npm"
 
-# install_dsh <package.json> <package-lock.json>: runtime/dsh-<lock hash>, echoed.
-install_dsh() {
+# install_rabi <package.json> <package-lock.json>: runtime/rabi-<lock hash>, echoed.
+install_rabi() {
   local pkg=$1 lock=$2 want target
   want=$(sha256sum "$lock" | cut -c1-12)
-  target="$RUNTIME/dsh-$want"
+  target="$RUNTIME/rabi-$want"
   if [ ! -f "$target/.complete" ]; then
-    say "installing dsh from $lock -> dsh-$want"
+    say "installing rabi from $lock -> rabi-$want"
     rm -rf "$target" && mkdir -p "$target"
     cp "$pkg" "$target/package.json" && cp "$lock" "$target/package-lock.json"
     (cd "$target" && PATH="$RUNTIME/node/bin:$PATH" "$NPM" ci --no-audit --no-fund --omit=dev --ignore-scripts >/dev/null)
     echo "$want" > "$target/.lock-sha256"
     touch "$target/.complete"
   fi
-  echo "dsh-$want"
+  echo "rabi-$want"
 }
 
 # Packs: <out>/pack-*/src is a copy of agent-runtime/src (config.mjs imports ../config.mjs).
@@ -95,23 +95,23 @@ if [ ! -f "$OUT/pack-new/.complete" ]; then
   git -C "$REPO" diff HEAD -- agent-runtime > "$OUT/pack-new/uncommitted.diff"
   touch "$OUT/pack-new/.complete"
 fi
-dsh_base=$(install_dsh "$OUT/pack-base/package.json" "$OUT/pack-base/package-lock.json")
-dsh_new=$(install_dsh "$OUT/pack-new/package.json" "$OUT/pack-new/package-lock.json")
-v() { "$RUNTIME/node/bin/node" -p "require('$RUNTIME/$1/node_modules/@deepseek-ai/dsh/package.json').version"; }
-say "base $base_sha: dsh $(v "$dsh_base") ($dsh_base)"
-say "new  working tree: dsh $(v "$dsh_new") ($dsh_new)"
+rabi_base=$(install_rabi "$OUT/pack-base/package.json" "$OUT/pack-base/package-lock.json")
+rabi_new=$(install_rabi "$OUT/pack-new/package.json" "$OUT/pack-new/package-lock.json")
+v() { "$RUNTIME/node/bin/node" -p "require('$RUNTIME/$1/node_modules/@unieai/rabi/package.json').version"; }
+say "base $base_sha: rabi $(v "$rabi_base") ($rabi_base)"
+say "new  working tree: rabi $(v "$rabi_new") ($rabi_new)"
 
 cd "$HERE"
 "$PY" unieai_run.py \
-  --arm dsh-unieai,dsh-unieai-fix \
+  --arm rabi-unieai,rabi-unieai-fix \
   --tasks "$TASKS" \
   --model "$MODEL" \
   --out "$OUT" \
   --concurrency "$CONCURRENCY" \
-  --dsh-plugin-dir "$OUT/pack-base/src/unieai-dsh" \
-  --dsh-install "$dsh_base" \
-  --dsh-plugin-dir-fix "$OUT/pack-new/src/unieai-dsh" \
-  --dsh-install-fix "$dsh_new" \
+  --rabi-plugin-dir "$OUT/pack-base/src/unieai-rabi" \
+  --rabi-install "$rabi_base" \
+  --rabi-plugin-dir-fix "$OUT/pack-new/src/unieai-rabi" \
+  --rabi-install-fix "$rabi_new" \
   "${EXTRA[@]}"
 
 "$PY" unieai_score.py --out "$OUT" --json "$OUT/summary.json"

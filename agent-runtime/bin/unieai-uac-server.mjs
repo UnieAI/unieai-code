@@ -23,8 +23,6 @@
  *   UNIEAI_UAC_MODE    rabi mode for new threads (default: $CODEX_HOME/uac/mode,
  *                      then standard): standard | ptc | cordis | minimal
  *
- * The names from before the Rabi rename still work (src/unieai-rabi/rabi-legacy.mjs).
- *
  * Each rabi mode runs in its own rabi process, started when a thread first
  * needs it; a thread keeps the mode it started in.
  */
@@ -58,9 +56,6 @@ import { agentFailureReason } from "../src/unieai-rabi/acp-client.mjs";
 import { createOneShotEngine, createOneShotModel } from "../src/unieai-rabi/unieai-oneshot.mjs";
 import { claimServer, controlSocketPid } from "../src/unieai-rabi/unieai-server-lock.mjs";
 import { IS_WINDOWS, nodeSocketEndpoint } from "../src/app-server/unieai-local-endpoint.mjs";
-import { adoptLegacyEnv } from "../src/unieai-rabi/rabi-legacy.mjs";
-
-adoptLegacyEnv(process.env);
 
 // A thread on a self-hosted model titles itself on that server: no UnieAI
 // sign-in is needed, and nothing about it reaches the gateway.

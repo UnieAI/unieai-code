@@ -242,10 +242,10 @@ def _run_batch(args):
         "--out",
         args.out,
     ]
-    if args.dsh_patch:
-        cmd += ["--dsh-patch", args.dsh_patch]
-    if args.dsh_plugin_dir:
-        cmd += ["--dsh-plugin-dir", args.dsh_plugin_dir]
+    if args.rabi_patch:
+        cmd += ["--rabi-patch", args.rabi_patch]
+    if args.rabi_plugin_dir:
+        cmd += ["--rabi-plugin-dir", args.rabi_plugin_dir]
     print(" ".join(cmd))
     return subprocess.run(cmd).returncode
 
@@ -327,8 +327,8 @@ def main():
     s.set_defaults(fn=cmd_delta)
     s = sub.add_parser("iterate")
     add_common(s, with_out=True)
-    s.add_argument("--dsh-patch")
-    s.add_argument("--dsh-plugin-dir")
+    s.add_argument("--rabi-patch")
+    s.add_argument("--rabi-plugin-dir")
     s.add_argument("--worklist", default="rsi-worklist.txt")
     s.add_argument(
         "--guard",

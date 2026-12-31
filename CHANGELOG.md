@@ -53,6 +53,8 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 - **關掉終端機後，Remote Control 繼續運作。** 開著 Remote Control 時 server 會留著，重新
   啟動後同一個帳號會自動恢復；用
   `unieai remote-control stop` 結束。
+- **從 0.0.40 以前的版本升級時，uac 的舊對話不再自動搬過來。** 舊檔案不會被刪；要保留
+  舊對話，請先升到 0.0.49 啟動一次，再升到這一版。
 - **`unieai exec` 跟 TUI 用同一個引擎。** Rabi 帳號現在可以跑 `unieai exec`；
   `exec review` 仍走 codex。
 
@@ -157,7 +159,7 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
 - Merged upstream Codex through
   [`3f65e9f131`](https://github.com/openai/codex/commit/3f65e9f131) (2026-11-25).
-- Rabi Harness 換到 Rabi 0.2.2-rc.5（由 dsh 0.2.2-rc.5 發佈）。
+- Rabi Harness 換到 Rabi 0.2.2-rc.5。
 
 ### New
 
@@ -358,12 +360,10 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
 - **uac runs on Rabi,** UnieAI's build of the agent harness (`@unieai/rabi`,
   rabi-harness 0.2.1-rc.3; same code as before, new names). Your sessions,
-  settings and attachments move from `~/.unieai/uac/dsh-home` to `rabi-home`
-  on first start, and older conversations resume as before. If an older
-  UnieAI Code is still open, the move waits until it closes; resuming a
+  settings and attachments move to `~/.unieai/uac/rabi-home` on first start,
+  and older conversations resume as before. If an older UnieAI Code is still open, the move waits until it closes; resuming a
   conversation that is still open there asks you to close the older window
-  first. `DSH_HOME` and `UNIEAI_DSH_*` keep working; the new names are
-  `RABI_HOME` and `UNIEAI_RABI_*`.
+  first. The variables are now `RABI_HOME` and `UNIEAI_RABI_*`.
 
 ## 0.0.40 — 2026-11-18
 

@@ -12,7 +12,7 @@ DOMAINS = {
 
 def load(out):
     recs = []
-    for arm in ["dsh-unieai", "dsh-unieai-fix"]:
+    for arm in ["rabi-unieai", "rabi-unieai-fix"]:
         for f in glob.glob(os.path.join(out, "records", arm, "*.json")):
             d = json.load(open(f))
             d["arm"] = arm
@@ -53,7 +53,7 @@ def analyze(out, name):
     per_task = {}
     for t in tasks:
         per_task[t] = {}
-        for arm in ["dsh-unieai", "dsh-unieai-fix"]:
+        for arm in ["rabi-unieai", "rabi-unieai-fix"]:
             cell = [pairs[(t, tr)][arm] for tr in trials if arm in pairs[(t, tr)]]
             valid = [c for c in cell if c["status"] in ("success", "failure")]
             passed = sum(c["status"] == "success" for c in valid)
@@ -76,8 +76,8 @@ def analyze(out, name):
     for t in tasks:
         rows = []
         for tr in trials:
-            b = pairs[(t, tr)].get("dsh-unieai")
-            f = pairs[(t, tr)].get("dsh-unieai-fix")
+            b = pairs[(t, tr)].get("rabi-unieai")
+            f = pairs[(t, tr)].get("rabi-unieai-fix")
             if b is None or f is None:
                 continue
             bv = verdict(b)
@@ -99,7 +99,7 @@ def analyze(out, name):
     # token totals per arm over all valid trials (sum + median of trial sums)
     arm_sum = {}
     arm_med = {}
-    for arm in ["dsh-unieai", "dsh-unieai-fix"]:
+    for arm in ["rabi-unieai", "rabi-unieai-fix"]:
         toks = [
             r["input_tokens"] + r["output_tokens"]
             for r in recs
@@ -112,7 +112,7 @@ def analyze(out, name):
 
     # overall pass incl. infra in denominator (all valid here)
     overall = {}
-    for arm in ["dsh-unieai", "dsh-unieai-fix"]:
+    for arm in ["rabi-unieai", "rabi-unieai-fix"]:
         rr = [r for r in recs if r["arm"] == arm]
         valid = [r for r in rr if r["status"] in ("success", "failure")]
         passed = sum(r["status"] == "success" for r in valid)
@@ -149,7 +149,7 @@ if __name__ == "__main__":
     for name, (path, _) in DOMAINS.items():
         out[name] = analyze(path, name)
         a = out[name]
-        oa, ob = a["overall"]["dsh-unieai"], a["overall"]["dsh-unieai-fix"]
+        oa, ob = a["overall"]["rabi-unieai"], a["overall"]["rabi-unieai-fix"]
         print(
             f"\n===== {name.upper()} ({len(a['tasks'])} tasks x {len(a['trials'])} trials) ====="
         )
@@ -159,8 +159,8 @@ if __name__ == "__main__":
             f"(infra-incl base {oa['passed']}/{oa['all']}={oa['pass_all'] * 100:.1f}%, fix {ob['passed']}/{ob['all']}={ob['pass_all'] * 100:.1f}%)"
         )
         for t in a["tasks"]:
-            bp = a["per_task"][t]["dsh-unieai"]
-            fp = a["per_task"][t]["dsh-unieai-fix"]
+            bp = a["per_task"][t]["rabi-unieai"]
+            fp = a["per_task"][t]["rabi-unieai-fix"]
             print(
                 f"  {t:44s} base {bp['pass']}/{bp['trials_valid']} fix {fp['pass']}/{fp['trials_valid']}  "
                 f"tok base {bp['sum_tokens']:,} fix {fp['sum_tokens']:,}"
@@ -173,12 +173,12 @@ if __name__ == "__main__":
         for d in m["discordant"]:
             print(f"    discordant: {d[0].split('/')[-1]} t{d[1]} -> {d[2]}")
         tb, tf = (
-            a["arm_total_tokens"]["dsh-unieai"],
-            a["arm_total_tokens"]["dsh-unieai-fix"],
+            a["arm_total_tokens"]["rabi-unieai"],
+            a["arm_total_tokens"]["rabi-unieai-fix"],
         )
         mb, mf = (
-            a["arm_median_tokens"]["dsh-unieai"],
-            a["arm_median_tokens"]["dsh-unieai-fix"],
+            a["arm_median_tokens"]["rabi-unieai"],
+            a["arm_median_tokens"]["rabi-unieai-fix"],
         )
         print(
             f"  tokens sum base {tb:,} fix {tf:,} delta {(tf - tb) / tb * 100:+.2f}%  "

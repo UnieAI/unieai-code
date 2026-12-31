@@ -7,7 +7,7 @@ UnieAI Code 是以 [openai/codex](https://github.com/openai/codex)（Rust）為�
 | 文件 | 內容 |
 |---|---|
 | [architecture.md](architecture.md) | 整體架構：CLI/TUI、雙引擎（codex 與 Rabi Harness）、開源模型 harness |
-| [gaps.md](gaps.md) | 盤點：rabi／DSH 有但還沒接出來的能力、Agent Teams 現況、ACP 這道門漏掉的、slash command 的空殼 |
+| [gaps.md](gaps.md) | 盤點：Rabi 有但還沒接出來的能力、Agent Teams 現況、ACP 這道門漏掉的、slash command 的空殼 |
 | [login.md](login.md) | UnieAI Studio 登入（device flow、公司/地端、gateway 憑證） |
 | [mcp.md](mcp.md) | MCP server 設定與 OAuth 授權（`~/.unieai/config.toml`、loopback／`--remote` 中繼、疑難排解） |
 | [reasoning.md](reasoning.md) | 思考強度（reasoning effort）：七個等級、三個入口、雙引擎怎麼傳、為什麼有時候看不到旋鈕 |

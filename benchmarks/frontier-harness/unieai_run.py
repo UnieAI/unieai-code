@@ -12,7 +12,7 @@ overcommitted:
 * the next trial always comes from the arm that has started the fewest.
 
 Example (smoke):
-  .venv/bin/python unieai_run.py --arm unieai-codex,dsh-standard \\
+  .venv/bin/python unieai_run.py --arm unieai-codex,rabi-standard \\
       --tasks unieai_smoke_tasks.txt --out runs/smoke
 
 Re-running with the same --out resumes: finished trials are kept, infra
@@ -56,11 +56,11 @@ ARMS = {
     # Upstream OpenAI codex through the same gateway and adapter, as the
     # baseline the fork is measured against (--codex-payload-openai).
     "openai-codex": "unieai_agents:UnieaiCodexAgent",
-    "dsh-standard": "unieai_agents:UnieaiDshAgent",
-    "dsh-unieai": "unieai_agents:UnieaiDshPluginAgent",
-    # A second pack beside dsh-unieai in the same run (A/B of a harness change):
-    # same agent, its own --dsh-plugin-dir-fix and optional deadline.
-    "dsh-unieai-fix": "unieai_agents:UnieaiDshPluginAgent",
+    "rabi-standard": "unieai_agents:UnieaiRabiAgent",
+    "rabi-unieai": "unieai_agents:UnieaiRabiPluginAgent",
+    # A second pack beside rabi-unieai in the same run (A/B of a harness change):
+    # same agent, its own --rabi-plugin-dir-fix and optional deadline.
+    "rabi-unieai-fix": "unieai_agents:UnieaiRabiPluginAgent",
 }
 
 
@@ -213,12 +213,12 @@ class Runner:
             "UNIEAI_BENCH_RUNTIME": str(RUNTIME),
             "COLUMNS": "200",
         }
-        if args.dsh_plugin_dir:
-            self.env["UNIEAI_BENCH_DSH_PLUGIN_DIR"] = str(
-                Path(args.dsh_plugin_dir).resolve()
+        if args.rabi_plugin_dir:
+            self.env["UNIEAI_BENCH_RABI_PLUGIN_DIR"] = str(
+                Path(args.rabi_plugin_dir).resolve()
             )
-        if args.dsh_patch:
-            self.env["UNIEAI_BENCH_DSH_PATCH"] = str(Path(args.dsh_patch).resolve())
+        if args.rabi_patch:
+            self.env["UNIEAI_BENCH_RABI_PATCH"] = str(Path(args.rabi_patch).resolve())
 
     # ── bookkeeping ───────────────────────────────────────────────────────
     def record_path(self, job: Job) -> Path:
@@ -330,23 +330,23 @@ class Runner:
             if not a.codex_payload_openai:
                 raise SystemExit("openai-codex needs --codex-payload-openai")
             cmd += ["--ak", f"payload={a.codex_payload_openai}"]
-        if job.arm in ("dsh-unieai", "dsh-unieai-fix") and a.dsh_plugins:
-            cmd += ["--ak", f"plugins={a.dsh_plugins}"]
+        if job.arm in ("rabi-unieai", "rabi-unieai-fix") and a.rabi_plugins:
+            cmd += ["--ak", f"plugins={a.rabi_plugins}"]
         install = (
-            (a.dsh_install_fix or a.dsh_install)
-            if job.arm == "dsh-unieai-fix"
-            else a.dsh_install
+            (a.rabi_install_fix or a.rabi_install)
+            if job.arm == "rabi-unieai-fix"
+            else a.rabi_install
         )
-        if job.arm.startswith("dsh-") and install:
+        if job.arm.startswith("rabi-") and install:
             if not (RUNTIME / install / ".complete").exists():
                 raise SystemExit(
-                    f"runtime/{install} is not a finished dsh install (unieai_prepare.sh)"
+                    f"runtime/{install} is not a finished rabi install (unieai_prepare.sh)"
                 )
-            cmd += ["--ak", f"dsh_install={install}"]
-        if job.arm == "dsh-unieai-fix":
-            if not a.dsh_plugin_dir_fix:
-                raise SystemExit("dsh-unieai-fix needs --dsh-plugin-dir-fix")
-            cmd += ["--ak", f"plugin_dir={Path(a.dsh_plugin_dir_fix).resolve()}"]
+            cmd += ["--ak", f"rabi_install={install}"]
+        if job.arm == "rabi-unieai-fix":
+            if not a.rabi_plugin_dir_fix:
+                raise SystemExit("rabi-unieai-fix needs --rabi-plugin-dir-fix")
+            cmd += ["--ak", f"plugin_dir={Path(a.rabi_plugin_dir_fix).resolve()}"]
             if a.deadline_share_fix:
                 cmd += ["--ak", f"deadline_share={a.deadline_share_fix}"]
             if a.persona_rigor_fix:
@@ -653,7 +653,7 @@ def main() -> int:
     )
     p.add_argument(
         "--arm",
-        default="unieai-codex,dsh-standard,dsh-unieai",
+        default="unieai-codex,rabi-standard,rabi-unieai",
         help=f"comma list of arms: {', '.join(ARMS)}",
     )
     p.add_argument(
@@ -670,7 +670,7 @@ def main() -> int:
         "if staged, else latest upstream)",
     )
     p.add_argument(
-        "--dsh-plugin-dir", default=None, help="UnieAI dsh pack for dsh-unieai"
+        "--rabi-plugin-dir", default=None, help="UnieAI rabi pack for rabi-unieai"
     )
     p.add_argument(
         "--codex-payload-openai",
@@ -678,38 +678,38 @@ def main() -> int:
         help="runtime/codex/<dir> for the openai-codex arm (e.g. openai-0.155.0)",
     )
     p.add_argument(
-        "--dsh-plugin-dir-fix", default=None, help="UnieAI dsh pack for dsh-unieai-fix"
+        "--rabi-plugin-dir-fix", default=None, help="UnieAI rabi pack for rabi-unieai-fix"
     )
     p.add_argument(
         "--deadline-share-fix",
         type=float,
         default=None,
-        help="dsh-unieai-fix: share of each task's agent timeout given to the loop guard as its deadline",
+        help="rabi-unieai-fix: share of each task's agent timeout given to the loop guard as its deadline",
     )
     p.add_argument(
         "--persona-rigor-fix",
         action="store_true",
-        help="dsh-unieai-fix: render the pack with UNIEAI_PERSONA_RIGOR=1 (the measured-failure persona rules)",
+        help="rabi-unieai-fix: render the pack with UNIEAI_PERSONA_RIGOR=1 (the measured-failure persona rules)",
     )
     p.add_argument(
-        "--dsh-install",
+        "--rabi-install",
         default=None,
-        help="runtime/<dir> dsh install for the dsh-* arms (default: the dsh symlink)",
+        help="runtime/<dir> rabi install for the rabi-* arms (default: the rabi symlink)",
     )
     p.add_argument(
-        "--dsh-install-fix",
+        "--rabi-install-fix",
         default=None,
-        help="runtime/<dir> dsh install for dsh-unieai-fix (default: --dsh-install)",
+        help="runtime/<dir> rabi install for rabi-unieai-fix (default: --rabi-install)",
     )
     p.add_argument(
-        "--dsh-patch",
+        "--rabi-patch",
         default=None,
-        help="explicit patch for dsh-unieai (skips config.mjs rendering)",
+        help="explicit patch for rabi-unieai (skips config.mjs rendering)",
     )
     p.add_argument(
-        "--dsh-plugins",
+        "--rabi-plugins",
         default=None,
-        help="UNIEAI_DSH_PLUGINS for dsh-unieai (all/off/ids)",
+        help="UNIEAI_RABI_PLUGINS for rabi-unieai (all/off/ids)",
     )
     p.add_argument(
         "--cpu-budget",
@@ -771,14 +771,14 @@ def main() -> int:
         .strip()
         if (RUNTIME / "codex" / args.codex_payload / "SOURCE").exists()
         else None,
-        "dsh_lock_sha256": (RUNTIME / "dsh/.lock-sha256").read_text().strip()
-        if (RUNTIME / "dsh/.lock-sha256").exists()
+        "rabi_lock_sha256": (RUNTIME / "rabi/.lock-sha256").read_text().strip()
+        if (RUNTIME / "rabi/.lock-sha256").exists()
         else None,
-        "dsh_install": os.path.realpath(RUNTIME / "dsh"),
-        "dsh_version": json.loads(
-            (RUNTIME / "dsh/node_modules/@deepseek-ai/dsh/package.json").read_text()
+        "rabi_install": os.path.realpath(RUNTIME / "rabi"),
+        "rabi_version": json.loads(
+            (RUNTIME / "rabi/node_modules/@unieai/rabi/package.json").read_text()
         )["version"]
-        if (RUNTIME / "dsh/node_modules/@deepseek-ai/dsh/package.json").exists()
+        if (RUNTIME / "rabi/node_modules/@unieai/rabi/package.json").exists()
         else None,
         "codex_version": subprocess.run(
             [str(RUNTIME / "codex" / args.codex_payload / "bin/codex"), "--version"],
@@ -790,19 +790,19 @@ def main() -> int:
             capture_output=True,
             text=True,
         ).stdout.strip(),
-        "dsh_plugin_dir": args.dsh_plugin_dir,
-        "dsh_patch": args.dsh_patch,
-        "dsh_plugins": args.dsh_plugins,
+        "rabi_plugin_dir": args.rabi_plugin_dir,
+        "rabi_patch": args.rabi_patch,
+        "rabi_plugins": args.rabi_plugins,
         "codex_payload_openai": args.codex_payload_openai,
-        "dsh_plugin_dir_fix": args.dsh_plugin_dir_fix,
-        "dsh_installs": {
+        "rabi_plugin_dir_fix": args.rabi_plugin_dir_fix,
+        "rabi_installs": {
             name: json.loads(
                 (
-                    RUNTIME / name / "node_modules/@deepseek-ai/dsh/package.json"
+                    RUNTIME / name / "node_modules/@unieai/rabi/package.json"
                 ).read_text()
             )["version"]
-            for name in {args.dsh_install, args.dsh_install_fix} - {None}
-            if (RUNTIME / name / "node_modules/@deepseek-ai/dsh/package.json").exists()
+            for name in {args.rabi_install, args.rabi_install_fix} - {None}
+            if (RUNTIME / name / "node_modules/@unieai/rabi/package.json").exists()
         },
         "deadline_share_fix": args.deadline_share_fix,
         "persona_rigor_fix": args.persona_rigor_fix,
