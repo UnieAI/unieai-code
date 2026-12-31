@@ -541,7 +541,10 @@ async fn start_listener(
     // a thread kept loaded after its client moved on (`/new`, a thread
     // switch) must not stay reachable as a peer, or a message to it starts a
     // turn no user sees.
-    let mut mesh_presence_rx = unloading_state.has_subscribers_rx.clone();
+    let mut mesh_presence_rx = unloading_state.subscribers.clone();
+    let is_shown =
+        |state: &(SubscriptionState, Instant)| !matches!(state.0, SubscriptionState::Unsubscribed);
+    let mut mesh_present = is_shown(&mesh_presence_rx.borrow());
     let mut mesh_presence_open = true;
     let verify_mcp_results = config_snapshot.history_mode
         == codex_protocol::protocol::ThreadHistoryMode::Paginated
@@ -572,8 +575,13 @@ async fn start_listener(
                         mesh_presence_open = false;
                         continue;
                     }
-                    let has_subscribers = *mesh_presence_rx.borrow_and_update();
-                    if has_subscribers {
+                    let shown = is_shown(&mesh_presence_rx.borrow_and_update());
+                    // An owner becoming an observer is still a client.
+                    if shown == mesh_present {
+                        continue;
+                    }
+                    mesh_present = shown;
+                    if shown {
                         conversation.rejoin_session_mesh().await;
                     } else {
                         conversation.withdraw_from_session_mesh().await;
