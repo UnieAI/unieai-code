@@ -1056,7 +1056,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
   const artifacts = artifactsEnabled(env);
   // Asked once per server: a cold WSL takes seconds to answer.
   windowsSandbox ??= { found: resolveWindowsSandbox({ env }) };
-  writePrivate(
+  writeAccountFile(
     patchPath,
     renderPatch({
       defaultModel: defaultRoute.model,
@@ -1071,6 +1071,7 @@ export function prepareRabi({ env = process.env, sandboxMode = "workspace-write"
       toolSearch: toolSearchConfig(env),
       windowsSandbox: windowsSandbox.found,
     }),
+    true,
   );
 
   const childEnv = {
