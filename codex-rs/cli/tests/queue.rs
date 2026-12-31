@@ -419,10 +419,10 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     };
     let (_, warning) = run(&["resume", &human], human_denial).await?;
     insta::assert_snapshot!(warning, @r#"
-    WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+    WARNING: This thread is configured to ask a human for approval. `unieai exec` runs non-interactively and immediately rejects approval requests it receives.
     - To review requests yourself, run this turn from the TUI.
-    - To change the thread's saved reviewer, pass `--approvals-reviewer auto-review` to `codex exec resume`.
-    - To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+    - To change the thread's saved reviewer, pass `--approvals-reviewer auto-review` to `unieai exec resume`.
+    - To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `unieai exec resume`.
     "#);
     run(&["resume", &auto], auto_denial).await?;
 
@@ -452,7 +452,7 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     let (remote_fresh, _) = run(&["--remote", &endpoint], never_denial).await?;
     let (_, warning) = run(&["--remote", &endpoint, "resume", &human], human_denial).await?;
     insta::assert_snapshot!(warning, @r#"
-    WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+    WARNING: This thread is configured to ask a human for approval. `unieai exec` runs non-interactively and immediately rejects approval requests it receives.
     - To review requests yourself, run this turn from the TUI.
     "#);
     run(&["--remote", &endpoint, "resume", &auto], auto_denial).await?;

@@ -1513,7 +1513,7 @@ async fn dispatch_cli(
                 && let Some(exec_endpoint) = &exec_cli.remote
                 && root_endpoint != exec_endpoint
             {
-                anyhow::bail!("`codex exec` received conflicting remote server endpoints");
+                anyhow::bail!("`unieai exec` received conflicting remote server endpoints");
             }
             exec_cli.remote = exec_cli.remote.or(root_remote);
             exec_cli.remote_auth_token_env = exec_cli
@@ -1619,7 +1619,7 @@ async fn dispatch_cli(
             if subcommand.is_some() {
                 anyhow::ensure!(
                     server_startup == codex_utils_cli::ServerStartupOptions::default(),
-                    "server startup flags require a direct `codex app-server` launch. For a managed daemon, set these options in config.toml."
+                    "server startup flags require a direct `unieai app-server` launch. For a managed daemon, set these options in config.toml."
                 );
             }
             let legacy_option_warnings = server_startup.apply(&mut root_config_overrides);
@@ -2748,7 +2748,7 @@ fn reject_unsupported_worktree_for_subcommand(
         None => Ok(()),
         Some(Subcommand::Fork(command)) if command.session_id.is_some() && !command.last => Ok(()),
         Some(Subcommand::Fork(_)) => {
-            anyhow::bail!("`codex fork --worktree` requires an explicit session ID")
+            anyhow::bail!("`unieai fork --worktree` requires an explicit session ID")
         }
         Some(Subcommand::Exec(command)) => match &command.command {
             None | Some(ExecCommand::Fork(_)) => Ok(()),
@@ -2761,7 +2761,7 @@ fn reject_unsupported_worktree_for_subcommand(
         },
         _ => {
             anyhow::bail!(
-                "`--worktree` supports new interactive sessions, `codex fork`, `codex exec`, and `codex exec fork`"
+                "`--worktree` supports new interactive sessions, `unieai fork`, `unieai exec`, and `unieai exec fork`"
             )
         }
     }
