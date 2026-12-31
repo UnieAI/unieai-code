@@ -215,7 +215,9 @@ pub(crate) struct ChatTabs<'a> {
     pub(crate) discovery: &'a Discovery,
     pub(crate) opening: Option<&'a Opening>,
     pub(crate) ids: &'a [SidebarTab],
-    // Chooser index zero is reserved for New side chat.
+    // Chooser index zero is reserved for New side chat, also when it is hidden.
+    /// Rabi Harness has no side chats, so there the row takes no space.
+    pub(crate) hide_new_chat: bool,
     pub(crate) choices: &'a [SideChat],
     pub(crate) agents: &'a [AgentRow],
     pub(crate) agent_title: Option<&'a str>,
@@ -380,6 +382,9 @@ impl ChoiceRows {
         let mut files_header = None;
         let choices = (0..tabs.choice_count())
             .map(|index| {
+                if index == 0 && tabs.hide_new_chat {
+                    return row..row;
+                }
                 if index == 1 && !tabs.choices.is_empty() {
                     chats_header = Some(row + 1);
                     row += 3;
@@ -481,6 +486,7 @@ pub(crate) fn navigate(
     let height = rows.height.max(1);
     let visible = rows.visible_choices(tabs.scroll, choice);
     let choice = match action {
+        ListAction::JumpTop if tabs.hide_new_chat => 0,
         ListAction::JumpTop => return (0, ChooserScroll::default()),
         ListAction::JumpBottom => last,
         ListAction::MoveUp | ListAction::PageUp
@@ -507,12 +513,16 @@ pub(crate) fn navigate(
             .max((choice + 1).min(last)),
         _ => return (choice, tabs.scroll),
     };
-    let selectable = |index: &usize| !tabs.agent_is_disabled(*index);
+    let selectable =
+        |index: &usize| !(tabs.hide_new_chat && *index == 0) && !tabs.agent_is_disabled(*index);
     let choice = match action {
         ListAction::MoveDown | ListAction::PageDown => (choice..=last)
             .find(selectable)
             .or_else(|| (0..choice).rev().find(selectable)),
-        _ => (0..=choice).rev().find(selectable),
+        _ => (0..=choice)
+            .rev()
+            .find(selectable)
+            .or_else(|| (choice..=last).find(selectable)),
     }
     .unwrap_or_default();
     if choice == 0 {
@@ -705,10 +715,12 @@ pub(crate) fn paint(
     };
     paint(2, Line::from("Open in sidebar").bold());
     if waiting {
-        for (offset, text) in (FIRST_CHOICE_ROW..).zip(textwrap::wrap(
-            "You can start a side chat after your first message in the main chat.",
-            width.max(1),
-        )) {
+        let text = if tabs.hide_new_chat {
+            "Files and subagents from this chat will appear here."
+        } else {
+            "You can start a side chat after your first message in the main chat."
+        };
+        for (offset, text) in (FIRST_CHOICE_ROW..).zip(textwrap::wrap(text, width.max(1))) {
             paint(offset, Line::from(text).dim());
         }
         footer.render(row(footer_y), buf);
@@ -747,7 +759,7 @@ pub(crate) fn paint(
             (' ', Default::default(), secondary)
         }
     };
-    {
+    if !tabs.hide_new_chat {
         let y = FIRST_CHOICE_ROW;
         let (marker, fill, subtitle) = row_style(0);
         let title = format!("{marker} + New side chat");

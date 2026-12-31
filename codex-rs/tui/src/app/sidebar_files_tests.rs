@@ -285,6 +285,74 @@ fn sidebar_files_chooser_matches_the_grouped_file_inventory() -> color_eyre::eyr
 }
 
 #[test]
+fn chooser_without_side_chats_lists_files_and_never_selects_the_hidden_row() {
+    use crate::keymap::ListAction;
+
+    let mut pane = super::super::sidebar::SidebarPane::default();
+    let mut files = Files::new(
+        /*cwd*/ None, /*next*/ None, /*inspect_local_paths*/ false,
+    );
+    files.extend(["one.md", "two.md"].map(|path| FileLink {
+        path: path.into(),
+        location: None,
+    }));
+    pane.files = Some(files);
+    let tabs = sidebar_chooser::ChatTabs {
+        hide_new_chat: true,
+        ..pane.chat_tabs()
+    };
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 50, /*height*/ 20,
+    );
+    let mut buffer = Buffer::empty(area);
+    sidebar_chooser::paint(
+        /*focused*/ true,
+        area,
+        &mut buffer,
+        Line::default(),
+        tabs,
+        /*choice*/ 1,
+        &sidebar_chooser::SidebarStyle {
+            new_chat: NewChatState::WaitingForMainMessage,
+            use_theme_colors: false,
+            motion: crate::motion::MotionMode::Reduced,
+            frames: &tui::FrameRequester::test_dummy(),
+            hovered_choice: None,
+            full_path: None,
+            path_scroll: 0,
+        },
+    );
+    let screen = buffer
+        .content
+        .chunks(usize::from(area.width))
+        .map(|cells| cells.iter().map(Cell::symbol).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!screen.contains("side chat"), "{screen}");
+    assert!(screen.contains("one.md"), "{screen}");
+
+    let choices = [
+        ListAction::JumpTop,
+        ListAction::MoveUp,
+        ListAction::PageUp,
+        ListAction::MoveDown,
+    ]
+    .map(|action| sidebar_chooser::navigate(area, tabs, /*choice*/ 1, action).0);
+    assert_eq!(choices, [1, 1, 1, 2]);
+    assert_eq!(
+        sidebar_chooser::row_targets(
+            area,
+            tabs,
+            /*choice*/ 1,
+            NewChatState::WaitingForMainMessage,
+        )
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>(),
+        vec![1, 2],
+    );
+}
+
+#[test]
 fn sidebar_files_follow_latest_mentions_and_preserve_selection() {
     let mut pane = super::super::sidebar::SidebarPane::default();
     pane.files = Some(Files::new(

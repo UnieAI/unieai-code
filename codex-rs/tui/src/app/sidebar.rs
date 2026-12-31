@@ -232,6 +232,7 @@ impl SidebarPane {
             scroll: self.chooser_scroll,
             opening: self.opening.as_ref(),
             ids: &self.tabs,
+            hide_new_chat: crate::unieai_engine::session_is_uac(),
             choices: &self.choices,
             agents: &self.agents.rows,
             agent_title: self.agents.detail.and_then(|id| {
