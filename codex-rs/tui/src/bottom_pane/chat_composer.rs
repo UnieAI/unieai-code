@@ -11257,8 +11257,10 @@ mod tests {
         assert!(matches!(result, InputResult::Submitted { .. }));
 
         let mut keymap = RuntimeKeymap::defaults();
-        keymap.vim_normal.move_up = vec![key_hint::plain(KeyCode::F(2))];
-        keymap.vim_normal.move_down = vec![key_hint::plain(KeyCode::F(3))];
+        std::sync::Arc::make_mut(&mut keymap.vim_normal).move_up =
+            vec![key_hint::plain(KeyCode::F(2))];
+        std::sync::Arc::make_mut(&mut keymap.vim_normal).move_down =
+            vec![key_hint::plain(KeyCode::F(3))];
         composer.set_keymap_bindings(&keymap);
         composer.set_vim_enabled(/*enabled*/ true);
 

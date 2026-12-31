@@ -1006,7 +1006,7 @@ impl App {
         if self.keymap.app.focus_agent_tree.is_pressed(key_event)
             && self.chat_widget.focus_agent_tree()
         {
-            return true;
+            return Some(KeyAction::Handled);
         }
         if self.is_side_toggle(key_event) {
             if let Some(parent) = self.current_displayed_thread_id()

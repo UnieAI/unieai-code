@@ -207,7 +207,7 @@ fn stopping_a_command_asks_first() {
             /*reopen_tasks*/ false,
         ),
         AppEventSender::new(tx),
-        keymap.list,
+        keymap.list.clone(),
     );
     view.handle_key_event(KeyEvent::from(KeyCode::Up));
     view.handle_key_event(KeyEvent::from(KeyCode::Enter));
@@ -234,7 +234,7 @@ fn stopping_an_agent_asks_first() {
             /*reopen_tasks*/ false,
         ),
         AppEventSender::new(tx),
-        keymap.list,
+        keymap.list.clone(),
     );
     insta::assert_snapshot!(render(&view, /*width*/ 72));
 }

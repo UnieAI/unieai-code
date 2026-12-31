@@ -289,10 +289,7 @@ impl ExecCell {
         let mut events = Vec::new();
         for call in &self.group.calls {
             let running = call.duration.is_none();
-            let failed = call
-                .output
-                .as_ref()
-                .is_some_and(|output| output.exit_code != 0);
+            let failed = call.nonzero_exit().is_some();
             let mut failed_pending = failed;
             for parsed in &call.parsed {
                 let (kind, source) = match parsed {

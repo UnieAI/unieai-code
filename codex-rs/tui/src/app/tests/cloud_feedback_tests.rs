@@ -110,6 +110,7 @@ async fn cloud_feedback_shares_only_the_consented_threads_history() -> Result<()
         params.feedback,
         FeedbackParams {
             classification: "bug".into(),
+            rating: None,
             reason: Some("Broken menu".into()),
             thread_id: Some(id.to_string()),
             include_logs: true,

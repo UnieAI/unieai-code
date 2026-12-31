@@ -157,7 +157,7 @@ impl App {
                         })
                 }
                 ExitReason::Fatal(_) => true,
-                ExitReason::TurnInterrupted => false,
+                ExitReason::TurnInterrupted | ExitReason::EngineSwitched => false,
             };
             let stop_hint = turn_may_be_running.then(|| {
                 self.keymap

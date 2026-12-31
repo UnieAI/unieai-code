@@ -268,12 +268,14 @@ pub(crate) fn peer_dynamic_tools() -> Vec<DynamicToolNamespaceTool> {
             name: unieai_tools::LIST_PEERS_TOOL.to_string(),
             description: unieai_tools::LIST_PEERS_DESCRIPTION.to_string(),
             input_schema: unieai_tools::list_peers_input_schema(),
+            output_schema: None,
             defer_loading: false,
         }),
         DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
             name: unieai_tools::SEND_PEER_MESSAGE_TOOL.to_string(),
             description: unieai_tools::SEND_PEER_MESSAGE_DESCRIPTION.to_string(),
             input_schema: unieai_tools::send_peer_message_input_schema(),
+            output_schema: None,
             defer_loading: false,
         }),
     ]
@@ -284,6 +286,7 @@ pub(crate) fn peer_dynamic_tools() -> Vec<DynamicToolNamespaceTool> {
                 name: name.to_string(),
                 description: description.to_string(),
                 input_schema,
+                output_schema: None,
                 defer_loading: false,
             })
         },

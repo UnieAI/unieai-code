@@ -113,7 +113,7 @@ fn crossings(segments: &[Segment], y: f64) -> Vec<(f64, i32)> {
 /// and may start between pixels, especially on a small terminal.
 pub(crate) fn blossom_coverage(x: std::ops::Range<f64>, y: std::ops::Range<f64>) -> Vec<f32> {
     const SAMPLES: usize = 8;
-    let shape = segments(paths::OPENAI, /*steps*/ 64);
+    let shape = segments(paths::UNIEAI_BUNNY, /*steps*/ 64);
     let width = (x.end.ceil() - x.start.floor()) as usize;
     let height = (y.end.ceil() - y.start.floor()) as usize;
     let mut mask = vec![0.; width * height];

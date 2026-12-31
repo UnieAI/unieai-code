@@ -30,6 +30,7 @@ impl ChatWidget {
             "peer_message",
             crate::app_command::CloudSubmissionIntent::UseKnownTurn,
             crate::unieai_mesh::peer_delivery_client_id(),
+            /*selected_cloud_threads*/ Vec::new(),
             vec![UserInput::Text {
                 text,
                 text_elements: Vec::new(),

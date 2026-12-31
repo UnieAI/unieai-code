@@ -381,10 +381,7 @@ fn chooser_without_side_chats_lists_files_and_never_selects_the_hidden_row() {
     let mut files = Files::new(
         /*cwd*/ None, /*next*/ None, /*inspect_local_paths*/ false,
     );
-    files.extend(["one.md", "two.md"].map(|path| FileLink {
-        path: path.into(),
-        location: None,
-    }));
+    files.extend(["one.md", "two.md"].map(|path| FileRow::Link(path.into())));
     pane.files = Some(files);
     let tabs = sidebar_chooser::ChatTabs {
         hide_new_chat: true,

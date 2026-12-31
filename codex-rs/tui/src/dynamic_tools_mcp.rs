@@ -107,7 +107,7 @@ impl ThreadToolTransport {
         thread: Option<ThreadId>,
     ) -> Option<PendingCaller> {
         match self {
-            Self::Dynamic => None,
+            Self::Dynamic | Self::DynamicWithPeers => None,
             Self::Mcp(server) => server.config.install(config, thread),
         }
     }

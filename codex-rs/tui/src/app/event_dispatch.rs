@@ -412,44 +412,10 @@ impl App {
                 message_id,
                 approve,
             } => self.resolve_held_peer_message(message_id, approve),
-            AppEvent::UacPeerInbound {
-                thread_id,
-                text,
-                trigger_turn,
-                reply,
-            } => {
-                let delivery = self
-                    .deliver_uac_peer_message(app_server, thread_id, text, trigger_turn)
-                    .await;
-                let _ = reply.send(delivery);
-            }
-            AppEvent::UacPeerProbe { thread_id, reply } => {
-                let _ = reply.send(self.answer_uac_peer_probe(thread_id).await);
-            }
             AppEvent::UacMeshJoined { thread_id, result } => {
                 self.handle_uac_mesh_joined(thread_id, result);
             }
             AppEvent::OpenEngineMenu => self.open_engine_menu(),
-            AppEvent::SwitchUacMode(mode) => {
-                if self.switch_uac_mode(mode) {
-                    return Ok(
-                        match self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await {
-                            AppRunControl::Exit(_) => AppRunControl::Exit(ExitReason::EngineSwitched),
-                            other => other,
-                        },
-                    );
-                }
-            }
-            AppEvent::SwitchEngine(engine) => {
-                if self.switch_engine(engine) {
-                    return Ok(
-                        match self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await {
-                            AppRunControl::Exit(_) => AppRunControl::Exit(ExitReason::EngineSwitched),
-                            other => other,
-                        },
-                    );
-                }
-            }
             AppEvent::SystemSleep => {
                 if let Some(thread_id) = self.voice_owner_thread_id()
                     && let Some(owner) = self.voice_widget_for_thread(thread_id)
@@ -1393,10 +1359,6 @@ impl App {
                 label,
                 reopen_tasks,
             } => self.confirm_stop_task(target, label, reopen_tasks),
-            AppEvent::StopTask {
-                target,
-                reopen_tasks,
-            } => self.stop_task(app_server, target, reopen_tasks).await,
             AppEvent::OpenTask(target) => self.open_task(app_server, target),
             AppEvent::TaskOutputLoaded { title, result } => {
                 self.show_task_output(tui, title, result);
@@ -1435,7 +1397,7 @@ impl App {
                         "No MCP sign-in is waiting for a callback. Start one with `/mcp login <name>`."
                             .to_string(),
                     );
-                    return Ok(AppRunControl::Continue);
+                    return Ok(Dispatch::Done(AppRunControl::Continue));
                 };
                 match crate::mcp_login_callback::callback_target(&authorization_url, &url) {
                     Ok(target) => {
@@ -2566,6 +2528,11 @@ impl App {
             // async driver. Keep guards above this list so partial matches still take priority.
             AppEvent::OpenDaemonMenu
             | AppEvent::ConfirmDaemonUpdate(..)
+            | AppEvent::UacPeerInbound { .. }
+            | AppEvent::UacPeerProbe { .. }
+            | AppEvent::SwitchUacMode(..)
+            | AppEvent::SwitchEngine(..)
+            | AppEvent::StopTask { .. }
             | AppEvent::RunDaemonUpdate(..)
             | AppEvent::UserVerificationApproved { .. }
             | AppEvent::UserVerificationFinished { .. }

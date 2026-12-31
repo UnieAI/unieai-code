@@ -240,6 +240,7 @@ impl App {
                 key,
                 super::dynamic_tool_tasks::DynamicToolTask {
                     source: params.thread_id.clone(),
+                    deferred: None,
                     generation,
                     reply,
                     task: None,
@@ -278,9 +279,10 @@ impl App {
             key,
             super::dynamic_tool_tasks::DynamicToolTask {
                 source: params.thread_id.clone(),
+                deferred: None,
                 generation,
                 reply,
-                task: Some(task),
+                task: Some(tokio_util::task::AbortOnDropHandle::new(task)),
             },
         );
         true
@@ -453,8 +455,8 @@ impl App {
                 .notify_peer_message(&from, &message.content);
         }
         self.unread_peer_messages = self.unread_peer_messages.saturating_add(new_messages.len());
-        self.chat_widget
-            .set_unread_peer_messages(self.unread_peer_messages);
+        let unread = self.unread_peer_messages;
+        self.chat_widget.set_unread_peer_messages(unread);
         self.peer_rows = peers.clone();
         self.refresh_agent_tree();
 

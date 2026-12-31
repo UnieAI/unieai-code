@@ -19,6 +19,44 @@ impl App {
             self.verify_managed_daemon().await;
         }
         match event {
+            AppEvent::UacPeerInbound {
+                thread_id,
+                text,
+                trigger_turn,
+                reply,
+            } => {
+                let delivery = self
+                    .deliver_uac_peer_message(app_server, thread_id, text, trigger_turn)
+                    .await;
+                let _ = reply.send(delivery);
+            }
+            AppEvent::UacPeerProbe { thread_id, reply } => {
+                let _ = reply.send(self.answer_uac_peer_probe(thread_id).await);
+            }
+            AppEvent::SwitchUacMode(mode) => {
+                if self.switch_uac_mode(mode) {
+                    return Ok(
+                        match self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await {
+                            AppRunControl::Exit(_) => AppRunControl::Exit(ExitReason::EngineSwitched),
+                            other => other,
+                        },
+                    );
+                }
+            }
+            AppEvent::SwitchEngine(engine) => {
+                if self.switch_engine(engine) {
+                    return Ok(
+                        match self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await {
+                            AppRunControl::Exit(_) => AppRunControl::Exit(ExitReason::EngineSwitched),
+                            other => other,
+                        },
+                    );
+                }
+            }
+            AppEvent::StopTask {
+                target,
+                reopen_tasks,
+            } => self.stop_task(app_server, target, reopen_tasks).await,
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if self.daemon_cli_executable.is_some()
                     && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)

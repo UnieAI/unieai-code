@@ -293,12 +293,12 @@ impl App {
         // have their own surfaces: the unread badge, transcript cards, and
         // `/peers`.
         self.chat_widget.set_agent_tree_agents(rows);
-        self.chat_widget
-            .set_agent_tree_hidden_done(if show_finished {
-                0
-            } else {
-                self.tasks.hidden_done()
-            });
+        let hidden_done = if show_finished {
+            0
+        } else {
+            self.tasks.hidden_done()
+        };
+        self.chat_widget.set_agent_tree_hidden_done(hidden_done);
     }
 
     /// Whether a subagent's row belongs on the resident tree.
