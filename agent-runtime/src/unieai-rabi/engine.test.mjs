@@ -15,7 +15,7 @@ import {
   historyTurn,
   newSessionWhenRoutesReady,
 } from "./engine.mjs";
-import { configuredUacMode, parseUacMode, permissionMode, pickDefaultModel, renderCredentials, renderPatch, renderSettings, selectPlugins } from "./config.mjs";
+import { configuredUacMode, parseUacMode, permissionMode, pickDefaultModel, replacementModel, renderCredentials, renderPatch, renderSettings, selectPlugins } from "./config.mjs";
 
 /** A fake agent: `script(request, agent)` answers each client request. */
 function fakeAgent(script) {
@@ -299,9 +299,67 @@ test("helpers: args, diffs, model options, config rendering", () => {
   assert.equal(pickDefaultModel({ configured: "GLM-5.2", listed: ["B", "C"] }), "B");
   assert.equal(pickDefaultModel({ configured: "C", listed: ["B", "C"] }), "C");
   assert.equal(pickDefaultModel({ configured: "C", listed: [] }), "C");
+  assert.equal(pickDefaultModel({
+    configured: "UNAI-DeepSeek-V4.1-Flash-1017",
+    listed: ["Qwen", "UNAI-DeepSeek-V4.1-Flash"],
+  }), "UNAI-DeepSeek-V4.1-Flash");
+  assert.equal(replacementModel("UNAI-DeepSeek-V4.1-Flash-1017", ["Qwen"]), null);
+  assert.equal(replacementModel("UNAI-DeepSeek-V4.1-Flash-1017", ["UNAI-DeepSeek-V4.1-Flash-1017", "UNAI-DeepSeek-V4.1-Flash"]), "UNAI-DeepSeek-V4.1-Flash-1017");
 
   assert.equal(permissionMode("readOnly"), "read-only");
   assert.equal(permissionMode(undefined), "workspace-write");
+});
+
+test("a renamed gateway model is selected even when ACP initially advertises the retired model", async () => {
+  const stable = "UNAI-DeepSeek-V4.1-Flash";
+  const retired = `${stable}-1017`;
+  const option = (id) => JSON.stringify(["unieai", id]);
+  const options = (id) => [{ id: "model", type: "select", currentValue: option(id), options: [{ value: option(id), name: id }] }];
+  let selected = retired;
+  const { client } = fakeAgent(async ({ method, params }) => {
+    if (method === "session/new") return { sessionId: "s1", configOptions: options(retired) };
+    if (method === "session/set_config_option") {
+      assert.equal(params.value, option(stable));
+      selected = stable;
+      return { configOptions: options(stable) };
+    }
+    if (method === "session/prompt") {
+      assert.equal(selected, stable);
+      return { stopReason: "end_turn" };
+    }
+    return {};
+  });
+  const engine = createRabiEngine({ host: createRabiHost({ connect: async () => client }), workspace: "/w", model: stable });
+  await engine.send("hi");
+  assert.equal(selected, stable);
+});
+
+test("a failed model selection after resume never starts a new conversation", async () => {
+  let selected = "GLM-5.2";
+  let attempts = 0;
+  const selectedOptions = () => MODEL_OPTIONS.map((entry) => ({
+    ...entry, currentValue: JSON.stringify(["unieai", selected]),
+  }));
+  const { client, calls } = fakeAgent(async ({ method, params }) => {
+    if (method === "session/resume") return { sessionId: "previous", configOptions: selectedOptions() };
+    if (method === "session/set_config_option") {
+      if (++attempts === 1) throw new Error("model registration not ready");
+      selected = JSON.parse(params.value)[1];
+      return { configOptions: selectedOptions() };
+    }
+    if (method === "session/prompt") {
+      assert.equal(params.sessionId, "previous");
+      assert.equal(selected, "MiniMax-M2");
+      return { stopReason: "end_turn" };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  const engine = createRabiEngine({ host: createRabiHost({ connect: async () => client }), workspace: "/w", model: "MiniMax-M2", resumeState: { sessionId: "previous" } });
+  await assert.rejects(engine.send("first"));
+  await engine.send("retry");
+  assert.equal(engine.sessionId, "previous");
+  assert.equal(calls.filter(({ method }) => method === "session/new").length, 0);
+  assert.equal(attempts, 2);
 });
 
 test("session/new is retried while rabi is still registering providers", async () => {

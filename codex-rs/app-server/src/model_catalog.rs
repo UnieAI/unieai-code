@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 
 use codex_config::ConfigLayerStack;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::UNIEAI_PROVIDER_ID;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -31,6 +34,8 @@ struct CatalogState {
     needs_reload: bool,
     config: Arc<Config>,
     models_manager: SharedModelsManager,
+    last_rabi_refresh: Option<Instant>,
+    rabi_models: Option<Vec<codex_login::unieai::UnieAIModel>>,
 }
 
 impl ModelCatalog {
@@ -49,6 +54,8 @@ impl ModelCatalog {
                 needs_reload: false,
                 config,
                 models_manager,
+                last_rabi_refresh: None,
+                rabi_models: None,
             }),
         }
     }
@@ -61,6 +68,58 @@ impl ModelCatalog {
             .map(AbsolutePathBuf::from_absolute_path)
             .transpose()?;
         self.config_manager.load_config_layers(cwd).await
+    }
+
+    /// Rabi's desktop entitlements can change while both the TUI and app
+    /// server are alive. Sync before a picker read (also used before a Rabi
+    /// turn), then reload the injected catalog if the saved list changed.
+    /// Coalesce closely spaced requests from concurrent UI/agent sessions.
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "serialize account refresh with catalog invalidation"
+    )]
+    pub(crate) async fn refresh_rabi_models(&self, requested_provider: Option<&str>) {
+        use codex_login::unieai::UnieAIAccountKind;
+        use codex_login::unieai::load_unieai_credentials;
+        use codex_login::unieai_rabi::sync_rabi_account;
+
+        let mut state = self.state.lock().await;
+        if requested_provider.unwrap_or(&state.config.model_provider_id) != UNIEAI_PROVIDER_ID {
+            return;
+        }
+        let home = state.config.codex_home.clone();
+        let Some(credentials) = load_unieai_credentials(home.as_path()) else {
+            return;
+        };
+        if credentials.account != UnieAIAccountKind::Rabi {
+            return;
+        }
+        if state
+            .last_rabi_refresh
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+        {
+            state.last_rabi_refresh = Some(Instant::now());
+            match tokio::time::timeout(
+                Duration::from_secs(3),
+                sync_rabi_account(home.as_path(), credentials),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => tracing::warn!(%err, "Rabi model sync failed; using saved models"),
+                Err(_) => tracing::warn!("Rabi model sync timed out; using saved models"),
+            }
+        }
+        // The TUI may also have synced the file before contacting this daemon.
+        // Compare with the catalog this process has seen, not just the result
+        // of the last HTTP request.
+        let models = load_unieai_credentials(home.as_path())
+            .filter(|credentials| credentials.account == UnieAIAccountKind::Rabi)
+            .map(|credentials| credentials.models());
+        if state.rabi_models != models {
+            state.rabi_models = models;
+            state.needs_reload = true;
+        }
     }
 
     /// Reloads catalog configuration on the next read.

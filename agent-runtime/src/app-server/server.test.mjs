@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHandlers, textOf, userAgent, startAppServer } from "./server.mjs";
+import { resolveRabiEntitledModel } from "../unieai-rabi/config.mjs";
 import { createDispatcher } from "./rpc.mjs";
 import { validateAgainstSchema } from "./schema-check.mjs";
 
@@ -80,6 +81,94 @@ test("a turn answers immediately and reports progress as notifications", async (
   ]);
   assert.ok(methods.includes("turn/completed"), "the turn reports it finished");
   assert.equal(methods.at(-1), "thread/status/changed", "and the thread goes back to idle");
+});
+
+test("a reused thread resolves a renamed gateway model before its next turn", async () => {
+  const old = "UNAI-DeepSeek-V4.1-Flash-1017";
+  const stable = "UNAI-DeepSeek-V4.1-Flash";
+  let available = old;
+  const used = [];
+  const emitted = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: old,
+    resolveModel: async (model) => model === old ? available : model,
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => { if (changed) model = changed; },
+      send: async () => { used.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit: (method, params) => emitted.push([method, params]) };
+  const started = await h["thread/start"]({ model: old }, ctx);
+  await h["turn/start"]({ threadId: started.thread.id, input: "first" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  available = stable;
+  await h["turn/start"]({ threadId: started.thread.id, model: old, input: "second" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(used, [old, stable]);
+  assert.equal(emitted.find(([method]) => method === "thread/settings/updated")?.[1].threadSettings.model, stable);
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.model, stable);
+  const next = await h["thread/start"]({}, ctx);
+  assert.equal(next.model, stable, "a new window no longer inherits the daemon's retired default");
+});
+
+test("revoked selections do not silently start a different billed model", async () => {
+  let listed = ["old", "other"];
+  const calls = [];
+  const emitted = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: "old",
+    resolveModel: async (model, _provider, options) => resolveRabiEntitledModel(model, listed, options?.requireAvailable),
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => { if (changed) model = changed; },
+      send: async () => { calls.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit: (method, params) => emitted.push([method, params]) };
+  const { thread } = await h["thread/start"]({ model: "old" }, ctx);
+  listed = ["other"];
+  await assert.rejects(h["turn/start"]({ threadId: thread.id, input: "hello" }, ctx), /Open \/model/);
+  assert.deepEqual(calls, []);
+  const resumed = await h["thread/resume"]({ threadId: thread.id, excludeTurns: true }, ctx);
+  assert.equal(resumed.model, "old", "the conversation retains the user's choice until they select another");
+  await h["turn/steer"]({ threadId: thread.id, input: "queued" }, ctx);
+  assert.deepEqual(calls, [], "idle steer cannot bypass the entitlement check");
+  assert.match(emitted.find(([method]) => method === "error")?.[1].error.message ?? "", /Open \/model/);
+  await h["thread/settings/update"]({ threadId: thread.id, model: "other" }, ctx);
+  await h["turn/start"]({ threadId: thread.id, input: "hello" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ["other"]);
+});
+
+test("a model selection failure remains retryable after ACP reload catches up", async () => {
+  let listed = ["old"];
+  let changedAttempts = 0;
+  const calls = [];
+  const h = createHandlers({
+    codexHome: "/h",
+    defaultModel: "old",
+    resolveModel: async (model) => model === "old" ? listed[0] : model,
+    createEngineFor: ({ model }) => ({
+      configure: async ({ model: changed }) => {
+        if (++changedAttempts === 1) throw new Error("ACP catalog is not ready");
+        model = changed;
+      },
+      send: async () => { calls.push(model); return { text: "OK" }; },
+    }),
+  });
+  const ctx = { emit() {} };
+  const { thread } = await h["thread/start"]({ model: "old" }, ctx);
+  await h["turn/start"]({ threadId: thread.id, input: "first" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  listed = ["new"];
+  await assert.rejects(h["turn/start"]({ threadId: thread.id, input: "second" }, ctx), /ACP catalog is not ready/);
+  assert.deepEqual(calls, ["old"]);
+  await h["turn/start"]({ threadId: thread.id, input: "retry" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(changedAttempts, 2);
+  assert.deepEqual(calls, ["old", "new"]);
 });
 
 test("the thread preview is the first thing the user asked", async () => {

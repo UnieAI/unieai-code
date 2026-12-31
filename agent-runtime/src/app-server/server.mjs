@@ -617,15 +617,28 @@ export function createHandlers({
    * Start a turn with the messages a running turn refused (see turn/steer).
    * Their client ids are kept, so each one stops being pending in the client.
    */
-  const sendQueuedInput = (thread) => {
+  const sendQueuedInput = async (thread) => {
+    if (thread.activeTurn || thread.startingTurn) return;
     const queued = thread.queuedInput ?? [];
+    if (!queued.length) return;
     thread.queuedInput = [];
-    if (!queued.length || thread.activeTurn) return;
     const text = queued.map((entry) => entry.text).join("\n\n");
     const images = queued.flatMap((entry) => entry.images ?? []);
     const turn = beginTurn(thread);
     for (const entry of queued) emitUserMessage(thread, entry.text, entry.clientId);
-    runSend(thread, turn, { text, shown: text, images });
+    try {
+      const modelChanged = await applySettings(thread, {}, { checkModel: true });
+      ensureEngine(thread, null);
+      if (modelChanged) {
+        thread.connection.emit("thread/settings/updated", {
+          threadId: thread.id,
+          threadSettings: threadSettings(thread),
+        });
+      }
+      runSend(thread, turn, { text, shown: text, images });
+    } catch (error) {
+      turn.finish({ error });
+    }
   };
 
   /**
@@ -825,9 +838,12 @@ export function createHandlers({
    * the thread (so a resumed thread has them) and handed to its engine,
    * which applies them from the next step on.
    */
-  const applySettings = async (thread, params) => {
+  const applySettings = async (thread, params, { checkModel = false, allowUnavailable = false } = {}) => {
     const changed = (value, current) => (typeof value === "string" && value && value !== current ? value : null);
-    const model = changed(resolveModel(params?.model), thread.model);
+    const requested = params?.model ?? (checkModel ? thread.model : null);
+    const model = changed(requested ? await resolveModel(requested, thread.modelProvider, {
+      requireAvailable: !allowUnavailable,
+    }) : null, thread.model);
     const effort = changed(params?.effort, thread.effort);
     const wanted = Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, value]) => value));
     const permissions = { ...thread.permissions, ...wanted };
@@ -836,13 +852,25 @@ export function createHandlers({
     // is what the client matches against to see its change took effect.
     const profile = typeof params?.permissions === "string" ? params.permissions : null;
     const profileChanged = profile !== null && profile !== thread.permissionProfile;
-    if (profileChanged) thread.permissionProfile = profile;
     if (!model && !effort && !permissionsChanged && !profileChanged) return;
+    const previous = {
+      model: thread.model,
+      effort: thread.effort,
+      permissions: thread.permissions,
+      permissionProfile: thread.permissionProfile,
+    };
+    if (profileChanged) thread.permissionProfile = profile;
     if (model) thread.model = model;
     if (effort) thread.effort = effort;
     if (permissionsChanged) thread.permissions = permissions;
+    try {
+      await thread.engine?.configure?.({ model, effort, permissions: permissionsChanged });
+    } catch (error) {
+      Object.assign(thread, previous);
+      throw error;
+    }
     persist(thread);
-    await thread.engine?.configure?.({ model, effort, permissions: permissionsChanged });
+    return Boolean(model);
   };
 
   /**
@@ -862,7 +890,7 @@ export function createHandlers({
   const keepMeta = (meta, turnIds) => Object.fromEntries(turnIds.filter((id) => meta?.[id]).map((id) => [id, meta[id]]));
 
   const requireIdle = (thread, what) => {
-    if (thread.activeTurn) {
+    if (thread.activeTurn || thread.startingTurn) {
       throw new RpcError(RPC.INVALID_REQUEST, `cannot ${what} while a turn is running`);
     }
   };
@@ -1117,7 +1145,7 @@ export function createHandlers({
     async "thread/start"(params, ctx) {
       const thread = newThread({
         cwd: params?.cwd || process.cwd(),
-        model: resolveModel(params?.model),
+        model: await resolveModel(params?.model ?? defaultModel, params?.modelProvider ?? defaultProvider),
         modelProvider: params?.modelProvider,
         ephemeral: params?.ephemeral ?? false,
         mode: threadMode(),
@@ -1182,6 +1210,7 @@ export function createHandlers({
       const thread = getThread(params?.threadId);
       const command = String(params?.command ?? "").trim();
       if (!command) throw new RpcError(RPC.INVALID_PARAMS, "thread/shellCommand needs a command");
+      if (thread.startingTurn) throw new RpcError(RPC.INVALID_REQUEST, "cannot run a shell command while a turn is starting");
       thread.connection.attach(ctx, { drive: true });
       const own = thread.activeTurn ? null : beginTurn(thread);
       // A turn of its own has nothing in the engine's history.
@@ -1249,9 +1278,23 @@ export function createHandlers({
       // TUI that started the thread answered for whatever session that TUI
       // showed later, or not at all).
       thread.connection.attach(ctx, { drive: "claim" });
-      ensureEngine(thread, ctx);
       // Every turn/start carries the client's current model and permissions.
-      await applySettings(thread, params);
+      // Resolve against the current catalog before opening/configuring the
+      // engine, and tell the TUI when a retired model was replaced.
+      thread.startingTurn = true;
+      try {
+        const modelChanged = await applySettings(thread, params, { checkModel: true });
+        if (thread.activeTurn) throw new RpcError(RPC.INVALID_REQUEST, "cannot start a turn while a turn is running");
+        ensureEngine(thread, ctx);
+        if (modelChanged) {
+          thread.connection.emit("thread/settings/updated", {
+            threadId: thread.id,
+            threadSettings: threadSettings(thread),
+          });
+        }
+      } finally {
+        thread.startingTurn = false;
+      }
       const turn = beginTurn(thread, { userText: text, clientId: params?.clientUserMessageId ?? null });
       // The user's `!` commands since the last turn go to the model with it.
       const notes = thread.shellNotes ?? [];
@@ -1278,11 +1321,10 @@ export function createHandlers({
       // session with it. Send it as a turn of its own instead: that is where
       // it was headed anyway once the running turn finished.
       if (!turn) {
-        // Steering can be the first thing a resumed thread is asked to do, so
-        // the engine may not exist yet; turn/start would have made it here.
-        ensureEngine(thread, ctx);
+        // Steering can arrive during the catalog refresh of a new turn.
+        // Keep it queued until that turn finishes.
         thread.queuedInput = [...(thread.queuedInput ?? []), { text, clientId, images }];
-        sendQueuedInput(thread);
+        await sendQueuedInput(thread);
         return { turnId: thread.activeTurn?.id ?? thread.turnIds.at(-1) ?? "" };
       }
       if (params?.expectedTurnId && params.expectedTurnId !== turn.id) {
@@ -1427,6 +1469,7 @@ export function createHandlers({
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
       await resumeWith(thread, params);
+      if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     },
@@ -1603,6 +1646,7 @@ export function createHandlers({
       const thread = threads.get(params?.threadId);
       if (!thread) throw new RpcError(RPC.METHOD_NOT_FOUND, "thread/resume is not supported by this engine");
       await resumeWith(thread, params);
+      if (!thread.activeTurn && !thread.startingTurn) await applySettings(thread, { model: thread.model }, { allowUnavailable: true });
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     };
