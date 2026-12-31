@@ -1136,6 +1136,7 @@ async fn status_snapshot_includes_enterprise_monthly_credit_limit() {
     let mut config = test_config(&temp_home).await;
     config.model = Some("gpt-5.1-codex-max".to_string());
     config.model_provider_id = "openai".to_string();
+    config.model_provider = config.model_providers["openai"].clone();
     set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
 
     let account_display = test_status_account_display();
