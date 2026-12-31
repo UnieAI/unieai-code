@@ -104,10 +104,6 @@ pub enum SlashCommand {
     MemoryUpdate,
 }
 
-/// Appended to the popup description of a command that is listed but not
-/// served yet in UnieAI Code.
-pub(crate) const COMING_SOON_MARKER: &str = " (coming soon)";
-
 /// What decides whether a command is "coming soon" in this session. The
 /// default marks nothing but `/app`, which is upstream's behavior otherwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,12 +117,22 @@ pub(crate) struct ComingSoonContext {
     /// `/feedback` would upload to OpenAI's Sentry: no `[feedback]
     /// webhook_url` routes it to UnieAI.
     pub(crate) feedback_to_openai: bool,
+    /// No Remote Control relay is configured, and UnieAI's hosted one is not
+    /// live yet, so `/remote-control` could only answer with an error.
+    pub(crate) no_remote_relay: bool,
 }
 
 impl SlashCommand {
-    /// Whether this command is listed, marked "(coming soon)", and answered
-    /// with a notice instead of running. The one place that decides it: the
-    /// popup, the palette, tooltips and dispatch all ask here.
+    /// Whether this command is left out of the popup, the palette and the
+    /// tooltips because it does not work in this session. Typed in full it is
+    /// still found, so the user gets a reason instead of "unknown command".
+    pub(crate) fn hidden(self, context: ComingSoonContext) -> bool {
+        self.coming_soon(context)
+            // Still runs when typed: the server knows whether a relay answers.
+            || (self == SlashCommand::RemoteControl && context.no_remote_relay)
+    }
+
+    /// Whether this command is answered with a notice instead of running.
     pub(crate) fn coming_soon(self, context: ComingSoonContext) -> bool {
         match self {
             // Hands the session to the Codex desktop app (`codex://`), which
@@ -467,6 +473,7 @@ mod tests {
             uac_engine: true,
             no_openai_services: true,
             feedback_to_openai: true,
+            no_remote_relay: true,
         }));
     }
 
@@ -528,6 +535,7 @@ mod tests {
                 uac_engine: false,
                 no_openai_services: true,
                 feedback_to_openai: true,
+                no_remote_relay: true,
             }),
             vec!["app", "voice", "rc", "apps", "feedback"]
         );
@@ -540,6 +548,7 @@ mod tests {
                 uac_engine: true,
                 no_openai_services: true,
                 feedback_to_openai: false,
+                no_remote_relay: true,
             }),
             vec![
                 "approve", "memories", "hooks", "review", "app", "plan", "voice", "side", "btw",
@@ -562,6 +571,7 @@ mod tests {
                             uac_engine,
                             no_openai_services,
                             feedback_to_openai,
+                            no_remote_relay: true,
                         };
                         assert!(!command.coming_soon(context), "{command:?} {context:?}");
                     }
@@ -576,5 +586,20 @@ mod tests {
             SlashCommand::AutoReview.coming_soon_message(),
             "/approve is coming soon in UnieAI Code."
         );
+    }
+
+    #[test]
+    fn remote_control_is_hidden_without_a_relay_but_still_runs() {
+        for no_remote_relay in [false, true] {
+            let context = ComingSoonContext {
+                no_remote_relay,
+                ..Default::default()
+            };
+            assert_eq!(
+                SlashCommand::RemoteControl.hidden(context),
+                no_remote_relay
+            );
+            assert!(!SlashCommand::RemoteControl.coming_soon(context));
+        }
     }
 }

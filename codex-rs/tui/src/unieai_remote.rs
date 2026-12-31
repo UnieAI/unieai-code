@@ -44,6 +44,18 @@ const VIEWER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// White modules around the code, as scanners need.
 const QUIET_ZONE: usize = 2;
 
+/// Whether a Remote Control relay is set: `UNIEAI_REMOTE_RELAY_URL`, or
+/// `relayUrl` in `$CODEX_HOME/remote-control/settings.json`. Without one the
+/// server falls back to UnieAI's hosted relay, which is not live yet.
+pub(crate) fn relay_configured(codex_home: &Path) -> bool {
+    std::env::var("UNIEAI_REMOTE_RELAY_URL").is_ok_and(|url| !url.is_empty())
+        || std::fs::read_to_string(codex_home.join("remote-control/settings.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|settings| Some(!settings.get("relayUrl")?.as_str()?.is_empty()))
+            .unwrap_or(false)
+}
+
 pub(crate) const ONLY_UAC: &str =
     "Remote Control works on the Rabi Harness engine only.";
 

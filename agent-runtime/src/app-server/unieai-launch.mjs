@@ -30,7 +30,7 @@ export const log = (...parts) => process.stderr.write(`${parts.join(" ")}\n`);
 /** How long the server waits for another client before stopping. */
 const IDLE_EXIT_MS = Number(process.env.UNIEAI_UAC_IDLE_EXIT_MS) || 15_000;
 
-export async function launchAppServer({ name, version, buildEngine, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onShutdown = async () => {}, onHandOver = () => {} }) {
+export async function launchAppServer({ name, version, buildEngine, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, startupWarning = null, onShutdown = async () => {}, onHandOver = () => {} }) {
   let idleTimer = null;
   const codexHome = process.env.CODEX_HOME || process.env.UNIEAI_HOME || join(homedir(), ".unieai");
   const socketPath =
@@ -72,6 +72,7 @@ export async function launchAppServer({ name, version, buildEngine, sandboxMode,
     defaultModel,
     threadMode,
     resolveModel,
+    startupWarning,
     // The server is this client's: when the client goes, so does it, unless
     // another connects first (an engine switch or an update relaunches the
     // client within seconds). Left running, it would serve the next client

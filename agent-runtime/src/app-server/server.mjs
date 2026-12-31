@@ -237,6 +237,9 @@ export function createHandlers({
   // for another account names models this one does not have, and the client
   // would otherwise show a model no turn runs on.
   resolveModel = (model) => model,
+  // Something about this machine the user should know (a missing sandbox),
+  // shown when a session starts.
+  startupWarning = null,
 }) {
   // Thread state lives here, not in the Rust process: its ThreadStateManager
   // keeps threads in an in-process HashMap, so a thread created there is not
@@ -1133,6 +1136,7 @@ export function createHandlers({
       // The TUI expects the notification as well as the response; without it the
       // session list and header stay empty.
       ctx?.emit?.("thread/started", { thread: response.thread });
+      if (startupWarning && !thread.ephemeral) ctx?.emit?.("warning", { threadId: thread.id, message: startupWarning });
       return response;
     },
 
@@ -1710,8 +1714,8 @@ export function textOf(input) {
  * — useful in tests, wrong in production, where the platform surface has to
  * reach the Rust app-server.
  */
-export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, forward = null, onError = () => {}, onTrace = null, onIdle = null, loopback = false, authToken = null }) {
-  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError });
+export async function startAppServer({ socketPath, createEngineFor, codexHome, version, sandboxMode, threadStore = null, defaultModel = null, threadMode, resolveModel, onTurnError, startupWarning = null, forward = null, onError = () => {}, onTrace = null, onIdle = null, loopback = false, authToken = null }) {
+  const handlers = createHandlers({ createEngineFor, codexHome, version, sandboxMode, threadStore, defaultModel, threadMode, resolveModel, onTurnError, startupWarning });
   // Ours are unknown to the Rust side: a thread id it would look up is dropped.
   const forwardPlatform = forward
     ? (method, params, ...context) => {

@@ -282,7 +282,11 @@ impl BottomPaneView for ExperimentalFeaturesView {
                 let mut count = 0;
                 for feature in features {
                     if feature.stage != ExperimentalFeatureStage::Beta
-                        || matches!(feature.name.as_str(), "worktrees" | "realtime_conversation")
+                        || matches!(
+                            feature.name.as_str(),
+                            // Allowance history of ChatGPT consumer accounts.
+                            "worktrees" | "realtime_conversation" | "analytics_plan_history"
+                        )
                     {
                         continue;
                     }

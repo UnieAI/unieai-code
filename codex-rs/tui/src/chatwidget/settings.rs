@@ -379,12 +379,14 @@ impl ChatWidget {
     }
 
     /// What makes a slash command "coming soon" in this session: the engine,
-    /// whether the provider is OpenAI's, and where /feedback would go.
+    /// whether the provider is OpenAI's, where /feedback would go, and whether
+    /// Remote Control has a relay.
     pub(super) fn coming_soon_context(&self) -> ComingSoonContext {
         ComingSoonContext {
             uac_engine: crate::unieai_engine::session_is_uac(),
             no_openai_services: !self.config.model_provider.is_openai(),
             feedback_to_openai: self.config.feedback_webhook_url.is_none(),
+            no_remote_relay: !crate::unieai_remote::relay_configured(&self.config.codex_home),
         }
     }
 

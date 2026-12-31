@@ -23,11 +23,16 @@
  * gets), `approveEscalation` (the same approval flow), `ctx.shellEnv` (the
  * managed RABI_* facts). Load it with a patch `insert` by file URL and disable
  * the `tool-bash` row (see config.mjs).
+ *
+ * On Windows the host may mount a sandbox whose `wsl` puts commands on the
+ * Linux side (UnieAI Code's unieai-wsl-sandbox.mjs): bash, its working
+ * directory and its environment then live in WSL, confined or not. The host
+ * passes `shellNote`, which tells the model where that is.
  */
 import { spawn as spawnDetached } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { constants as osConstants, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   ESCALATION_TARGETS,
@@ -431,6 +436,7 @@ class PipeSession extends ExecSession {
     // The subprocess seam has no "SIGINT only" verb for pipes; terminate() is
     // TERM then KILL on the whole process range.
     this.handle.terminate();
+    void this.reap?.();
   }
 
   async write() {
@@ -439,7 +445,7 @@ class PipeSession extends ExecSession {
 
   async terminate() {
     this.handle.terminate();
-    await this.handle.waitForExit?.(AbortSignal.timeout(10_000)).catch(() => false);
+    await Promise.all([this.handle.waitForExit?.(AbortSignal.timeout(10_000)).catch(() => false), this.reap?.()]);
   }
 }
 
@@ -486,7 +492,7 @@ class TtySession extends ExecSession {
   }
 
   async terminate() {
-    await this.term.terminate().catch(() => {});
+    await Promise.all([this.term.terminate().catch(() => {}), this.reap?.()]);
   }
 }
 
@@ -822,17 +828,21 @@ export function apply(ctx, config = {}) {
    * parent, outlives rabi, and exits with the service. Killing the reported
    * PID (the shell) still stops the whole service.
    */
-  const launchDetached = async ({ argv, cwd, env, confined, mode }) => {
+  const launchDetached = async ({ argv, cwd, env, confined, mode, wsl, token }) => {
     const dir = join(tmpdir(), "unieai-exec-detached");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const log = join(dir, `${Date.now()}-${randomBytes(3).toString("hex")}.log`);
     const fd = openSync(log, "a", 0o600);
     let child;
     try {
-      child = spawnDetached("/bin/sh", ["-c", DETACH_HOLDER, "unieai-detached", ...argv], {
+      // In WSL the open wsl.exe is the holder: a distribution with no client
+      // left is shut down, background processes and all.
+      const [file, ...args] = wsl ? argv : ["/bin/sh", "-c", DETACH_HOLDER, "unieai-detached", ...argv];
+      child = spawnDetached(file, args, {
         cwd,
         env: { ...process.env, ...env },
         detached: true,
+        windowsHide: true,
         stdio: ["ignore", fd, fd],
       });
     } finally {
@@ -862,7 +872,7 @@ export function apply(ctx, config = {}) {
         running: true,
         output:
           `Started a detached process, PID ${child.pid}. It keeps running after this session ends.\n` +
-          `Log: ${log}\nStop it with \`kill ${child.pid}\` when it is no longer needed.\n${tail()}`,
+          `Log: ${log}\nStop it with \`${wsl ? wsl.stopCommand(token) : `kill ${child.pid}`}\` when it is no longer needed.\n${tail()}`,
         mode,
         confined,
       };
@@ -896,15 +906,7 @@ export function apply(ctx, config = {}) {
     // the runner's own stderr (sandbox diagnostics) is still read separately.
     const script = tty ? args.cmd : `exec 2>&1\n${args.cmd}`;
     let argv = ["bash", login ? "-lc" : "-c", script];
-    let confined;
-    if (mode !== "danger-full-access") {
-      const provider = sandbox();
-      if (!provider) throw new Error(`sandbox mode "${mode}" requires a ctx.sandbox provider`);
-      confined = await provider.confine(argv, { ...standing, mode }, exec.signal);
-      argv = confined.argv;
-    }
-    exec.signal?.throwIfAborted();
-    const env = {
+    let env = {
       NO_COLOR: "1",
       TERM: "dumb",
       PAGER: "cat",
@@ -915,7 +917,26 @@ export function apply(ctx, config = {}) {
       LC_CTYPE: "C.UTF-8",
       ...(ctx.shellEnv?.collect(exec) ?? {}),
     };
-    if (args.detach === true) return { detached: await launchDetached({ argv, cwd, env, confined, mode }) };
+    const provider = sandbox();
+    const wsl = provider?.wsl;
+    const token = wsl ? randomBytes(12).toString("hex") : undefined;
+    if (wsl) {
+      // Windows variables do not cross into WSL; they become part of the argv.
+      argv = wsl.command({ argv, cwd, env: tty ? { ...env, TERM: cfg.terminalType } : env, token });
+      env = wsl.env;
+    }
+    let confined;
+    if (mode !== "danger-full-access") {
+      if (!provider) throw new Error(`sandbox mode "${mode}" requires a ctx.sandbox provider`);
+      confined = await provider.confine(argv, { ...standing, mode }, exec.signal);
+      argv = confined.argv;
+    } else if (wsl) {
+      argv = wsl.unconfined(argv);
+    }
+    exec.signal?.throwIfAborted();
+    // The Linux side has its own working directory; this one only has to exist.
+    const hostCwd = wsl ? homedir() : cwd;
+    if (args.detach === true) return { detached: await launchDetached({ argv, cwd: hostCwd, env, confined, mode, wsl, token }) };
     const table = tableOf(owner);
     pruneIfNeeded(table);
     const id = nextId++;
@@ -926,7 +947,7 @@ export function apply(ctx, config = {}) {
       // No tool-call signal: the terminal must outlive this call.
       const term = await ctx.subprocess.spawnTerminal({
         argv,
-        cwd,
+        cwd: hostCwd,
         env,
         rows: cfg.rows,
         cols: cfg.cols,
@@ -938,7 +959,7 @@ export function apply(ctx, config = {}) {
       session = new PipeSession(common);
       const handle = ctx.subprocess.spawn({
         argv,
-        cwd,
+        cwd: hostCwd,
         env,
         stdio: {
           stdin: "ignore",
@@ -949,6 +970,7 @@ export function apply(ctx, config = {}) {
       });
       session.attach(handle);
     }
+    if (wsl) session.reap = () => wsl.kill(token);
     // Stored before the first wait so an interrupted call cannot orphan it.
     table.set(id, session);
     installOwnerCleanup(owner);
@@ -1107,7 +1129,7 @@ export function apply(ctx, config = {}) {
   ctx.systemPrompt.section({
     name: "tool:exec_command",
     order: ctx.systemPrompt.getSectionOrder?.("TOOL_BASH"),
-    text: SYSTEM_PROMPT_TEXT,
+    text: cfg.shellNote ? `${SYSTEM_PROMPT_TEXT}\n\n${cfg.shellNote}` : SYSTEM_PROMPT_TEXT,
   });
   ctx.tools.register(execCommand);
   ctx.tools.register(writeStdin);

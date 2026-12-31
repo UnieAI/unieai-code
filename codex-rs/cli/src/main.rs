@@ -184,9 +184,13 @@ enum Subcommand {
     AppServer(AppServerCommand),
 
     /// Watch, steer and approve sessions from a phone or browser (uac engine).
+    // Hidden until UnieAI's hosted relay is live; it works with `--relay`.
+    #[clap(hide = true)]
     RemoteControl(RemoteControlCommand),
 
     /// Launch the Desktop app (opens the app installer if missing).
+    // Hidden: it is the Codex app, which cannot see UnieAI sessions.
+    #[clap(hide = true)]
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     App(app_cmd::AppCommand),
 

@@ -141,6 +141,7 @@ function removeStaleControlSockets(dir) {
 // Fail at startup, where the TUI reports it, rather than on the first turn.
 const rabi = prepareRabi({ sandboxMode, controlSocket: controlSocketFor("standard") });
 log(`rabi: command = ${rabi.command} ${rabi.args.join(" ")} (home ${rabi.env.RABI_HOME}, model ${rabi.defaultModel})`);
+if (rabi.warning) log(`rabi: ${rabi.warning}`);
 
 /**
  * One auth proxy for this server process, made on first use. It refreshes
@@ -306,6 +307,7 @@ await launchAppServer({
   threadStore: createThreadStore(join(codexHome, "uac", "threads.json")),
   defaultModel: rabi.defaultModel,
   threadMode,
+  startupWarning: rabi.warning,
   // Handing the socket to another release's server hands it the lock too.
   onHandOver: claimed.release,
   onShutdown: async () => {
