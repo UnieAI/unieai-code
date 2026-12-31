@@ -32,6 +32,11 @@ also used by UnieAI Studio.
 
 ## What's new
 
+**0.0.50** (2026-12-31) — on Windows, Rabi Harness runs shell commands in a WSL 2 sandbox;
+Remote Control reconnects after an outage and keeps running when the terminal closes;
+`unieai exec` runs on the same engine as the TUI, so a Rabi account works; commands that do
+not work yet are hidden; and upstream Codex is merged through 2026-12-28.
+
 **0.0.49** (2026-12-04) — `/new` stays on the UnieAI provider and the folded thinking line
 is back in the fullscreen transcript (both broke in 0.0.48), Rabi approval cards show the
 command instead of the tool name, and upstream Codex is merged through 2026-12-04

@@ -33,6 +33,54 @@ it says how far. Upstream's own changes are listed on the
 "uac" is the UnieAI agent engine (unieai-agent-core, on rabi-harness),
 the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
+## 0.0.50 — 2026-12-31
+
+- Merged upstream Codex through
+  [`cfbdbdcc4a`](https://github.com/openai/codex/commit/cfbdbdcc4a) (2026-12-28).
+
+### New
+
+- **Windows：Rabi 的 shell 指令改在 WSL 2 的沙盒裡執行。** Windows 上的指令會進 WSL 2，
+  用 bubblewrap 隔離，跟 Linux 一樣受目前的權限設定限制。沒裝 WSL 時維持原本的
+  方式；`UNIEAI_WINDOWS_SANDBOX` 可以指定。
+- **瀏覽器控制（預設關閉）。** 透過 Chrome 擴充套件，讓工作階段讀取與操作瀏覽器分頁；
+  擴充套件上架前要自己開啟。說明見 [docs/unieai/browser.md](docs/unieai/browser.md)。
+
+### Improved
+
+- **還不能用的指令不再出現在選單。** 以前標成「coming soon」，現在直接藏起來；硬打
+  指令仍會說明還不支援。上游新增的 `/persistent`（Rabi Harness 下）與 `/dot` 也一併藏起。
+- **關掉終端機後，Remote Control 繼續運作。** 開著 Remote Control 時 server 會留著，重新
+  啟動後同一個帳號會自動恢復；用
+  `unieai remote-control stop` 結束。
+- **`unieai exec` 跟 TUI 用同一個引擎。** Rabi 帳號現在可以跑 `unieai exec`；
+  `exec review` 仍走 codex。
+
+### Fixed
+
+- **Remote Control 斷線後，瀏覽器會自己接回來。** 以前中斷後畫面可能停在舊狀態，或讓
+  沒有回應的請求一直等；重連途中的重複重設訊號也不再弄壞連線。
+- **被停止的回合顯示為「已中斷」**，不再顯示成完成。
+- **背景指令比 agent 晚結束時，Rabi 不再整個結束。** 以前之後每一回合都會出現
+  「unieai-control is not reachable」。
+- **續接時指定的 `-s` / `-a` 會真的套用到正在執行的工作階段**，回報的權限設定也一致，
+  重新啟動後仍保留。
+- **同時開兩個 uac server 不再互相覆蓋控制連線。**
+- **還原對話後畫面更新失敗時，會重新載入該對話**，不再結束程式。
+- **回合進行中補送圖片，不再讓整個對話無法繼續。**
+- 終端機標題顯示 UnieAI Code。
+
+### Login & models
+
+- **帳號可用的模型變動時，執行中的工作階段會跟著更新**，不必重開。
+
+### Upstream
+
+- 工作進行中也能切換工作階段、開啟設定選單；側欄與對話有上一頁／下一頁。
+- 全螢幕對話裡，一組工具呼叫中的每個指令可以分別展開。
+- `unieai exec` 與 `review` 支援 `--verbosity`；目標進行中時 `exec` 會等到目標完成。
+- Linux 沙盒：多個指令同時執行時共用的掛載點不再互相影響。
+
 ## 0.0.49 — 2026-12-04
 
 - Merged upstream Codex through
