@@ -38,6 +38,10 @@ const FIELDS = [
   "mode",
   // The client's -s / -a for the thread ({ sandbox, approval }).
   "permissions",
+  // The named profile the client asked for (thread/start, /permissions,
+  // resume); without it a resumed thread fell back to the derived default
+  // and named the wrong profile.
+  "permissionProfile",
 ];
 
 export function createThreadStore(path) {

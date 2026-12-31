@@ -352,11 +352,12 @@ export function createHandlers({
         ? { type: PROTOCOL_SANDBOX["danger-full-access"] }
         : { type: "workspaceWrite", networkAccess: true };
 
-  /** The named profile in force: the client's own when it asked for one. */
-  const permissionProfileShape = (t) => ({
-    id: t.permissionProfile ?? (sandboxMode === "readOnly" || t.readOnly ? ":read-only" : ":workspace-write"),
-    extends: null,
-  });
+  /** The named profile in force: the client's own when it asked for one, else
+   * the built-in the thread's sandbox names. */
+  const permissionProfileShape = (t) => {
+    const sandbox = t.permissions?.sandbox ?? (t.readOnly || sandboxMode === "readOnly" ? "read-only" : sandboxMode === "dangerFullAccess" ? "danger-full-access" : "workspace-write");
+    return { id: t.permissionProfile ?? (sandbox === "read-only" ? ":read-only" : sandbox === "danger-full-access" ? ":danger-full-access" : ":workspace-write"), extends: null };
+  };
 
   /**
    * The thread as the protocol's ThreadSettings, for `thread/settings/updated`.
@@ -1031,28 +1032,33 @@ export function createHandlers({
    * `initialTurnsPage` asks for its first page in the same answer.
    */
   /** A resumed session takes the -s / -a the launch resuming it named; the rest stays the thread's own. */
-  const resumeWith = (thread, params) => {
+  const resumeWith = async (thread, params) => {
     // A one-shot thread has no execution environment to configure.
     const wanted = thread.oneShot ? {} : Object.fromEntries(Object.entries(requestedPermissions(params)).filter(([, v]) => v));
-    if (Object.keys(wanted).length) thread.permissions = { ...thread.permissions, ...wanted };
+    const permissions = { ...thread.permissions, ...wanted };
+    const permissionsChanged = JSON.stringify(permissions) !== JSON.stringify(thread.permissions ?? {});
+    if (permissionsChanged) thread.permissions = permissions;
     // A named profile the client resumed with is the one in force, as at
     // thread/start: without it the answer said dangerFullAccess while
     // activePermissionProfile still named the previous profile, and the TUI
     // never matched the change it asked for.
-    if (!thread.oneShot && typeof params?.permissions === "string" && params.permissions !== thread.permissionProfile) {
-      thread.permissionProfile = params.permissions;
-    }
+    // A `-s` without a named profile leaves no profile to name: clear the
+    // stale one so the answer is derived from the sandbox in force.
+    const profile = typeof params?.permissions === "string" ? params.permissions : params?.sandbox != null ? null : thread.permissionProfile;
+    const profileChanged = profile !== (thread.permissionProfile ?? null);
+    if (profileChanged) thread.permissionProfile = profile;
     // The TUI sends an effort only when the launch chose one over the thread's.
-    const effort = requestedEffort(params);
+    // A one-shot thread does not think, as at thread/start.
+    const effort = thread.oneShot ? null : requestedEffort(params);
     const effortChanged = Boolean(effort) && effort !== thread.effort;
     if (effortChanged) {
       thread.effort = effort;
     }
-    if (effortChanged || Object.keys(wanted).length) {
+    if (effortChanged || permissionsChanged || profileChanged) {
       persist(thread);
       // An engine already live keeps the session it opened, so a resumed -s/-a
       // has to reach it or the thread goes on asking/confined as before.
-      void thread.engine?.configure?.({ effort: effortChanged ? effort : null, permissions: Object.keys(wanted).length > 0 });
+      await thread.engine?.configure?.({ effort: effortChanged ? effort : null, permissions: permissionsChanged });
     }
   };
 
@@ -1416,7 +1422,7 @@ export function createHandlers({
       const child = subagentThread(params?.threadId);
       if (child) return resumeResponse(child, params, () => subagents.turns(subagents.get(child.id)));
       const thread = getThread(params?.threadId);
-      resumeWith(thread, params);
+      await resumeWith(thread, params);
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     },
@@ -1592,7 +1598,7 @@ export function createHandlers({
       if (child) return sessionResponse(child, params, await subagents.turns(subagents.get(child.id)));
       const thread = threads.get(params?.threadId);
       if (!thread) throw new RpcError(RPC.METHOD_NOT_FOUND, "thread/resume is not supported by this engine");
-      resumeWith(thread, params);
+      await resumeWith(thread, params);
       ensureEngine(thread, ctx);
       return resumeResponse(thread, params, () => historyTurns(thread));
     };
