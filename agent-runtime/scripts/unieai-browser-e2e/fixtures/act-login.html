@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in</title>
+<style>.error { color: #b00020; }</style></head>
+<body>
+  <main>
+    <h1>Sign in</h1>
+    <form id="login" aria-label="Login" method="post" action="/act-welcome.html" novalidate>
+      <label>Email <input id="email" name="email" type="email" autocomplete="username"></label>
+      <label for="password">Password</label> <input id="password" name="password" type="password">
+      <label><input id="remember" type="checkbox" name="remember"> Remember me</label>
+      <div id="errors"></div>
+      <button type="submit">Sign in</button>
+    </form>
+    <p><a href="/act-welcome.html?forgot=1">Forgot password?</a></p>
+  </main>
+  <script>
+    document.getElementById("login").addEventListener("submit", (event) => {
+      const errors = document.getElementById("errors");
+      errors.textContent = "";
+      const missing = [];
+      if (!document.getElementById("email").value) missing.push("Email is required.");
+      if (!document.getElementById("password").value) missing.push("Password is required.");
+      if (missing.length) {
+        event.preventDefault();
+        for (const text of missing) {
+          const p = document.createElement("p");
+          p.className = "error";
+          p.textContent = text;
+          errors.append(p);
+        }
+        document.getElementById("email").setAttribute("aria-invalid", String(!document.getElementById("email").value));
+      }
+    });
+  </script>
+</body>
+</html>

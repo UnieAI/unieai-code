@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Modal page</title>
+<style>
+  #cookie { position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: #333; color: #fff; z-index: 10; }
+  #under { position: fixed; left: 20px; bottom: 40px; z-index: 1; }
+  [role=dialog] { position: fixed; top: 80px; left: 80px; background: #fff; border: 1px solid #999; padding: 16px; }
+  .card { cursor: pointer; padding: 6px; border: 1px solid #ccc; margin: 4px; }
+</style></head>
+<body>
+  <h1>Modal page</h1>
+  <button id="open" type="button" onclick="openDialog()">Open settings</button>
+  <button id="nothing" type="button">Do nothing</button>
+  <button id="disabled" type="button" disabled>Save draft</button>
+  <button id="load" type="button" onclick="load()">Load data</button>
+  <div id="results" role="region" aria-label="Results"></div>
+  <table>
+    <tr><td>Ada Lovelace</td><td><button type="button" onclick="this.closest('tr').remove()">Delete</button></td></tr>
+    <tr><td>Grace Hopper</td><td><button type="button" onclick="this.closest('tr').remove()">Delete</button></td></tr>
+  </table>
+  <div id="press" role="button" tabindex="0" style="display:inline-block;padding:10px;border:1px solid #888" ondblclick="this.textContent='Double clicked'" oncontextmenu="event.preventDefault(); this.textContent='Right clicked'" onmouseenter="document.getElementById('hovered').textContent='Pointer is over the target'" onclick="if (event.shiftKey) this.textContent='Shift clicked'">Press target</div>
+  <p id="hovered"></p>
+  <div class="card" id="card" onclick="this.textContent = 'Card opened'">Open the card</div>
+  <button id="under" type="button" onclick="document.title = 'Under clicked'">Hidden behind banner</button>
+  <div id="cookie">We use cookies. <button type="button" onclick="document.getElementById('cookie').remove()">Accept cookies</button></div>
+  <script>
+    function openDialog() {
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Settings");
+      dialog.innerHTML = '<h2>Settings</h2><label>Display name <input id="display" value="Ada"></label><label><input type="checkbox" id="notify"> Email me</label><button type="button" onclick="this.closest(\'[role=dialog]\').remove()">Close</button><button type="button">Save</button>';
+      document.body.append(dialog);
+    }
+    async function load() {
+      const response = await fetch("/slow?ms=900");
+      await response.text();
+      const list = document.createElement("ul");
+      for (const name of ["Alpha", "Beta", "Gamma"]) {
+        const item = document.createElement("li");
+        item.innerHTML = `<a href="#${name}">${name}</a>`;
+        list.append(item);
+      }
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      status.textContent = "Loaded 3 items";
+      document.getElementById("results").append(status, list);
+    }
+  </script>
+</body>
+</html>

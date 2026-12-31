@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Flood page</title></head>
+<body>
+<h1>Flood page</h1>
+<script>
+  const params = new URLSearchParams(location.search);
+  const logs = Number(params.get("logs") || 0);
+  const fetches = Number(params.get("fetches") || 0);
+  for (let i = 0; i < logs; i++) console.log("flood line " + i);
+  window.fetched = 0;
+  (async () => {
+    for (let i = 0; i < fetches; i += 50) {
+      await Promise.all(Array.from({ length: Math.min(50, fetches - i) }, (_, j) => fetch("/api/echo?i=" + (i + j)).then(() => window.fetched++)));
+    }
+  })();
+</script>
+</body>
+</html>

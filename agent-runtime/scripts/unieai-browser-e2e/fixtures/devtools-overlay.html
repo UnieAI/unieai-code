@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Overlay page</title>
+<style>body { margin: 0; } .hero-banner { width: 1600px; height: 40px; background: #ccd; }</style>
+</head>
+<body>
+<h1>Overlay page</h1>
+<img src="/devtools-missing.png" alt="Company logo">
+<div class="scroller" style="overflow-x: auto; width: 300px"><div style="width: 2000px">wide but scrolls inside its box</div></div>
+<div class="hero-banner" id="hero">A banner that is too wide</div>
+<script>
+  // Shaped like Vite's vite-error-overlay: a custom element with an open shadow root.
+  customElements.define("vite-error-overlay", class extends HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = '<div class="backdrop"><div class="window">' +
+        '<pre class="message"><span class="plugin">[plugin:vite:react-babel]</span> <span class="message-body">/src/App.tsx: Unexpected token, expected "," (12:5)</span></pre>' +
+        '<pre class="file">/src/App.tsx:12:5</pre>' +
+        '<pre class="frame"><span>  10 |  function App() {\n  11 |    return (\n&gt; 12 |      &lt;div className="app"\n     |      ^</span></pre>' +
+        '<pre class="stack">    at constructor (/node_modules/@babel/parser/lib/index.js:1:1)</pre>' +
+        '</div></div>';
+    }
+  });
+  document.body.appendChild(document.createElement("vite-error-overlay"));
+</script>
+</body>
+</html>

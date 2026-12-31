@@ -98,6 +98,12 @@ test("client tool specs flatten across namespaces; responses become MCP results"
     { content: [{ type: "text", text: "a" }, { type: "text", text: "[image: data:x]" }], isError: false },
   );
   assert.equal(mcpResultOf({ contentItems: [], success: false }).isError, true);
+  // An inline image (the browser side panel's screenshot) reaches the model as an image.
+  assert.deepEqual(mcpResultOf({ contentItems: [{ type: "inputImage", imageUrl: "data:image/png;base64,iVBORw0KGgo=" }, { type: "inputText", text: "Screenshot 10×10." }], success: true }).content, [
+    { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+    { type: "text", text: "Screenshot 10×10." },
+  ]);
+  assert.equal(mcpResultOf({ contentItems: [{ type: "inputImage", imageUrl: "data:image/svg+xml;base64,PHN2Zz4=" }] }).content[0].type, "text", "only raster images");
 });
 
 test("token usage: totals and the last model call, in the protocol's shape", async () => {
