@@ -883,3 +883,51 @@ test("thread/start takes config.toml's effort from the config override, and repo
   const title = await h["thread/start"]({ cwd: "/repo", ephemeral: true, sandbox: "read-only", config: { model_reasoning_effort: "xhigh" } }, ctx);
   assert.equal(title.reasoningEffort, null, "a one-shot title thread does not think");
 });
+
+test("a resume that changes -s / -a names the profile in force and reaches a live engine", async () => {
+  const configured = [];
+  const h = createHandlers({
+    createEngineFor: () => ({ send: async () => ({}), configure: async (c) => configured.push(c) }),
+    codexHome: "/h",
+  });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", permissions: ":workspace", approvalPolicy: "on-request" }, ctx);
+  const id = started.thread.id;
+  await h["turn/start"]({ threadId: id, input: "hi" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const resumed = await h["thread/resume"]({ threadId: id, excludeTurns: true, permissions: ":danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" }, ctx);
+  assert.equal(resumed.sandbox.type, "dangerFullAccess");
+  assert.equal(resumed.approvalPolicy, "never");
+  assert.equal(resumed.activePermissionProfile.id, ":danger-full-access", "the profile named is the one reported");
+  assert.deepEqual(configured, [{ effort: null, permissions: true }], "a live engine is told to re-apply permissions");
+});
+
+test("a resumed profile survives a restart, even when the resume names only the profile", async () => {
+  const { createThreadStore } = await import("./unieai-thread-store.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "uac-profile-"));
+  const path = join(dir, "threads.json");
+  const ctx = { emit() {}, request: async () => ({}) };
+  const engine = () => ({ send: async () => ({}), configure: async () => {} });
+  const h1 = createHandlers({ createEngineFor: engine, codexHome: "/h", threadStore: createThreadStore(path) });
+  const started = await h1["thread/start"]({ cwd: "/repo", permissions: ":workspace", approvalPolicy: "on-request" }, ctx);
+  const id = started.thread.id;
+  await h1["turn/start"]({ threadId: id, input: "hi" }, ctx);
+  await new Promise((r) => setTimeout(r, 10));
+  await h1["thread/settings/update"]({ threadId: id, sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" }, ctx);
+  // The profile alone, no -s / -a: nothing in `wanted`, still a change.
+  const resumed = await h1["thread/resume"]({ threadId: id, excludeTurns: true, permissions: ":danger-full-access" }, ctx);
+  assert.equal(resumed.activePermissionProfile.id, ":danger-full-access");
+  const h2 = createHandlers({ createEngineFor: engine, codexHome: "/h", threadStore: createThreadStore(path) });
+  const again = await h2["thread/resume"]({ threadId: id, excludeTurns: true }, ctx);
+  assert.equal(again.activePermissionProfile.id, ":danger-full-access", "the profile it named is still its own after a restart");
+  assert.equal(again.approvalPolicy, "never");
+});
+
+test("a resume that names only -s reports the profile that sandbox is", async () => {
+  const h = createHandlers({ createEngineFor: () => ({ send: async () => ({}), configure: async () => {} }), codexHome: "/h" });
+  const ctx = { emit() {}, request: async () => ({}) };
+  const started = await h["thread/start"]({ cwd: "/repo", permissions: ":danger-full-access", approvalPolicy: "never" }, ctx);
+  const resumed = await h["thread/resume"]({ threadId: started.thread.id, excludeTurns: true, sandbox: "read-only" }, ctx);
+  assert.equal(resumed.sandbox.type, "readOnly");
+  assert.equal(resumed.activePermissionProfile.id, ":read-only", "the sandbox in force is the one named");
+});
