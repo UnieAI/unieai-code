@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claimServer, socketIsLive, tryClaimLock } from "./unieai-server-lock.mjs";
+import { claimServer, controlSocketPid, socketIsLive, tryClaimLock } from "./unieai-server-lock.mjs";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "uac-lock-"));
 
@@ -58,4 +58,14 @@ test("socketIsLive tells a listening socket from a missing one", async () => {
   } finally {
     server.close();
   }
+});
+
+test("a control socket is recognised by the name of its app socket", () => {
+  const app = "/Users/pascal/.unieai/uac/app-server.sock";
+  assert.equal(controlSocketPid("app-server.64846.rabi.sock", app), 64846);
+  assert.equal(controlSocketPid("app-server.64846.ptc.rabi.sock", app), 64846);
+  assert.equal(controlSocketPid("app-server.64846.rabi.sock", "/tmp/uac.sock"), null, "a socket of another server name is not ours");
+  assert.equal(controlSocketPid("uac.62073.rabi.sock", "/tmp/uac.sock"), 62073);
+  assert.equal(controlSocketPid("uac.62073.rabi.sock", "/tmp/uac-games.sock"), null);
+  assert.equal(controlSocketPid("app-server.rabi.sock", app), null, "no pid");
 });

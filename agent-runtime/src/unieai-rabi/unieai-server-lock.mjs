@@ -61,6 +61,19 @@ export function socketIsLive(path, timeoutMs = 600, { target = appServerDialTarg
 }
 
 /**
+ * The server pid a control socket file name carries, when it is one of
+ * `appSocket`'s control sockets (`app-server.64846.rabi.sock`, its
+ * `...<mode>.rabi.sock` siblings, or `uac.64846.rabi.sock` for an app socket
+ * at `/tmp/uac.sock`); null otherwise.
+ */
+export function controlSocketPid(name, appSocket) {
+  const base = String(appSocket).replace(/\\/g, "/").split("/").pop().replace(/\.sock$/, "");
+  if (!base || !name.startsWith(`${base}.`)) return null;
+  const pid = Number(/^(\d+)\..*rabi\.sock$/.exec(name.slice(base.length + 1))?.[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+/**
  * Take the lock at `lockPath` for this process. Returns a release function,
  * or null when a live process holds it.
  */
