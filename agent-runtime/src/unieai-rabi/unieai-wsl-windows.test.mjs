@@ -59,7 +59,7 @@ test("a sandboxed command cannot start a Windows program", { skip }, () => {
   assert.match(confined("python3 -c 'import socket; socket.socket(); print(1)'").stdout, /1/);
 });
 
-test("stopping a command ends it inside WSL", { skip }, async () => {
+test("stopping a command ends it inside WSL", { skip, timeout: 120_000 }, async () => {
   const token = `t${process.pid}${Date.now()}`;
   const [file, ...args] = confinedArgv(linuxCommand({ argv: ["bash", "-c", "sleep 300 & sleep 300"], cwd: homedir(), token }, facts), { mode: "workspace-write" }, facts);
   const child = spawn(file, args, { stdio: "ignore", windowsHide: true });
@@ -68,8 +68,11 @@ test("stopping a command ends it inside WSL", { skip }, async () => {
   for (let i = 0; i < 40 && alive() < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 250));
   assert.ok(alive() >= 3);
   assert.equal(run(killArgv(token, facts)).status, 0);
-  await gone;
   assert.equal(alive(), 0);
+  // wsl.exe follows its command, or Rabi would wait on it for ever.
+  const ended = await Promise.race([gone.then(() => true), new Promise((resolve) => setTimeout(resolve, 15_000, false))]);
+  if (!ended) child.kill();
+  assert.ok(ended, "wsl.exe is still running 15 s after its command ended");
 });
 
 test("the probe is quick enough for the TUI when WSL is stopped", { skip }, () => {
