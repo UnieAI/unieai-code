@@ -643,7 +643,26 @@ impl ChatWidget {
         // Finish its existing row before processing the turn's final answer.
         if replay_kind.is_none() && notification.turn.status != TurnStatus::InProgress {
             for item in notification.turn.item_payloads() {
-                if let ThreadItemPayload::CommandExecution { id, status, .. } = item
+                // A steer whose own receipt was missed is still listed in its turn.
+                // Settle it here, or it returns to the composer as undelivered.
+                if let ThreadItemPayload::UserMessage {
+                    client_id: Some(client_id),
+                    content,
+                    ..
+                } = item
+                    && self
+                        .input_queue
+                        .pending_steers
+                        .iter()
+                        .any(|steer| steer.client_id == *client_id)
+                {
+                    self.on_committed_user_message(
+                        content,
+                        Some(client_id),
+                        /*from_replay*/ false,
+                        &notification.turn.id,
+                    );
+                } else if let ThreadItemPayload::CommandExecution { id, status, .. } = item
                     && *status != codex_app_server_protocol::CommandExecutionStatus::InProgress
                     && self.running_commands.contains_key(id)
                     && !self.interrupts.has_item_completion(id)
