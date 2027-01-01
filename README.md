@@ -32,6 +32,10 @@ also used by UnieAI Studio.
 
 ## What's new
 
+**0.0.51** (2027-01-01) — a model that only calls tools is reminded to say what it is doing,
+messages queued with Tab are sent when the turn ends instead of going back to the composer,
+and `/usage` always reports your UnieAI plan while the session runs on UnieAI.
+
 **0.0.50** (2026-12-31) — on Windows, Rabi Harness runs shell commands in a WSL 2 sandbox;
 Remote Control reconnects after an outage and keeps running when the terminal closes;
 `unieai exec` runs on the same engine as the TUI, so a Rabi account works; commands that do

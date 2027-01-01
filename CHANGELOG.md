@@ -33,6 +33,24 @@ it says how far. Upstream's own changes are listed on the
 "uac" is the UnieAI agent engine (unieai-agent-core, on rabi-harness),
 the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
+## 0.0.51 — 2027-01-01
+
+### Improved
+
+- **`/remote-control` 會直接說明服務尚未開放。** 中繼服務還沒開啟時會清楚告知，
+  不再一直等待沒有回應的連線。
+- **關閉 `session_mesh` 後，TUI 不再開啟對話資料庫**，只由背景服務使用。
+
+### Fixed
+
+- **模型只呼叫工具、一直不說話時，Rabi 會提醒它先交代進度。** DeepSeek 等模型常連續
+  執行很多步都沒有文字；原本的提醒在工具結果之後的步驟不會送出，現在會了。模型最後
+  也會在回覆裡寫出完整答案，不再只說「在上一則」。
+- **用 Tab 排隊的訊息不再退回輸入框。** 回合結束時，排隊中的訊息會照順序送出；模型已經
+  回答過的補充訊息，也不會要你再送一次。
+- **使用 UnieAI 時，`/usage` 一律顯示 UnieAI 的用量**，就算這台電腦也登入過 ChatGPT。
+- **訊息裡含有「My request for UnieAI Code:」之類的標題時，不再被截掉前半段。**
+
 ## 0.0.50 — 2026-12-31
 
 - Merged upstream Codex through
