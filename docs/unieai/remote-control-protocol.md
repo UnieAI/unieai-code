@@ -484,10 +484,19 @@ error `-32601 "<method> is not available to remote clients"`.
 | `unieai/exec/output` | `threadId`, `processId`, `maxBytes` | a running command's output so far (what TUI `/tasks` shows); does not consume what the model has not read |
 | `unieai/context/read` | `threadId` | context window usage (TUI `/context`) |
 | `thread/goal/get` | `threadId` | |
+| `unieai/cloud/preview` | `threadId` | what moving this conversation to the cloud would send: `{ok:true, name, branch, changed, untracked, committedSecrets, staying}` (each list `{count, names}`, at most 50 names) or `{ok:false, error:{code,message}}` |
+| `unieai/cloud/send` | `threadId`, `prompt` | starts the move and answers `{state:"sending"}`; it goes on without the browser |
+| `unieai/cloud/status` | `threadId` | `{state}`: `none`, `sending`, `receiving`, `ready` (with `sessionId`, `url`, `work`) or `failed` (with `error`) |
 
 The reads after `turn/interrupt` are the ones a TUI makes beside the
 transcript, so a browser can show everything a terminal shows. None of them
 changes anything or attaches the browser as the thread's client.
+
+The `unieai/cloud/*` methods send a copy of the project and the conversation to
+the Rabi account this computer is signed in to, never to one the browser names,
+and take no path. Nothing on the computer changes. A browser MUST show the
+preview and ask before `unieai/cloud/send`. Hosts from before them do not list
+them in `initialize`'s `methods`. Bringing a result back is done on the computer.
 
 Deliberately **not** available remotely, whatever the params: `config/*`,
 `fs/*`, `command/exec`, `account/*`, `login/*` and every other platform method;

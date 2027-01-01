@@ -70,6 +70,11 @@ export const REMOTE_METHODS = [
   "unieai/exec/output",
   "unieai/context/read",
   "thread/goal/get",
+  // Move a conversation and its project to this account's own Rabi workspace:
+  // what would go, go, how it went. Named by conversation only.
+  "unieai/cloud/preview",
+  "unieai/cloud/send",
+  "unieai/cloud/status",
 ];
 
 /** The requests a browser may be asked, and so may answer (§8.2, §8.3). */
@@ -724,6 +729,16 @@ export function createRemoteBridge({
     },
     async "thread/goal/get"(session, params) {
       return handlers["thread/goal/get"](pick(params, ["threadId"]), session.ctx);
+    },
+    async "unieai/cloud/preview"(session, params) {
+      return handlers["unieai/cloud/preview"](pick(params, ["threadId"]));
+    },
+    async "unieai/cloud/send"(session, params) {
+      if (params?.prompt !== undefined && typeof params.prompt !== "string") throw new RemoteError(-32602, "prompt must be text");
+      return handlers["unieai/cloud/send"](pick(params, ["threadId", "prompt"]));
+    },
+    async "unieai/cloud/status"(session, params) {
+      return handlers["unieai/cloud/status"](pick(params, ["threadId"]));
     },
     async "turn/start"(session, params) {
       // Rebuilt from the accepted fields: no sandbox, approval, model or cwd

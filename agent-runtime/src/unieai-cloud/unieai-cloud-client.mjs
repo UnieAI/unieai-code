@@ -53,6 +53,8 @@ const names = (list, max = 8) => list.slice(0, max).join(", ") + (list.length > 
 export function createCloudClient({ uacDir, threadCwd = () => null, account = () => resolveAccount(), fetchImpl = fetch, sleep = sleepFor, now = Date.now, waitMs = 10 * 60_000, log = () => {} }) {
   const movesDir = join(uacDir, "cloud-moves");
   let sending = false;
+  /** What a move started from a phone came to before Rabi had it on record, by conversation. */
+  const remoteSends = new Map();
 
   const signedIn = () => {
     try {
@@ -185,7 +187,7 @@ export function createCloudClient({ uacDir, threadCwd = () => null, account = ()
   /** What a move came to, as Rabi knows it now. */
   async function refresh(who, move) {
     const status = await ask(who, "GET", `?moveId=${move.moveId}`);
-    const next = { ...move, state: status.state, ...(status.sessionId ? { sessionId: status.sessionId, folder: status.folder } : {}), ...(status.state === "failed" ? { reason: status.reason } : {}) };
+    const next = { ...move, state: status.state, work: status.work ?? null, ...(status.sessionId ? { sessionId: status.sessionId, folder: status.folder } : {}), ...(status.state === "failed" ? { reason: status.reason } : {}) };
     await remember(next);
     return { move: next, work: status.work ?? null };
   }
@@ -197,11 +199,15 @@ export function createCloudClient({ uacDir, threadCwd = () => null, account = ()
     "Bring the result back as a new branch with `/cloud pull` or `unieai cloud pull`.",
   ];
 
-  async function preview({ threadId }) {
+  async function look(threadId) {
     const cwd = threadCwd(threadId);
     if (!cwd) throw new CloudMoveError("no_conversation", "This conversation has nothing to move yet. Send a message first.");
     await checkOpen(signedIn());
-    const found = await inspectProject({ cwd });
+    return inspectProject({ cwd });
+  }
+
+  async function preview({ threadId }) {
+    const found = await look(threadId);
     return [
       `Moving ${found.name} to your Rabi workspace would send:`,
       `- this conversation, including what its commands printed`,
@@ -331,7 +337,55 @@ export function createCloudClient({ uacDir, threadCwd = () => null, account = ()
     }
   }
 
+  /** At most `max` names of a list, and how long it is: a phone shows some, and the connection carries less. */
+  const some = (list, max = 50) => ({ count: list.length, names: list.slice(0, max) });
+  const problem = (error) => ({ code: error instanceof CloudMoveError ? error.code : "failed", message: error instanceof CloudMoveError ? error.message : "The project could not be moved. Look at UnieAI Code on your computer." });
+
   return {
+    /**
+     * For a paired phone (unieai-remote-bridge.mjs): the same move, as data to
+     * show in its language. It names a conversation and nothing else; where
+     * the project is comes from that conversation, and the account from this
+     * computer's sign-in.
+     */
+    remote: {
+      async preview({ threadId }) {
+        try {
+          const found = await look(threadId);
+          return { ok: true, name: found.name, branch: found.branch, changed: some(found.changed), untracked: some(found.untracked), committedSecrets: some(found.committedSecrets), staying: some(found.excluded.map(({ path }) => path)) };
+        } catch (error) {
+          return { ok: false, error: problem(error) };
+        }
+      },
+      /** Starts and returns: a phone may be gone long before a project has been sent. */
+      send({ threadId, prompt }) {
+        const known = remoteSends.get(threadId);
+        if (known?.state === "sending") return { state: "sending" };
+        const entry = { state: "sending" };
+        remoteSends.set(threadId, entry);
+        send({ threadId, prompt: prompt?.trim() || null }).then(
+          () => remoteSends.delete(threadId),
+          (error) => {
+            log(`cloud: a move from a phone failed: ${error?.message ?? error}`);
+            Object.assign(entry, { state: "failed", error: problem(error) });
+          },
+        );
+        return { state: "sending" };
+      },
+      /** `none` when this conversation was never moved from here. */
+      async status({ threadId }) {
+        const entry = remoteSends.get(threadId);
+        if (entry) return { ...entry };
+        let move = (await moves()).find((found) => found.threadId === threadId);
+        if (!move) return { state: "none" };
+        if (move.state === "receiving") {
+          try { move = (await refresh(accountOf(move), move)).move; } catch (error) { return { state: "receiving", error: problem(error) }; }
+        }
+        if (move.state === "failed") return { state: "failed", error: { code: move.reason ?? "move_failed", message: failedText(move) } };
+        if (move.state !== "ready") return { state: "receiving" };
+        return { state: "ready", sessionId: move.sessionId, url: link(move), work: move.work ?? null };
+      },
+    },
     /** `text` is what follows `/cloud` or `unieai cloud`; the answer is lines to show. */
     async run({ text = "", threadId = null, cwd = null }) {
       const [, verb = "", rest = ""] = /^\s*(\S*)\s*([\s\S]*?)\s*$/.exec(text) ?? [];
@@ -342,6 +396,8 @@ export function createCloudClient({ uacDir, threadCwd = () => null, account = ()
       }
       if (verb !== "" && verb !== "send") throw new CloudMoveError("usage", "Use `/cloud`, `/cloud send [what to do next]`, `/cloud status` or `/cloud pull`.");
       if (!threadId) throw new CloudMoveError("usage", "Open the conversation in UnieAI Code and run `/cloud` there to move it.");
+      // What a phone's earlier try came to is no longer the latest.
+      if (verb && remoteSends.get(threadId)?.state === "failed") remoteSends.delete(threadId);
       return { lines: await (verb ? send({ threadId, prompt: rest || null }) : preview({ threadId })) };
     },
   };

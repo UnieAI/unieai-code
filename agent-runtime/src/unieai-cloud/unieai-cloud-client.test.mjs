@@ -139,6 +139,24 @@ test("a lost answer is not a lost move; a move that never arrived is said to be 
   await assert.rejects(client(s2, never, { fetchImpl, now: () => (clock += 10_000) }).run({ text: "send", threadId: "t1" }), /did not receive the move/);
 });
 
+test("from a phone: what would go as data, a move that goes on by itself, and how it went", async (t) => {
+  const s = setup(t), site = rabi(s.dir), { remote } = client(s, site);
+  const seen = await remote.preview({ threadId: "t1" });
+  assert.deepEqual(seen, { ok: true, name: "app", branch: "main", changed: { count: 1, names: ["a.txt"] }, untracked: { count: 0, names: [] }, committedSecrets: { count: 0, names: [] }, staying: { count: 1, names: [".env"] } });
+  assert.deepEqual(await remote.status({ threadId: "t1" }), { state: "none" });
+  assert.deepEqual([remote.send({ threadId: "t1", prompt: " go on " }), remote.send({ threadId: "t1" })], [{ state: "sending" }, { state: "sending" }]);
+  const settled = async (api) => { for (;;) { const now = await api.status({ threadId: "t1" }); if (!["sending", "receiving"].includes(now.state)) return now; await new Promise((done) => setTimeout(done, 20)); } };
+  assert.deepEqual(await settled(remote), { state: "ready", sessionId: "ses_1", url: "https://rabi.test/c/ses_1", work: { started: true } });
+  assert.equal(site.move.prompt, "go on"); assert.equal(site.calls.filter((call) => call === "POST ").length, 1, "pressed twice, moved once");
+  assert.equal((await client(s, site).remote.status({ threadId: "t1" })).state, "ready", "known after a restart");
+
+  const s2 = setup(t), closed = client(s2, rabi(s2.dir, { on: false })).remote;
+  assert.equal((await closed.preview({ threadId: "t1" })).error.code, "not_open");
+  closed.send({ threadId: "t1" });
+  assert.equal((await settled(closed)).error.code, "not_open");
+  assert.equal((await remote.preview({ threadId: "unknown" })).error.code, "no_conversation");
+});
+
 test("what it does not know, it refuses", async (t) => {
   const s = setup(t), cloud = client(s, rabi(s.dir));
   await assert.rejects(cloud.run({ text: "sned", threadId: "t1" }), /\/cloud send/);
