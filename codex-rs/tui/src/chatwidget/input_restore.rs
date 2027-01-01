@@ -827,11 +827,31 @@ impl ChatWidget {
     /// session. The TUI cannot tell a lost receipt from a lost message, so it
     /// puts the text back in the composer and lets the user decide rather
     /// than resending it or dropping it silently.
+    ///
+    /// Only those steers move. Follow-ups queued with Tab were never sent, and
+    /// the end of this turn is what they are waiting for. A steer admitted to
+    /// another turn can still be delivered there.
     pub(super) fn restore_undelivered_steers_after_turn(&mut self) {
-        if self.input_queue.pending_steers.is_empty() {
+        let finished = self.last_turn_id().map(str::to_owned);
+        let (held, undelivered): (VecDeque<_>, VecDeque<_>) =
+            std::mem::take(&mut self.input_queue.pending_steers)
+                .into_iter()
+                .partition(|steer| {
+                    finished.is_some()
+                        && steer.admitted_turn_id.is_some()
+                        && steer.admitted_turn_id != finished
+                });
+        self.input_queue.pending_steers = held;
+        if undelivered.is_empty() {
             return;
         }
-        if let Some(combined) = self.drain_pending_messages_for_restore() {
+        let steers = undelivered
+            .into_iter()
+            .map(|steer| user_message_for_restore(steer.user_message, &steer.history_record))
+            .collect();
+        if let Some(combined) =
+            self.drain_queued_messages_for_restore(steers, /*restore*/ |_| false)
+        {
             self.restore_composer_state(combined);
         }
         self.refresh_pending_input_preview();
