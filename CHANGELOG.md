@@ -35,6 +35,13 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
 ## Unreleased
 
+### New
+
+- **Move a conversation and its project to the cloud (preview; Rabi has not opened it yet).**
+  `/cloud` lists what would be sent, `/cloud send [what to do next]` moves it, and `/cloud pull`
+  or `unieai cloud pull` brings the work back as a new branch. Files that usually hold
+  credentials stay on your computer. Until Rabi opens it, the commands say so and send nothing.
+
 ### Improved
 
 - **Remote Control is listed as a preview, with its current status.** UnieAI Code's side is

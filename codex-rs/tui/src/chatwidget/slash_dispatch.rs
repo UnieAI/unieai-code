@@ -44,6 +44,31 @@ const GOAL_USAGE_HINT: &str = "Example: /goal improve benchmark coverage";
 const RAW_USAGE: &str = "Usage: /raw [on|off]";
 
 impl ChatWidget {
+    /// `/cloud [send …|status|pull]`; the uac server reads the words.
+    fn run_cloud_command(&mut self, text: &str) {
+        if !crate::unieai_engine::session_is_uac() {
+            self.add_info_message(
+                crate::unieai_cloud::ONLY_UAC.to_string(),
+                Some("Switch with /engine, then run /cloud again.".to_string()),
+            );
+            return;
+        }
+        let Some(thread_id) = self.thread_id else {
+            self.add_info_message(
+                "No session yet; /cloud works once one has started.".to_string(),
+                /*hint*/ None,
+            );
+            return;
+        };
+        if let Some(message) = crate::unieai_cloud::waiting_message(text) {
+            self.add_info_message(message.to_string(), /*hint*/ None);
+        }
+        self.app_event_tx.send(AppEvent::RunCloudCommand {
+            thread_id,
+            text: text.to_string(),
+        });
+    }
+
     pub(crate) fn show_archive_confirmation(
         &mut self,
         side_thread_id: Option<ThreadId>,
@@ -741,6 +766,7 @@ impl ChatWidget {
                     );
                 }
             }
+            SlashCommand::Cloud => self.run_cloud_command(""),
             SlashCommand::Rc => self.app_event_tx.send(AppEvent::RemoteControl(
                 crate::app::remote_control::Action::Menu,
             )),
@@ -1067,6 +1093,7 @@ impl ChatWidget {
                     ),
                 });
             }
+            SlashCommand::Cloud => self.run_cloud_command(trimmed),
             SlashCommand::Cd => self.request_working_directory_change(trimmed),
             SlashCommand::Pwd => {
                 self.add_error_message("Usage: /pwd".to_string());
@@ -1604,6 +1631,7 @@ impl ChatWidget {
             | SlashCommand::Status
             | SlashCommand::Context
             | SlashCommand::RemoteControl
+            | SlashCommand::Cloud
             | SlashCommand::Daemon
             | SlashCommand::Rc
             | SlashCommand::Pwd

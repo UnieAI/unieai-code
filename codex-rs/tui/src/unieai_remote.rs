@@ -109,7 +109,7 @@ pub(crate) fn record_status(info: Option<&RemoteControlInfo>) -> bool {
     VIEWERS.swap(next, Ordering::Relaxed) != next
 }
 
-async fn call(
+pub(crate) async fn call(
     request_handle: &AppServerRequestHandle,
     method: &str,
     params: Value,
@@ -289,7 +289,7 @@ impl UacRemoteControl {
         Ok(Self { client })
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         call(
             &AppServerRequestHandle::Remote(self.client.request_handle()),
             method,

@@ -427,6 +427,7 @@ mod tests {
             SlashCommand::Feedback,
             SlashCommand::Rc,
             SlashCommand::RemoteControl,
+            SlashCommand::Cloud,
         ] {
             assert!(
                 !listed.contains(&SlashCommandItem::Builtin(command)),
