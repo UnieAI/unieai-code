@@ -20,7 +20,7 @@
  *   `todo_write` while items are unfinished, the list is shown once as a
  *   reminder, so a long turn does not lose its plan.
  */
-import { isLiveAgent, pluginNotice, positiveInt, shortHash } from "./unieai-loop-common.mjs";
+import { FULL_ANSWER, isLiveAgent, pluginNotice, positiveInt, shortHash } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-todo-guard";
@@ -61,6 +61,7 @@ export const MESSAGES = Object.freeze({
       listText(todos),
       "Go through the list before you answer. For each item: if it is done, make sure it really is (run the check that proves it if you have not) and mark it completed; if it is no longer needed, drop it; otherwise do it now.",
       "Then call todo_write with the updated list. If you must stop with items open (you need the user, or something is blocked), say which ones and why in your answer.",
+      FULL_ANSWER,
       "</system-reminder>",
     ].join("\n"),
   stale: (todos, steps) =>
@@ -94,8 +95,10 @@ export function apply(ctx, rawConfig = {}) {
 
   ctx.on("agent/pre-step", async (payload, next) => {
     const decision = await next();
-    if (decision?.kind !== "enter" || decision.messages.length === 0) return decision;
-    const { agent, turn } = payload;
+    // A step that continues after tool results has no new messages; only an
+    // empty first step means there is nothing to run.
+    const { agent, turn, step } = payload;
+    if (decision?.kind !== "enter" || (step === 1 && decision.messages.length === 0)) return decision;
     const plan = todoStateInTurn(agent.session, turn);
     if (!plan || plan.stepsSince < staleSteps) return decision;
     const open = unfinished(plan.todos);

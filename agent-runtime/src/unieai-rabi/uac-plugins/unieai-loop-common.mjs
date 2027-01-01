@@ -19,6 +19,15 @@ export async function resolveCredential(ctx, ref) {
 }
 
 /**
+ * For a reminder that stops a turn from ending. The model has usually just
+ * written its answer, and without this it closes with a short "the list is
+ * done, the evidence is in my previous message": the user reads that as the
+ * answer and cannot tell which message is meant.
+ */
+export const FULL_ANSWER =
+  "The user reads your last message as the answer. If you already wrote one, give it again complete but brief, with anything that changed; do not refer to an earlier message, and do not mention this reminder.";
+
+/**
  * A model-visible note from a plugin. The source kind is the plugin's own name
  * (rabi 0.2 refuses the retired generic `plugin` kind), which keeps it from being
  * rendered as a human prompt; `notice` gives UIs a one-line summary.
