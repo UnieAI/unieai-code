@@ -16,7 +16,7 @@ async fn session_model_selection_preserves_defaults_and_updates_active_thread() 
         app.config.model_reasoning_effort = Some(ReasoningEffortConfig::Medium);
         app.config.plan_mode_reasoning_effort = Some(ReasoningEffortConfig::Low);
         let config_path = app.config.codex_home.join("config.toml");
-        let original = "# My defaults\nmodel = 'gpt-5.5'\nmodel_reasoning_effort = 'medium'\nplan_mode_reasoning_effort = 'low'\n";
+        let original = "# My defaults\nmodel_provider = 'openai'\nmodel = 'gpt-5.5'\nmodel_reasoning_effort = 'medium'\nplan_mode_reasoning_effort = 'low'\n";
         std::fs::write(&config_path, original)?;
         let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
         let started = server.start_thread(&app.config).await?;

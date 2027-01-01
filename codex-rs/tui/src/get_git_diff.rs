@@ -379,7 +379,7 @@ mod tests {
         );
         std::fs::write(
             home.path().join("config.toml"),
-            "default_permissions = ':danger-full-access'\n[permissions.disk]\nextends = ':read-only'\n",
+            "model_provider = 'openai'\ndefault_permissions = ':danger-full-access'\n[permissions.disk]\nextends = ':read-only'\n",
         )?;
         let config = || {
             ConfigBuilder::default()

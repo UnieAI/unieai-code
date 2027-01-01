@@ -630,9 +630,8 @@ async fn global_chord_keeps_hints_and_completes_before_deadline() -> Result<()> 
 #[tokio::test]
 async fn command_center_focus_releases_held_shortcut_modifiers() -> Result<()> {
     let (mut app, mut tui, mut server) = chord_app().await?;
-    for key in [KeyCode::Char('?'), KeyCode::Tab] {
-        press(&mut app, &mut tui, &mut server, key.into()).await?;
-    }
+    app.chat_widget.open_shortcut_guide_for_tests();
+    press(&mut app, &mut tui, &mut server, KeyCode::Tab.into()).await?;
     let keyboard = render_bottom_popup(&app.chat_widget, /*width*/ 80);
     let shift = KeyEvent::new(
         KeyCode::Modifier(ModifierKeyCode::LeftShift),
@@ -663,13 +662,7 @@ async fn queued_modifier_report_preserves_shortcut_guide_chord() -> Result<()> {
     let config = toml::from_str("[global]\nopen_external_editor = 'ctrl-x ctrl-shift-e'")?;
     apply_keymap(&mut app, config)?;
 
-    press(
-        &mut app,
-        &mut tui,
-        &mut app_server,
-        KeyCode::Char('?').into(),
-    )
-    .await?;
+    app.chat_widget.open_shortcut_guide_for_tests();
     assert!(app.chat_widget.shortcut_overlay_visible());
     assert!(!app.chat_widget.shortcut_guide_is_keyboard());
     press(&mut app, &mut tui, &mut app_server, KeyCode::Tab.into()).await?;
@@ -2477,7 +2470,7 @@ async fn focused_sidebar_chooser_keeps_tab_with_shortcut_guide_open() -> Result<
         ReplayKind::ResumeInitialMessages,
     );
 
-    press(&mut app, &mut tui, &mut server, KeyCode::Char('?').into()).await?;
+    app.chat_widget.open_shortcut_guide_for_tests();
     assert!(app.chat_widget.shortcut_overlay_visible());
     let second_chat = ThreadId::new();
     let pane = app.sidebar_mut();

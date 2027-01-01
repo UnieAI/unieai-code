@@ -318,7 +318,7 @@ async fn snapshot_formatter_reasoning_matches_compact_and_detailed_replay() {
         assert_eq!((projected.len(), replayed.len()), (1, 1));
         // Folded to one line in history; the rest is in the transcript.
         assert_eq!(projected[0].display_hyperlink_lines(/*width*/ 80).len(), 1);
-        assert!(replayed[0].display_hyperlink_lines(/*width*/ 80).is_empty());
+        assert_eq!(replayed[0].display_hyperlink_lines(/*width*/ 80).len(), 1);
         for width in [28, 80] {
             assert_eq!(
                 projected[0].transcript_hyperlink_lines(width),

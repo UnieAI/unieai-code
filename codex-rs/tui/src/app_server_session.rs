@@ -4307,7 +4307,9 @@ mod tests {
         ] {
             std::fs::write(
                 codex_home.path().join("config.toml"),
-                format!("[features]\napi_key_cyber_access_programs = {server_enabled}\n"),
+                format!(
+                    "model_provider = 'openai'\n[features]\napi_key_cyber_access_programs = {server_enabled}\n"
+                ),
             )?;
             let client_config = ConfigBuilder::default()
                 .codex_home(client_home.path().to_path_buf())

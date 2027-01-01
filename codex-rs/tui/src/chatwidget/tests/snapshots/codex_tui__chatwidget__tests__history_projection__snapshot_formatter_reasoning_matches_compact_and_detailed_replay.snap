@@ -4,12 +4,12 @@ assertion_line: 176
 expression: "snapshots.join(\"\\n\")"
 ---
 Hidden
-compact: []
+compact: [Line::from_iter([Span::from("• ").dim(), Span::from("Read [src/main.rs](src/main.rs:3).").dim().italic(), Span::from(" (ctrl+t)").dim()])]
 detailed:
 • Read src/main.rs (src/main.rs:3).
 
 Visible
-compact: []
+compact: [Line::from_iter([Span::from("• ").dim(), Span::from("Read [src/main.rs](src/main.rs:3).").dim().italic(), Span::from(" (ctrl+t)").dim()])]
 detailed:
 • Read src/main.rs (src/main.rs:3).
   

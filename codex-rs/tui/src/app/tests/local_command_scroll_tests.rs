@@ -49,6 +49,8 @@ fn submit_local_command(app: &mut App, command: &str) {
 async fn disconnected_feedback_reveals_the_thread_id_from_older_history() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    // `/feedback` is hidden here until a destination is configured.
+    app.chat_widget.enable_feedback_command_for_tests();
     let mut server = start_config_write_test_app_server(&app).await?;
     tui.set_owned_screen(/*owned*/ true)?;
     let id = ThreadId::new();

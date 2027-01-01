@@ -37,6 +37,7 @@ struct PreparedSlashCommandArgs {
 }
 
 const SIDE_STARTING_CONTEXT_LABEL: &str = "Side starting...";
+const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with ChatGPT to use /usage.";
 const SIDE_SLASH_COMMAND_UNAVAILABLE_HINT: &str =
     "Press Ctrl+C to return to the main thread first.";
 const GOAL_USAGE_HINT: &str = "Example: /goal improve benchmark coverage";
@@ -766,10 +767,10 @@ impl ChatWidget {
                 );
             }
             SlashCommand::Usage => {
-                if self.has_codex_backend_auth {
-                    self.open_usage_menu();
-                } else {
+                if self.shows_unieai_usage() {
                     self.open_unieai_usage();
+                } else if self.ensure_usage_command_available() {
+                    self.open_usage_menu();
                 }
             }
             SlashCommand::Ide => {
@@ -1071,7 +1072,10 @@ impl ChatWidget {
                 self.add_error_message("Usage: /pwd".to_string());
             }
             SlashCommand::Usage => {
-                if self.has_codex_backend_auth {
+                if self.shows_unieai_usage() {
+                    // A Studio account's usage has one view: the panel.
+                    self.open_unieai_usage();
+                } else if self.ensure_usage_command_available() {
                     match crate::analytics::TokenActivityView::parse(trimmed) {
                         Some(view) => self
                             .app_event_tx
@@ -1083,9 +1087,6 @@ impl ChatWidget {
                             "Usage: /usage [daily|weekly|cumulative]".to_string(),
                         ),
                     }
-                } else {
-                    // A Studio account's usage has one view: the panel.
-                    self.open_unieai_usage();
                 }
             }
             SlashCommand::Voice => match trimmed.to_ascii_lowercase().as_str() {
@@ -1700,6 +1701,30 @@ impl ChatWidget {
         {
             self.bottom_pane.drain_pending_submission_state();
         }
+        false
+    }
+
+    /// Whether `/usage` reports the UnieAI account: always without a ChatGPT
+    /// login, and with one only while this session runs on UnieAI. A ChatGPT
+    /// login kept from elsewhere must not answer for the UnieAI plan.
+    fn shows_unieai_usage(&self) -> bool {
+        !self.has_codex_backend_auth
+            || self.quota_provider_id() == codex_model_provider_info::UNIEAI_PROVIDER_ID
+    }
+
+    fn ensure_usage_command_available(&mut self) -> bool {
+        if self.usage_command_available() {
+            return true;
+        }
+        let message = if crate::analytics::member_usage_hidden() {
+            "Usage analytics are unavailable."
+        } else if self.requires_openai_auth && self.quota_source() == Some(RateLimitSource::Account)
+        {
+            USAGE_CHATGPT_LOGIN_REQUIRED
+        } else {
+            "/usage is unavailable for this provider. Use /status to check usage."
+        };
+        self.add_error_message(message.to_string());
         false
     }
 

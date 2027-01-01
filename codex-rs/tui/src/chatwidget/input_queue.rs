@@ -49,6 +49,12 @@ pub(super) struct InputQueueState {
     pub(super) rejected_steer_history_records: VecDeque<UserMessageHistoryRecord>,
     /// Steers already submitted to core but not yet committed into history.
     pub(super) pending_steers: VecDeque<PendingSteer>,
+    /// Rabi Harness runs steers the finished turn did not take as a turn of
+    /// their own. Until it starts, or this deadline passes, they are still on
+    /// their way and queued follow-ups wait behind them.
+    pub(super) steer_handoff_until: Option<std::time::Instant>,
+    #[cfg(test)]
+    pub(super) steers_continue_for_tests: bool,
     /// When set, the next interrupt should resubmit all pending steers as one
     /// fresh user turn instead of restoring them into the composer.
     pub(super) submit_pending_steers_after_interrupt: bool,

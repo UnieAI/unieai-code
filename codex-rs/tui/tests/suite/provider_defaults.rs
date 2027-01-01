@@ -195,6 +195,7 @@ model_providers.gateway.supports_websockets = false
     Ok(())
 }
 
+#[ignore = "this fork's sign-in menu has no gateway entry; it connects a model API instead"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_gateway_authenticates_before_its_first_chat() -> Result<()> {
     use core_test_support::responses;

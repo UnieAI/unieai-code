@@ -2035,6 +2035,30 @@ async fn usage_command_follows_the_active_provider_with_a_chatgpt_login() {
 }
 
 #[tokio::test]
+async fn usage_command_on_unieai_ignores_a_chatgpt_login() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    set_chatgpt_auth(&mut chat);
+    chat.thread_id = Some(ThreadId::new());
+    chat.set_model_provider("unieai");
+    drain_insert_history(&mut rx);
+
+    for input in ["/usage", "/usage daily"] {
+        submit_composer_text(&mut chat, input);
+        assert!(!render_bottom_popup(&chat, /*width*/ 80).contains("View analytics"));
+        let mut answers = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            assert!(!matches!(event, AppEvent::OpenAnalytics { .. }), "{input}");
+            if let AppEvent::InsertHistoryCell(cell) = event {
+                answers.push(lines_to_single_string(&cell.display_lines(/*width*/ 80)));
+            }
+        }
+        // This home has no UnieAI sign-in, which is what the panel reports.
+        assert_eq!(answers.len(), 1, "{input}: {answers:?}");
+        assert!(!answers[0].contains("ChatGPT"), "{input}: {answers:?}");
+    }
+}
+
+#[tokio::test]
 async fn usage_command_on_a_chatgpt_gateway_opens_account_analytics_without_resets() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     set_chatgpt_auth(&mut chat);
@@ -2171,7 +2195,7 @@ async fn unavailable_slash_command_is_available_from_local_recall() {
 async fn no_op_stub_slash_command_is_available_from_local_recall() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    submit_composer_text(&mut chat, "/debug-m-drop");
+    submit_composer_text(&mut chat, "/debug-m-update");
 
     let cells = drain_insert_history(&mut rx);
     let rendered = cells
@@ -2180,10 +2204,10 @@ async fn no_op_stub_slash_command_is_available_from_local_recall() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("Memory maintenance"),
+        rendered.contains("Memory update"),
         "expected stub message, got: {rendered:?}"
     );
-    assert_eq!(recall_latest_after_clearing(&mut chat), "/debug-m-drop");
+    assert_eq!(recall_latest_after_clearing(&mut chat), "/debug-m-update");
 }
 
 #[tokio::test]
@@ -2873,14 +2897,17 @@ async fn assert_daybreak_catalog_and_account_gates(provider_id: &str) {
         .set_composer_text(String::new(), Vec::new(), Vec::new());
     chat.bottom_pane
         .set_composer_text("/daybreak".to_string(), Vec::new(), Vec::new());
-    insta::assert_snapshot!(
-        render_bottom_popup(&chat, /*width*/ 80)
-            .lines()
-            .filter(|line| line.contains("broader access"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        @""
-    );
+    // Several tests share this helper; `cargo test` runs them in one process.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(
+            render_bottom_popup(&chat, /*width*/ 80)
+                .lines()
+                .filter(|line| line.contains("broader access"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            @""
+        );
+    }
     chat.has_chatgpt_account = true;
     chat.status_account_display = None;
     for (enabled, name) in [
@@ -3887,7 +3914,8 @@ async fn slash_mcp_invalid_args_show_usage() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("Usage: /mcp [verbose | login <name> [--environment <id>]]"),
+        rendered
+            .contains("Usage: /mcp [verbose | login <name> [--environment <id>] | callback <url>]"),
         "expected usage message, got: {rendered:?}"
     );
     assert_eq!(recall_latest_after_clearing(&mut chat), "/mcp full");

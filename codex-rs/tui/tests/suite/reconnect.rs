@@ -34,7 +34,7 @@ async fn automatic_reconnect_restores_draft_and_routes_new_notifications() -> Re
     );
     std::fs::write(
         config_path,
-        format!("{config}\n[tui]\nstatus_line = [\"thread-id\"]\n"),
+        format!("features.session_mesh = false\n{config}\n[tui]\nstatus_line = [\"thread-id\"]\n"),
     )?;
     let socket = codex_app_server_client::app_server_control_socket_path(codex_home.path())?;
     std::fs::create_dir_all(socket.parent().unwrap())?;

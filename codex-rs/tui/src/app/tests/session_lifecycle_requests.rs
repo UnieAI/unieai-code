@@ -5461,6 +5461,7 @@ async fn make_history_test_app() -> Result<(Box<App>, tempfile::TempDir)> {
     let codex_home = tempdir()?;
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     app.config.sqlite = SqliteConfig::new_for_testing(codex_home.path().abs());
+    crate::test_support::pin_openai_provider(codex_home.path());
     Ok((app, codex_home))
 }
 
@@ -6495,14 +6496,17 @@ async fn archive_progress_scenario(owned_screen: bool) -> Result<()> {
 
     // The handler drew this frame before it waited for either cleanup reply.
     let rendered = buffer_text(tui.terminal.previous_buffer());
-    insta::assert_snapshot!(
-        rendered
-            .lines()
-            .find(|line| line.contains("Archiving"))
-            .expect("archive progress hint")
-            .trim(),
-        @"Archiving…"
-    );
+    // Several tests share this helper; `cargo test` runs them in one process.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(
+            rendered
+                .lines()
+                .find(|line| line.contains("Archiving"))
+                .expect("archive progress hint")
+                .trim(),
+            @"Archiving…"
+        );
+    }
     assert_eq!(app.current_displayed_thread_id(), Some(thread_id));
     assert!(app.threads.side_threads.contains_key(&side_id));
     assert_eq!(
@@ -6665,7 +6669,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
     app.config.sqlite = SqliteConfig::new_for_testing(codex_home.path().abs());
     std::fs::write(
         codex_home.path().join("config.toml"),
-        "web_search = \"disabled\"\n[desktop]\ngit-worktree-root = 'relative'\n",
+        "model_provider = \"openai\"\nweb_search = \"disabled\"\n[desktop]\ngit-worktree-root = 'relative'\n",
     )?;
     // Keep the large lifecycle futures off the Windows test thread's stack.
     let (mut app_server, mut requests, mut proxy) = Box::pin(start_recording_app_server(
@@ -9885,7 +9889,7 @@ async fn change_directory_scenario() -> Result<()> {
     // The server must support workspace-write for the denied override case below.
     fs::write(
         codex_home.path().join("config.toml"),
-        "windows.sandbox = 'unelevated'\n",
+        "model_provider = 'openai'\nwindows.sandbox = 'unelevated'\n",
     )?;
     let names = ["root", "trusted", "unknown", "untrusted", "p", "failure"];
     let [current, trusted, unknown, untrusted, mismatch, failed] =
@@ -10449,6 +10453,7 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                 std::fs::write(
                     &app.local_settings.user_config_path,
                     toml::to_string(&serde_json::json!({
+                        "model_provider": "openai",
                         "projects": { (project_key.clone()): { "trust_level": "trusted" } },
                         "tui": { "default_hosts": expected_defaults },
                     }))?,

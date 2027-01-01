@@ -222,6 +222,7 @@ async fn run_tui(gateway: &str) -> Result<()> {
         home.path().join("config.toml"),
         format!(
             r#"
+model_provider = "openai"
 model = "mock-model"
 approval_policy = "on-request"
 sandbox_mode = "read-only"

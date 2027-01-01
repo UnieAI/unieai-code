@@ -278,7 +278,12 @@ gateway_setup_wizard = true
     ] {
         let codex_home = TempDir::new()?;
         std::fs::write(codex_home.path().join("config.toml"), config_toml)?;
-        let config = build_config(&codex_home).await?;
+        // Not `build_config`: it selects `openai`, and the default is under test.
+        let config = ConfigBuilder::default()
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .codex_home(codex_home.path().to_path_buf())
+            .build()
+            .await?;
         for (feature, expected) in wizards.into_iter().zip(expected) {
             assert_eq!(
                 should_show_provider_setup_wizard(

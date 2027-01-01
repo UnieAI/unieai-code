@@ -1320,6 +1320,7 @@ impl ChatWidget {
         self.schedule_hook_timer_if_needed();
         self.tick_rate_limit_recovery_prompt(Instant::now());
         self.bottom_pane.pre_draw_tick();
+        self.finish_expired_steer_handoff(Instant::now());
         // A settings save can close its picker between keypresses.
         if self.input_queue.wait_for_picker && !self.has_active_modal() {
             self.maybe_send_next_queued_input();

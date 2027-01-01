@@ -429,7 +429,7 @@ async fn shortcut_action_list_leaves_room_for_the_owned_transcript() -> Result<(
     let size = Size::new(/*width*/ 60, /*height*/ 24);
     tui.terminal.resize(size)?;
 
-    app.chat_widget.handle_key_event(KeyCode::Char('?').into());
+    app.chat_widget.open_shortcut_guide_for_tests();
     app.render_owned_transcript(&mut tui, size)?;
     let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
     let screen = buffer_text(buffer);
@@ -472,7 +472,7 @@ async fn shortcut_action_list_leaves_room_for_the_owned_transcript() -> Result<(
 async fn shortcut_keyboard_fits_in_owned_transcript_at_80x24() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     attach_thread(&mut app, ThreadId::new());
-    app.chat_widget.handle_key_event(KeyCode::Char('?').into());
+    app.chat_widget.open_shortcut_guide_for_tests();
     assert!(app.chat_widget.handle_shortcut_guide_event(
         &TuiEvent::Key(KeyCode::Tab.into()),
         /*guide_owns_input*/ true,

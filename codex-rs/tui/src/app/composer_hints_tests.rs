@@ -231,10 +231,9 @@ async fn shortcut_guide_yields_modifier_input_after_paste() -> Result<()> {
     app.configure_test_thread(ThreadId::new());
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    for key in [KeyCode::Char('?'), KeyCode::Tab] {
-        app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key.into()))
-            .await?;
-    }
+    app.chat_widget.open_shortcut_guide_for_tests();
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Tab.into()))
+        .await?;
     assert!(app.shortcut_guide_owns_input(&tui));
     assert!(app.chat_widget.shortcut_guide_is_keyboard());
     app.handle_tui_event(&mut tui, &mut server, TuiEvent::Paste(String::new()))

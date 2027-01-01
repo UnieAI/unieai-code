@@ -502,7 +502,11 @@ async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<(
     models[0].availability_nux = None;
     set_test_model_catalog(&mut app.chat_widget, models.clone());
     server.catalogs = app.chat_widget.model_catalog().catalogs.clone();
-    let saved_model = |model| serde_json::from_value(json!({"config":{"model":model},"layers":[]}));
+    let saved_model = |model| {
+        serde_json::from_value(
+            json!({"config":{"model":model,"model_provider":"openai"},"layers":[]}),
+        )
+    };
     let mut config = app.config.clone();
     let (old, sol) = ("gpt-6.2-astra", "gpt-6.2-sol");
     for (plan, saved, model, effort) in [
@@ -588,7 +592,10 @@ async fn new_threads_follow_access_and_preserve_deliberate_choices() -> Result<(
     assert_eq!(config.model.as_deref(), Some(old));
     assert_eq!(settings.notices.model_migrations[old], launch::ASTRA);
     // A Cloud picker choice becomes the same local default.
-    std::fs::write(app.config.codex_home.join("config.toml"), "")?;
+    std::fs::write(
+        app.config.codex_home.join("config.toml"),
+        "model_provider = 'openai'\n",
+    )?;
     app.model_catalog = app.chat_widget.model_catalog();
     app.save_cloud_model_default(old, Some(High)).await.unwrap();
     let (mut config, _, _) = app.load_new_session_config(&server).await?;
@@ -614,7 +621,8 @@ async fn check_restored_thread(plan: PlanType) -> Result<(String, String)> {
     let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
     let old = "gpt-6.2-astra";
     let config_path = app.config.codex_home.join("config.toml");
-    let original = "model = 'gpt-6-luna'\nplan_mode_reasoning_effort = 'low'\n";
+    let original =
+        "model_provider = 'openai'\nmodel = 'gpt-6-luna'\nplan_mode_reasoning_effort = 'low'\n";
     std::fs::write(&config_path, original)?;
     app.config.model = Some(old.into());
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;

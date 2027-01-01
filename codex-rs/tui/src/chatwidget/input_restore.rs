@@ -15,6 +15,9 @@ use crate::bottom_pane::slash_commands::builtin_command_name;
 use super::user_messages::remap_colliding_paste_placeholders;
 use super::*;
 
+/// How long a finished turn's steers wait for the turn that carries them.
+const STEER_HANDOFF_WAIT: Duration = Duration::from_secs(2);
+
 impl ChatWidget {
     pub(crate) fn picker_usage_mut(&mut self) -> &mut PickerUsage {
         self.bottom_pane.picker_usage_mut()
@@ -809,6 +812,40 @@ impl ChatWidget {
                 restore(m) || matches!(&m.delivery, MessageDelivery::RestoreIfInterrupted(ids) if !ids.iter().all(settled))
             );
         }
+    }
+
+    /// Keeps steers the finished turn did not take while Rabi Harness starts a
+    /// turn with them, which follows at once. Returning them first offered text
+    /// for sending again that was already being answered, and sending the queue
+    /// then was refused because that turn had started.
+    pub(super) fn hold_steers_for_follow_up_turn(&mut self) -> bool {
+        let continues = crate::unieai_engine::session_is_uac();
+        #[cfg(test)]
+        let continues = continues || self.input_queue.steers_continue_for_tests;
+        if !continues || self.input_queue.pending_steers.is_empty() {
+            return false;
+        }
+        // The next turn to end decides about them, whichever turn admitted them.
+        for steer in &mut self.input_queue.pending_steers {
+            steer.admitted_turn_id = None;
+        }
+        self.input_queue.steer_handoff_until = Some(Instant::now() + STEER_HANDOFF_WAIT);
+        self.frame_requester.schedule_frame_in(STEER_HANDOFF_WAIT);
+        true
+    }
+
+    /// No turn followed: return the steers and release the queue.
+    pub(crate) fn finish_expired_steer_handoff(&mut self, now: Instant) {
+        if self
+            .input_queue
+            .steer_handoff_until
+            .is_none_or(|deadline| now < deadline)
+        {
+            return;
+        }
+        self.input_queue.steer_handoff_until = None;
+        self.restore_undelivered_steers_after_turn();
+        self.maybe_send_next_queued_input();
     }
 
     /// Merge pending steers, queued drafts, and the current composer state into a single message.
