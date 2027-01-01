@@ -49,7 +49,8 @@ the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 - **用 Tab 排隊的訊息不再退回輸入框。** 回合結束時，排隊中的訊息會照順序送出；模型已經
   回答過的補充訊息，也不會要你再送一次。
 - **使用 UnieAI 時，`/usage` 一律顯示 UnieAI 的用量**，就算這台電腦也登入過 ChatGPT。
-- **訊息裡含有「My request for UnieAI Code:」之類的標題時，不再被截掉前半段。**
+- **對話標題與搜尋結果不再漏掉前半段文字**：訊息裡寫到「My request for UnieAI Code:」
+  這類標題時，以前只會留下最後一個標題之後的內容。
 
 ## 0.0.50 — 2026-12-31
 
