@@ -14,6 +14,9 @@ use codex_tui::UacRemoteControl;
 use std::time::Duration;
 
 #[derive(Debug, clap::Parser)]
+#[command(
+    after_help = "Status: preview. UnieAI Code's side is ready. Rabi (rabi.unieai.com) has not opened its relay to everyone yet; until it does, `start` says so and stops. A relay you host works today: `unieai remote-control start --relay <URL>`."
+)]
 pub struct RemoteControlCommand {
     #[command(subcommand)]
     subcommand: Option<RemoteControlSubcommand>,

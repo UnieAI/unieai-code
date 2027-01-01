@@ -218,6 +218,43 @@ UnieAI's own slash commands in the TUI (alongside the usual `/model`, `/permissi
 | `/peers` / `/peer` | Browse or message other UnieAI Code sessions on this machine |
 | Esc Esc | Rewind to an earlier message; on Rabi Harness, optionally restore the files too |
 
+### Remote Control (preview)
+
+Watch, steer and approve a running session from a phone or browser: `/remote-control` in the
+TUI, or `unieai remote-control` in a shell.
+
+| Part | Status |
+|---|---|
+| UnieAI Code | Ready: pairing by link or QR code, reconnect after an outage, keeps running when the terminal closes, device list and revoke |
+| Rabi (`rabi.unieai.com`) | **Not open yet.** The command says so and stops; nothing on your computer needs fixing |
+| A relay you host | Works today: `unieai remote-control start --relay <URL>` |
+
+Known limits: it needs the Rabi Harness engine, your computer has to stay on and online, and
+replies appear a block at a time rather than word by word. Traffic is end-to-end encrypted; the
+relay sees only ciphertext.
+
+### Move to the cloud (preview)
+
+Hand a conversation and its project to your Rabi workspace, turn your computer off, and bring the
+result back later as a Git branch.
+
+| Command | Does |
+|---|---|
+| `/cloud` | Lists what would be sent and what would stay. Sends nothing |
+| `/cloud send [what to do next]` | Moves it; with text, Rabi continues right away |
+| `/cloud status`, `unieai cloud status` | Where each move stands, with its link |
+| `/cloud pull`, `unieai cloud pull [id]` | Puts the cloud's work on a new branch; your files and other branches are unchanged |
+
+| Part | Status |
+|---|---|
+| UnieAI Code | Ready |
+| Rabi (`rabi.unieai.com`) | **Not open yet.** The commands say so and send nothing |
+
+Uncommitted changes and new files go along. Files that usually hold credentials (`.env`, keys) and
+files ignored by Git stay; the whole conversation goes, including what its commands printed. It
+needs the Rabi Harness engine, a Git project of at most 200 MB without Git LFS, and a Rabi sign-in
+made after Rabi opens it (`unieai login --rabi`).
+
 ## Configuration
 
 CLI config lives in `~/.unieai/config.toml` (approval policy, sandbox, models, MCP

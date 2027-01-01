@@ -1596,6 +1596,17 @@ pub(crate) enum AppEvent {
         result: Result<crate::unieai_context::ContextUsage, String>,
     },
 
+    /// `/cloud <text>` for a conversation on the uac engine.
+    RunCloudCommand {
+        thread_id: ThreadId,
+        text: String,
+    },
+
+    /// The uac engine's answer to [`AppEvent::RunCloudCommand`].
+    CloudCommandFinished {
+        result: Result<Vec<String>, String>,
+    },
+
     /// Ask the uac engine to start Remote Control (`/remote-control`).
     StartRemoteControl,
 

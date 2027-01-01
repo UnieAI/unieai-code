@@ -70,6 +70,11 @@ export const REMOTE_METHODS = [
   "unieai/exec/output",
   "unieai/context/read",
   "thread/goal/get",
+  // Move a conversation and its project to this account's own Rabi workspace:
+  // what would go, go, how it went. Named by conversation only.
+  "unieai/cloud/preview",
+  "unieai/cloud/send",
+  "unieai/cloud/status",
 ];
 
 /** The requests a browser may be asked, and so may answer (§8.2, §8.3). */
@@ -202,23 +207,21 @@ export function hostCredential(codexHome) {
 export function relayRefusal({ relayUrl, status, error = null }) {
   const { host } = new URL(relayUrl);
   const refusal = (message, permanent = true) => Object.assign(new Error(message), { permanent });
+  const ownRelay = "To use it now, start it with a relay you host: `unieai remote-control start --relay <URL>`.";
   if (error?.code === "feature_disabled") {
     return refusal(
-      `Remote Control is not turned on at ${host} yet. This computer is set up correctly; ask the ${host} administrator to turn on Remote Control, then try again.\n`
-        + `${host} 還沒開通遠端控制。這台電腦的設定沒有問題；請 ${host} 的管理員開通後再試一次。`,
+      host === new URL(DEFAULT_RELAY_URL).host
+        ? `Remote Control (preview) is ready in UnieAI Code, but Rabi (${host}) has not opened its side yet. This computer is set up correctly. Try again once Rabi announces it. ${ownRelay}`
+        : `Remote Control (preview) is ready in UnieAI Code, but it is not turned on at ${host} yet. This computer is set up correctly; ask the ${host} administrator to turn on Remote Control, then try again.`,
     );
   }
   if (error?.code === "relay_unavailable") {
     return refusal(
-      `Remote Control is turned on at ${host}, but its relay is not set up yet. This computer is set up correctly; ask the ${host} administrator to finish the setup, then try again.\n`
-        + `${host} 已開通遠端控制，但中繼還沒設定完成。這台電腦的設定沒有問題；請 ${host} 的管理員完成設定後再試一次。`,
+      `Remote Control (preview) is turned on at ${host}, but its relay is not set up yet. This computer is set up correctly; ask the ${host} administrator to finish the setup, then try again.`,
     );
   }
   if (status === 404) {
-    return refusal(
-      `no Remote Control relay at ${relayUrl} (it answered 404): check the relay URL.\n`
-        + `${relayUrl} 沒有遠端控制中繼（回應 404），請確認網址。`,
-    );
+    return refusal(`There is no Remote Control relay at ${relayUrl} (it answered 404). Check the relay URL.`);
   }
   return refusal(error?.message || `the relay answered ${status}`, status === 401 || status === 403);
 }
@@ -727,6 +730,16 @@ export function createRemoteBridge({
     async "thread/goal/get"(session, params) {
       return handlers["thread/goal/get"](pick(params, ["threadId"]), session.ctx);
     },
+    async "unieai/cloud/preview"(session, params) {
+      return handlers["unieai/cloud/preview"](pick(params, ["threadId"]));
+    },
+    async "unieai/cloud/send"(session, params) {
+      if (params?.prompt !== undefined && typeof params.prompt !== "string") throw new RemoteError(-32602, "prompt must be text");
+      return handlers["unieai/cloud/send"](pick(params, ["threadId", "prompt"]));
+    },
+    async "unieai/cloud/status"(session, params) {
+      return handlers["unieai/cloud/status"](pick(params, ["threadId"]));
+    },
     async "turn/start"(session, params) {
       // Rebuilt from the accepted fields: no sandbox, approval, model or cwd
       // from a remote (§8.1).
@@ -815,7 +828,7 @@ export function createRemoteBridge({
         // that was already on keeps trying.
         if (fresh && link === current) await end();
         if (error.permanent) throw error;
-        throw new Error(`could not connect to the Remote Control relay at ${relay} (${error.cause?.code ?? error.cause?.message ?? error.message}).\n無法連上遠端控制中繼 ${relay}，請確認網路後再試一次。`);
+        throw new Error(`could not connect to the Remote Control relay at ${relay} (${error.cause?.code ?? error.cause?.message ?? error.message}). Check the network, then try again.`);
       }
       store.saveState({ enabled: true, relayUrl: relay, webUrl, identity: identity() });
       const key = store.hostKey();

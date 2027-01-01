@@ -43,6 +43,8 @@ pub enum SlashCommand {
     Context,
     /// Watch, steer and approve this session from a phone or browser (uac).
     RemoteControl,
+    /// Move this conversation and its project to the cloud (uac).
+    Cloud,
     Config,
     Recap,
     Plan,
@@ -164,7 +166,7 @@ impl SlashCommand {
             | SlashCommand::Persistent => context.uac_engine,
             // Served by uac itself; on the codex engine dispatch says to
             // switch with /engine, which is not "coming soon".
-            SlashCommand::RemoteControl => false,
+            SlashCommand::RemoteControl | SlashCommand::Cloud => false,
             // A Studio account gets the UnieAI plan panel on either engine.
             SlashCommand::Usage => false,
             // Subagents and background commands, served on both engines.
@@ -188,7 +190,10 @@ impl SlashCommand {
             SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
             SlashCommand::Context => "show what is using the context window",
             SlashCommand::RemoteControl => {
-                "watch, steer and approve this session from a phone or browser"
+                "watch, steer and approve this session from a phone or browser (preview)"
+            }
+            SlashCommand::Cloud => {
+                "move this conversation and project to the cloud, or bring the result back (preview)"
             }
             SlashCommand::Recap => "summarize the current conversation now",
             SlashCommand::Review => "review my current changes and find issues",
@@ -304,6 +309,7 @@ impl SlashCommand {
                 | SlashCommand::Peer
                 | SlashCommand::Engine
                 | SlashCommand::Rc
+                | SlashCommand::Cloud
         )
     }
 
@@ -425,6 +431,7 @@ impl SlashCommand {
             | SlashCommand::Status
             | SlashCommand::Context
             | SlashCommand::RemoteControl
+            | SlashCommand::Cloud
             | SlashCommand::Daemon
             | SlashCommand::Rc
             | SlashCommand::Warnings
@@ -603,6 +610,7 @@ mod tests {
     fn unieai_served_commands_are_never_coming_soon() {
         for command in [
             SlashCommand::RemoteControl,
+            SlashCommand::Cloud,
             SlashCommand::Usage,
             SlashCommand::Tasks,
         ] {

@@ -140,7 +140,11 @@ pub(crate) fn assumed_coming_soon_context() -> crate::slash_command::ComingSoonC
 /// popup on codex; dispatch says why when typed.
 pub(crate) fn only_uac_serves(command: crate::slash_command::SlashCommand) -> bool {
     use crate::slash_command::SlashCommand;
-    !session_is_uac() && matches!(command, SlashCommand::Context | SlashCommand::RemoteControl)
+    !session_is_uac()
+        && matches!(
+            command,
+            SlashCommand::Context | SlashCommand::RemoteControl | SlashCommand::Cloud
+        )
 }
 
 /// Whether images reach the model whatever its own modalities: uac passes

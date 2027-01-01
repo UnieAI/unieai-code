@@ -15,6 +15,9 @@
  * the Rust app-server. Reimplementing them would fork the platform and leave us
  * chasing upstream forever.
  */
+import { join } from "node:path";
+import { createCloudClient } from "../unieai-cloud/unieai-cloud-client.mjs";
+import { CloudMoveError } from "../unieai-cloud/unieai-cloud-project.mjs";
 import { serveJsonOverUnixSocket } from "./ws.mjs";
 import { createDispatcher, RpcError, RPC } from "./rpc.mjs";
 import { randomUUID } from "node:crypto";
@@ -1847,6 +1850,21 @@ export async function startAppServer({ socketPath, createEngineFor, codexHome, v
     "unieai/remote/devices": async () => remoteBridge().devices(),
     "unieai/remote/revoke": async (params) => remoteBridge().revoke(params ?? {}),
   });
+  // `/cloud` and `unieai cloud` (unieai-cloud-client.mjs). Local only, like the above.
+  const cloud = createCloudClient({ uacDir: join(codexHome, "uac"), threadCwd: (id) => threadStore?.get(id)?.cwd ?? null, log: trace });
+  // A phone asks through the bridge, which lets through these three.
+  handlers["unieai/cloud/preview"] = (params) => cloud.remote.preview({ threadId: params?.threadId });
+  handlers["unieai/cloud/send"] = async (params) => cloud.remote.send({ threadId: params?.threadId, prompt: params?.prompt ?? null });
+  handlers["unieai/cloud/status"] = (params) => cloud.remote.status({ threadId: params?.threadId });
+  handlers["unieai/cloud/run"] = async (params) => {
+    try {
+      return await cloud.run({ text: String(params?.text ?? ""), threadId: params?.threadId ?? null, cwd: params?.cwd ?? null });
+    } catch (error) {
+      // Its message is written for the user.
+      if (error instanceof CloudMoveError) throw new RpcError(RPC.INVALID_REQUEST, error.message);
+      throw error;
+    }
+  };
   const dispatch = createDispatcher({ handlers, fallback: forwardPlatform, onError });
   // Full payloads are large; opt in when a client renders something wrong.
   const tracePayloads = Boolean(process.env.UNIEAI_TRACE_PAYLOADS);

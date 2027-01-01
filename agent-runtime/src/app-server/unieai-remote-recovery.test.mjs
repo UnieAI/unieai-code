@@ -186,3 +186,24 @@ test("a revoked browser's requests are refused", async (t) => {
   await until(() => phone.last() === "error:unknown_device", "the browser to be told");
   await assert.rejects(phone.client.request("thread/list", {}), /unknown_device/);
 });
+
+test("a phone moves a conversation by naming it, and nothing else gets through", async (t) => {
+  const { newBridge, pair } = await setup(t);
+  const asked = [];
+  const answer = (name, result) => async (params) => (asked.push([name, params]), result);
+  const phone = await pair(newBridge({
+    "unieai/cloud/preview": answer("preview", { ok: true, name: "app" }),
+    "unieai/cloud/send": answer("send", { state: "sending" }),
+    "unieai/cloud/status": answer("status", { state: "ready" }),
+    "unieai/cloud/run": answer("run", { lines: [] }),
+  }));
+  const { methods } = await phone.client.request("initialize");
+  assert.ok(["preview", "send", "status"].every((name) => methods.includes(`unieai/cloud/${name}`)));
+  const extra = { cwd: "/etc", account: "someone", text: "pull" };
+  assert.deepEqual(await phone.client.request("unieai/cloud/preview", { threadId: "t1", ...extra }), { ok: true, name: "app" });
+  assert.deepEqual(await phone.client.request("unieai/cloud/send", { threadId: "t1", prompt: "go on", ...extra }), { state: "sending" });
+  assert.deepEqual(await phone.client.request("unieai/cloud/status", { threadId: "t1", ...extra }), { state: "ready" });
+  assert.deepEqual(asked, [["preview", { threadId: "t1" }], ["send", { threadId: "t1", prompt: "go on" }], ["status", { threadId: "t1" }]]);
+  await assert.rejects(phone.client.request("unieai/cloud/send", { threadId: "t1", prompt: { x: 1 } }), /prompt must be text/);
+  await assert.rejects(phone.client.request("unieai/cloud/run", { text: "pull" }), /not available to remote clients/);
+});

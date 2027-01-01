@@ -139,6 +139,7 @@ pub use codex_app_server_client::unieai_uac::agent_runtime_node;
 pub use codex_app_server_client::unieai_uac::find_agent_runtime_file;
 pub use codex_app_server_client::unieai_uac::locate_agent_runtime_file;
 mod unieai_mesh;
+mod unieai_cloud;
 mod unieai_remote;
 pub use unieai_remote::RemoteControlInfo;
 pub use unieai_remote::RemoteDevice;

@@ -8,6 +8,7 @@ pub(crate) mod login;
 pub mod shared_sandbox_launcher;
 pub mod unieai_artifact;
 pub mod unieai_browser;
+pub mod unieai_cloud;
 pub mod unieai_kube;
 pub mod unieai_peers;
 pub mod unieai_remote_control;

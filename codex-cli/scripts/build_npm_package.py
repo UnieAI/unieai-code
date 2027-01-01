@@ -27,6 +27,7 @@ AGENT_RUNTIME_FILES = [
     "src/app-server",
     "src/unieai-rabi",
     "src/unieai-browser",
+    "src/unieai-cloud",
 ]
 RESPONSES_API_PROXY_NPM_ROOT = REPO_ROOT / "codex-rs" / "responses-api-proxy" / "npm"
 CODEX_SDK_ROOT = REPO_ROOT / "sdk" / "typescript"

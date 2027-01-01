@@ -87,6 +87,7 @@ use crate::mcp_cmd::McpCli;
 use crate::plugin_cmd::PluginCli;
 use crate::plugin_cmd::PluginSubcommand;
 use crate::queue_cmd::QueueCommand;
+use codex_cli::unieai_cloud::CloudCommand;
 use codex_cli::unieai_remote_control::RemoteControlCommand;
 use codex_exec_server_cli::ExecServerCommand;
 use doctor::DoctorCommand;
@@ -182,10 +183,11 @@ enum Subcommand {
     /// [experimental] Run the app server or related tooling.
     AppServer(AppServerCommand),
 
-    /// Watch, steer and approve sessions from a phone or browser (uac engine).
-    // Hidden until UnieAI's hosted relay is live; it works with `--relay`.
-    #[clap(hide = true)]
+    /// [preview] Watch, steer and approve sessions from a phone or browser (Rabi Harness).
     RemoteControl(RemoteControlCommand),
+
+    /// [preview] Projects moved to the cloud: status, and bringing the result back (Rabi Harness).
+    Cloud(CloudCommand),
 
     /// Launch the Desktop app (opens the app installer if missing).
     // Hidden: it is the Codex app, which cannot see UnieAI sessions.
@@ -1886,6 +1888,14 @@ async fn dispatch_cli(
             )?;
             codex_cli::unieai_remote_control::run(remote_control_cli).await?;
         }
+        Some(Subcommand::Cloud(cloud_cli)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "cloud",
+            )?;
+            codex_cli::unieai_cloud::run(cloud_cli).await?;
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         Some(Subcommand::App(app_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2816,6 +2826,7 @@ fn unsupported_subcommand_name_for_strict_config(
             Some(app_server_subcommand_name(app_server.subcommand.as_ref()))
         }
         Some(Subcommand::RemoteControl(remote_control)) => Some(remote_control.subcommand_name()),
+        Some(Subcommand::Cloud(_)) => Some("cloud"),
         Some(Subcommand::Mcp(_)) => Some("mcp"),
         Some(Subcommand::Plugin(_)) => Some("plugin"),
         Some(Subcommand::MigrateRollouts(_)) => Some("migrate-rollouts"),

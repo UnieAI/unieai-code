@@ -1331,6 +1331,21 @@ impl App {
                     }
                 }
             }
+            AppEvent::RunCloudCommand { thread_id, text } => {
+                let request_handle = app_server.request_handle();
+                let app_event_tx = self.app_event_tx.clone();
+                tokio::spawn(async move {
+                    let result =
+                        crate::unieai_cloud::run(request_handle, thread_id.to_string(), text).await;
+                    app_event_tx.send(AppEvent::CloudCommandFinished { result });
+                });
+            }
+            AppEvent::CloudCommandFinished { result } => match result {
+                Ok(answer) => self
+                    .chat_widget
+                    .add_plain_history_lines(crate::unieai_cloud::history_lines(&answer)),
+                Err(err) => self.chat_widget.add_error_message(format!("/cloud: {err}")),
+            },
             AppEvent::StartRemoteControl => {
                 let request_handle = app_server.request_handle();
                 let app_event_tx = self.app_event_tx.clone();
