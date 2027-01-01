@@ -16,15 +16,23 @@
  * from ~4% to 12%), so this works on the drift itself: at `agent/pre-step`,
  * when the last `streak` steps of the turn each called a tool and showed the
  * user no text, a one-line reminder rides along with the next request. After
- * a reminder it waits another `streak` silent steps, and stops after
+ * a reminder it waits another `streak` silent steps (`laterStreak` once
+ * `earlyNudges` have been sent, so a turn of hundreds of steps keeps being
+ * reminded without paying for it every other step), and stops after
  * `maxNudges` in a turn, and not while unieai-loop-guard winds the turn down.
+ *
+ * A step that only continues after tool results carries no new messages, and
+ * that is the very step to remind on. Skipping those, as this did at first,
+ * left a 437-step turn with 8 reminders, the first at step 15, and visible
+ * text on 14% of its steps. Only a turn's first step may be left empty: there
+ * it means the turn has nothing to run.
  */
 import { pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-narrate";
 
-export const DEFAULTS = Object.freeze({ streak: 2, maxNudges: 8 });
+export const DEFAULTS = Object.freeze({ streak: 3, earlyNudges: 3, laterStreak: 8, maxNudges: 40 });
 
 const hasText = (content) => content.some((block) => block?.type === "text" && String(block.text ?? "").trim());
 const hasToolCall = (content) => content.some((block) => block?.type === "tool-call");
@@ -52,28 +60,31 @@ export const MESSAGE = (steps) =>
   [
     "<system-reminder>",
     `The user cannot see your thinking, and your last ${steps} tool calls went out with nothing they can read.`,
-    "Before your next tool call, write one short visible sentence: what you are about to do and why. Keep reasoning for the thinking itself. Do not mention this reminder.",
+    "Before your next tool call, write one visible sentence of at most 20 words: what you are about to do and why. No recap. Do not mention this reminder.",
     "</system-reminder>",
   ].join("\n");
 
 export function apply(ctx, rawConfig = {}) {
   const streak = positiveInt(rawConfig.streak, DEFAULTS.streak);
+  const earlyNudges = positiveInt(rawConfig.earlyNudges, DEFAULTS.earlyNudges);
+  const laterStreak = Math.max(streak, positiveInt(rawConfig.laterStreak, DEFAULTS.laterStreak));
   const maxNudges = positiveInt(rawConfig.maxNudges, DEFAULTS.maxNudges);
   const states = new WeakMap();
 
   ctx.on("agent/pre-step", async (payload, next) => {
     const decision = await next();
-    if (decision?.kind !== "enter" || decision.messages.length === 0) return decision;
-    const { agent, turn } = payload;
+    const { agent, turn, step } = payload;
+    if (decision?.kind !== "enter" || (step === 1 && decision.messages.length === 0)) return decision;
     let state = states.get(agent);
     if (!state || state.turn !== turn) {
       state = { turn, nudges: 0, silentAtNudge: 0 };
       states.set(agent, state);
     }
     const silent = silentToolSteps(agent.session, turn);
-    // A step with text resets the run; a reminder is due again after `streak` more silent steps.
+    // A step with text resets the run; a reminder is due again after `due` more silent steps.
     if (silent < state.silentAtNudge) state.silentAtNudge = 0;
-    if (silent < streak || silent - state.silentAtNudge < streak || state.nudges >= maxNudges) return decision;
+    const due = state.nudges < earlyNudges ? streak : laterStreak;
+    if (silent - state.silentAtNudge < due || state.nudges >= maxNudges) return decision;
     const loop = turnState(agent);
     if (loop?.turn === turn && windingDown(loop)) return decision;
     state.nudges += 1;

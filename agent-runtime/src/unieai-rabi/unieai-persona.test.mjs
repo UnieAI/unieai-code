@@ -118,6 +118,7 @@ test("every persona with a subagent tool says when to delegate, and the minimal 
     "Use subagent_fork only when the child truly needs this conversation's history",
     "needs no permission from the user",
     "carry out your brief directly instead of delegating it again",
+    "The user does not see what a subagent reports to you",
   ];
   for (const [name, text] of variants()) {
     if (name.startsWith("shell only")) {

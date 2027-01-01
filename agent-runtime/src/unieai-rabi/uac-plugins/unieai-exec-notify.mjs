@@ -31,7 +31,7 @@
  */
 import { formatOutput, renderResponse } from "./unieai-exec.mjs";
 import { backgroundSessions, onBackground } from "./unieai-exec-state.mjs";
-import { isLiveAgent, pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
+import { FULL_ANSWER, isLiveAgent, pluginNotice, positiveInt } from "./unieai-loop-common.mjs";
 import { turnState, windingDown } from "./unieai-loop-state.mjs";
 
 export const name = "unieai-exec-notify";
@@ -96,6 +96,7 @@ export const MESSAGES = Object.freeze({
       "You were about to finish while a command you started was still running. It has finished since:",
       ...texts,
       "Check this result before you answer. If it changes your conclusion (a failure, an error, a different number), fix that or say so; otherwise give your final answer.",
+      FULL_ANSWER,
       "</system-reminder>",
     ].join("\n"),
 });

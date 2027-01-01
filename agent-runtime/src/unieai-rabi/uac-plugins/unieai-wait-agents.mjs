@@ -251,6 +251,7 @@ function render(value) {
     if (child.status === "running") lines.push(`${who}: still running`);
     else lines.push(`${who}: finished (${child.stop_reason})${child.output ? `\n${child.output}` : ""}`);
   }
+  if (value.children.some((child) => child.status !== "running" && child.output)) lines.push("The user has not seen these results; state what matters from them yourself.");
   return lines.join("\n\n") || "No subagents to wait for.";
 }
 
