@@ -188,7 +188,7 @@ impl SlashCommand {
             SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
             SlashCommand::Context => "show what is using the context window",
             SlashCommand::RemoteControl => {
-                "watch, steer and approve this session from a phone or browser"
+                "watch, steer and approve this session from a phone or browser (preview)"
             }
             SlashCommand::Recap => "summarize the current conversation now",
             SlashCommand::Review => "review my current changes and find issues",

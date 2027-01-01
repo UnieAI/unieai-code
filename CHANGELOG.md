@@ -33,6 +33,15 @@ it says how far. Upstream's own changes are listed on the
 "uac" is the UnieAI agent engine (unieai-agent-core, on rabi-harness),
 the default since 0.0.28; "codex" is the original engine. Switch with `/engine`.
 
+## Unreleased
+
+### Improved
+
+- **Remote Control is listed as a preview, with its current status.** UnieAI Code's side is
+  ready; Rabi (rabi.unieai.com) has not opened its relay yet, and `/remote-control` and
+  `unieai remote-control` say so in plain words. A relay you host works today with
+  `unieai remote-control start --relay <URL>`.
+
 ## 0.0.51 — 2027-01-01
 
 ### Improved

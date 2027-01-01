@@ -306,10 +306,10 @@ test("a relay that is not turned on or cannot be reached is explained at once, a
   try {
     writeFileSync(join(home, "unieai.json"), JSON.stringify({ access_token: "at", studio_url: "https://studio.example" }));
     for (const [answer, ...expected] of [
-      [json(404, "feature_disabled"), /not turned on at rabi\.unieai\.com yet/, /還沒開通遠端控制/],
-      [json(503, "relay_unavailable"), /its relay is not set up yet/, /中繼還沒設定完成/],
-      [json(500, "internal"), /could not connect .* \(internal\)/, /無法連上遠端控制中繼/],
-      [offline, /could not connect .*ECONNREFUSED/, /請確認網路/],
+      [json(404, "feature_disabled"), /Rabi \(rabi\.unieai\.com\) has not opened its side yet/, /--relay <URL>/],
+      [json(503, "relay_unavailable"), /its relay is not set up yet/, /administrator to finish the setup/],
+      [json(500, "internal"), /could not connect .* \(internal\)/, /Check the network/],
+      [offline, /could not connect .*ECONNREFUSED/, /Check the network/],
     ]) {
       let calls = 0;
       const bridge = createRemoteBridge({ handlers: {}, codexHome: home, fetch: (...args) => { calls += 1; return answer(...args); }, env: {} });
@@ -375,7 +375,7 @@ test("a relay that answers 404 to register fails start at once, saying where the
     assert.equal(bridge.status().running, false);
 
     const custom = createRemoteBridge({ handlers: {}, codexHome: home, fetch: fetch404, env: {} });
-    await assert.rejects(custom.start({ relayUrl: "https://relay.example/api/remote" }), /relay\.example.*check the relay URL/);
+    await assert.rejects(custom.start({ relayUrl: "https://relay.example/api/remote" }), /relay\.example.*Check the relay URL/);
     assert.notEqual(DEFAULT_RELAY_URL, "https://relay.example/api/remote");
     await bridge.close?.();
     await custom.close?.();

@@ -182,9 +182,7 @@ enum Subcommand {
     /// [experimental] Run the app server or related tooling.
     AppServer(AppServerCommand),
 
-    /// Watch, steer and approve sessions from a phone or browser (uac engine).
-    // Hidden until UnieAI's hosted relay is live; it works with `--relay`.
-    #[clap(hide = true)]
+    /// [preview] Watch, steer and approve sessions from a phone or browser (Rabi Harness).
     RemoteControl(RemoteControlCommand),
 
     /// Launch the Desktop app (opens the app installer if missing).

@@ -218,6 +218,21 @@ UnieAI's own slash commands in the TUI (alongside the usual `/model`, `/permissi
 | `/peers` / `/peer` | Browse or message other UnieAI Code sessions on this machine |
 | Esc Esc | Rewind to an earlier message; on Rabi Harness, optionally restore the files too |
 
+### Remote Control (preview)
+
+Watch, steer and approve a running session from a phone or browser: `/remote-control` in the
+TUI, or `unieai remote-control` in a shell.
+
+| Part | Status |
+|---|---|
+| UnieAI Code | Ready: pairing by link or QR code, reconnect after an outage, keeps running when the terminal closes, device list and revoke |
+| Rabi (`rabi.unieai.com`) | **Not open yet.** The command says so and stops; nothing on your computer needs fixing |
+| A relay you host | Works today: `unieai remote-control start --relay <URL>` |
+
+Known limits: it needs the Rabi Harness engine, your computer has to stay on and online, and
+replies appear a block at a time rather than word by word. Traffic is end-to-end encrypted; the
+relay sees only ciphertext.
+
 ## Configuration
 
 CLI config lives in `~/.unieai/config.toml` (approval policy, sandbox, models, MCP
