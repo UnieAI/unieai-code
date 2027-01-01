@@ -667,7 +667,8 @@ async fn session_only_astra_picker_shows_stars_only_on_an_untouched_task() -> Re
     app.local_settings.tui.effects.starfield = true;
     app.local_settings.tui.disable_paste_burst = Some(true);
     let config_path = app.config.codex_home.join("config.toml");
-    let defaults = "model = 'gpt-5.5'\nmodel_reasoning_effort = 'medium'\n";
+    let defaults =
+        "model_provider = 'openai'\nmodel = 'gpt-5.5'\nmodel_reasoning_effort = 'medium'\n";
     std::fs::write(&config_path, defaults)?;
     let mut server = start_config_write_test_app_server(&app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;

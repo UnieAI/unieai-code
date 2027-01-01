@@ -493,6 +493,12 @@ impl ChatWidget {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn enable_feedback_command_for_tests(&mut self) {
+        self.config.feedback_webhook_url = Some("https://feedback.unieai.test/hook".to_string());
+        self.sync_coming_soon_context();
+    }
+
     pub(super) fn sync_coming_soon_context(&mut self) {
         self.bottom_pane
             .set_coming_soon_context(self.coming_soon_context());

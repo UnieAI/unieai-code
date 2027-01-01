@@ -14,6 +14,7 @@ use serde_json::json;
 #[tokio::test]
 async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre::Result<()> {
     let home = tempfile::tempdir()?;
+    crate::test_support::pin_openai_provider(home.path());
     let config = crate::legacy_core::config::ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .build()

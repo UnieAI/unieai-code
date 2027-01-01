@@ -481,6 +481,14 @@ async fn open_mesh_state_db(
     config: &Config,
     app_server_target: &AppServerTarget,
 ) -> Option<codex_rollout::StateDbHandle> {
+    // With the mesh turned off there is nothing to read: leave the database to
+    // the app server alone.
+    if !config
+        .features
+        .enabled(codex_features::Feature::SessionMesh)
+    {
+        return None;
+    }
     if let AppServerTarget::LocalDaemon {
         endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
         ..

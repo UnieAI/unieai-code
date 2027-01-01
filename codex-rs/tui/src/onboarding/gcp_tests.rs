@@ -14,7 +14,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 #[tokio::test]
-async fn gcp_menu_gating_and_setup_flow() {
+async fn gcp_gating_and_setup_flow() {
     let (mut widget, home) = super::tests::widget_forced_chatgpt().await;
     widget.auth_config.forced_login_method = None;
     widget.handle_sign_in_option(SignInOption::Gcp);
@@ -34,65 +34,19 @@ async fn gcp_menu_gating_and_setup_flow() {
             .unwrap();
         insta::assert_snapshot!(name, terminal.backend().to_string());
     };
-    snapshot(
-        &widget,
-        "sign_in_menu_short_without_cloud_wizards",
-        Rect::new(0, 0, 76, 8),
-    );
-
+    // This fork's sign-in menu does not list Google Cloud, so the flow starts
+    // from the option itself.
     let press = |key| KeyEvent::new(key, KeyModifiers::NONE);
-    widget.gcp_setup_enabled = Feature::GcpSetupWizard.default_enabled();
-    widget.handle_key_event(press(KeyCode::Char('3')));
-    assert_eq!(
-        widget.displayed_sign_in_options(),
-        vec![SignInOption::ApiKey, SignInOption::Gcp]
-    );
-    widget.bedrock_setup_enabled = true;
-    widget.handle_key_event(KeyEvent::new_with_kind(
-        KeyCode::Char('3'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ));
-    assert_eq!(widget.highlighted_mode, SignInOption::ApiKey);
-    assert!(matches!(
-        *widget.sign_in_state.read().unwrap(),
-        SignInState::PickMode
-    ));
-    snapshot(&widget, "gcp_sign_in_menu", Rect::new(0, 0, 76, 21));
-    widget.handle_key_event(press(KeyCode::Up));
-    snapshot(&widget, "gcp_sign_in_menu_short", Rect::new(0, 0, 76, 8));
-    widget.handle_key_event(press(KeyCode::Esc));
-    assert_eq!(widget.highlighted_mode, SignInOption::OtherMethods);
     let area = Rect::new(0, 0, 76, 12);
-
+    widget.gcp_setup_enabled = Feature::GcpSetupWizard.default_enabled();
     widget.auth_config.forced_login_method = Some(ForcedLoginMethod::Chatgpt);
-    assert_eq!(
-        widget.displayed_sign_in_options(),
-        vec![SignInOption::ChatGpt, SignInOption::DeviceCode]
-    );
     widget.handle_sign_in_option(SignInOption::Gcp);
     assert!(matches!(
         &*widget.sign_in_state.read().unwrap(),
         SignInState::PickMode
     ));
     widget.auth_config.forced_login_method = None;
-
-    *widget.sign_in_state.write().unwrap() =
-        SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::pending("login".into()));
-    widget.handle_key_event(press(KeyCode::Char('3')));
-    assert!(matches!(
-        &*widget.sign_in_state.read().unwrap(),
-        SignInState::ChatGptDeviceCode(_)
-    ));
-    widget.cancel_active_attempt();
-
-    widget.handle_key_event(press(KeyCode::Char('3')));
-    widget.handle_key_event(press(KeyCode::Char('1')));
-    widget.handle_key_event(press(KeyCode::Esc));
-    assert_eq!(widget.highlighted_mode, SignInOption::ApiKey);
-    widget.handle_key_event(press(KeyCode::Char('3')));
-    widget.handle_key_event(press(KeyCode::Esc));
-    assert_eq!(widget.highlighted_mode, SignInOption::Gcp);
+    widget.highlighted_mode = SignInOption::Gcp;
     widget.handle_key_event(press(KeyCode::Enter));
     assert!(widget.is_text_entry_active());
     assert!(widget.should_suppress_printable_quit());

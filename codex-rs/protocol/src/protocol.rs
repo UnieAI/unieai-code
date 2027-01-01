@@ -165,8 +165,10 @@ const LEGACY_USER_MESSAGE_BEGINS: [&str; 2] =
 pub fn strip_user_message_prefix(text: &str) -> &str {
     std::iter::once(USER_MESSAGE_BEGIN)
         .chain(LEGACY_USER_MESSAGE_BEGINS)
-        .filter_map(|marker| text.rfind(marker).map(|idx| idx + marker.len()))
-        .max()
+        // The first heading is ours; a later one is part of the user's words.
+        .filter_map(|marker| text.find(marker).map(|idx| (idx, idx + marker.len())))
+        .min()
+        .map(|(_, start)| start)
         .map_or(text, |start| &text[start..])
         .trim()
 }
@@ -5271,9 +5273,9 @@ mod tests {
         }
         assert_eq!(
             strip_user_message_prefix(
-                "## My request for UnieAI:\nold\n## My request for UnieAI Code:\nnew"
+                "## My request for UnieAI:\nfix it\n## My request for UnieAI Code:\nliteral"
             ),
-            "new"
+            "fix it\n## My request for UnieAI Code:\nliteral"
         );
         assert_eq!(strip_user_message_prefix("  plain  "), "plain");
     }

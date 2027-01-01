@@ -21,6 +21,11 @@ pub(crate) enum KeyEventAction {
 }
 
 impl ChatWidget {
+    #[cfg(test)]
+    pub(crate) fn open_shortcut_guide_for_tests(&mut self) {
+        self.bottom_pane.open_shortcut_guide_for_tests();
+    }
+
     pub(crate) fn current_patch_approval(&self) -> Option<(ThreadId, &str)> {
         let patch = self.bottom_pane.current_patch_approval()?;
         Some((patch.thread_id, &patch.id))

@@ -2459,6 +2459,16 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    /// Opens upstream's shortcut guide. `?` opens the which-key panel in this
+    /// fork, so the guide's own tests reach it through the composer.
+    #[cfg(test)]
+    pub(crate) fn open_shortcut_guide_for_tests(&mut self) {
+        self.composer.handle_key_event(KeyEvent::new(
+            crossterm::event::KeyCode::Char('?'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+    }
+
     /// Open the `?` which-key overlay listing the bindings reachable from the
     /// plain composer, grouped and paged, built from the resolved keymap.
     pub(crate) fn open_which_key(&mut self) {

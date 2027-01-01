@@ -19,6 +19,7 @@ use wiremock::matchers::query_param_is_missing;
 #[tokio::test]
 async fn primary_room_checks_membership_and_confirms_delivery() -> Result<()> {
     let home = tempfile::tempdir()?;
+    crate::test_support::pin_openai_provider(home.path());
     let mut config = core_test_support::load_default_config_for_test(&home).await;
     let http = MockServer::start().await;
     config.chatgpt_base_url = http.uri();
@@ -203,6 +204,7 @@ async fn primary_room_checks_membership_and_confirms_delivery() -> Result<()> {
 #[tokio::test]
 async fn a_different_login_without_user_claims_cannot_reuse_a_room() -> Result<()> {
     let home = tempfile::tempdir()?;
+    crate::test_support::pin_openai_provider(home.path());
     let config = core_test_support::load_default_config_for_test(&home).await;
     let login = |fixture: ChatGptAuthFixture| {
         write_chatgpt_auth(
@@ -336,6 +338,7 @@ fn viewer_login(account: &str, membership: Option<&str>) -> ChatGptAuthFixture {
 #[tokio::test]
 async fn primary_dot_requires_the_selected_account_viewer() -> Result<()> {
     let home = tempfile::tempdir()?;
+    crate::test_support::pin_openai_provider(home.path());
     let mut config = core_test_support::load_default_config_for_test(&home).await;
     let http = MockServer::start().await;
     config.chatgpt_base_url = http.uri();
@@ -450,6 +453,7 @@ async fn primary_dot_requires_the_selected_account_viewer() -> Result<()> {
 #[tokio::test]
 async fn rotated_dot_membership_matters_only_in_workspaces() -> Result<()> {
     let home = tempfile::tempdir()?;
+    crate::test_support::pin_openai_provider(home.path());
     let mut config = core_test_support::load_default_config_for_test(&home).await;
     let http = MockServer::start().await;
     config.chatgpt_base_url = http.uri();

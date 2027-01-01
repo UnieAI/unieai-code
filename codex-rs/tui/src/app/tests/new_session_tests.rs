@@ -624,7 +624,7 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             .join("\n");
         insta::allow_duplicates! {
             insta::assert_snapshot!(normalize_snapshot_paths(history).trim(), @"
-            >_ OpenAI Codex (v0.0.0)
+            >_ UnieAI Code (v0.0.22-dev-uc0.5.0-ac0.4.0)
                  /tmp/project
             ");
         }
@@ -646,7 +646,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
     std::fs::write(
         app.config.codex_home.join("config.toml"),
         format!(
-            "cli_auth_credentials_store = 'file'\nchatgpt_base_url = {:?}\n",
+            "model_provider = 'openai'\ncli_auth_credentials_store = 'file'\nchatgpt_base_url = {:?}\n",
             backend.uri()
         ),
     )?;
@@ -964,6 +964,7 @@ async fn new_session_preserves_vim_line_yank() -> Result<()> {
     let home = tempdir()?;
     app.config.codex_home = home.path().to_path_buf().abs();
     app.config.sqlite = SqliteConfig::new_for_testing(home.path().abs());
+    crate::test_support::pin_openai_provider(home.path());
     app.chat_widget.toggle_vim_mode_and_notify();
     app.chat_widget.insert_str("saved line");
     for code in [KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('d')] {
@@ -1105,11 +1106,11 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let server_home = tempdir()?;
         let client_home = tempdir()?;
         let reviewer_settings = if explicit == "shadowed_overview" {
-            "sandbox_mode = 'read-only'\napprovals_reviewer = 'user'"
+            "model_provider = 'openai'\nsandbox_mode = 'read-only'\napprovals_reviewer = 'user'"
         } else if explicit == "other_provider" {
             "model_provider = 'ollama'"
         } else {
-            "approvals_reviewer = 'user'"
+            "model_provider = 'openai'\napprovals_reviewer = 'user'"
         };
         std::fs::write(
             server_home.path().join("work.config.toml"),
@@ -1119,7 +1120,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         )?;
         std::fs::write(
             client_home.path().join("config.toml"),
-            "default_permissions = ':workspace'\nmodel = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\nfeatures.terminal_visualization_instructions = true\ndeveloper_instructions = 'client instructions'\n",
+            "model_provider = 'openai'\ndefault_permissions = ':workspace'\nmodel = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\nfeatures.terminal_visualization_instructions = true\ndeveloper_instructions = 'client instructions'\n",
         )?;
         if let Some(effort) = managed_effort {
             let effort = if effort.is_empty() {
@@ -1642,6 +1643,7 @@ async fn replacement_failure_keeps_current_task_and_restores_input() -> Result<(
         let home = tempdir()?;
         app.config.codex_home = home.path().to_path_buf().abs();
         app.config.sqlite = SqliteConfig::new_for_testing(home.path().abs());
+        crate::test_support::pin_openai_provider(home.path());
         let current = ThreadId::new();
         app.enqueue_primary_thread_session(
             test_thread_session(current, app.config.cwd.to_path_buf()),
@@ -2098,7 +2100,10 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         .lines()
         .find_map(|row| row.split_once("◌ Opening…"))
         .expect("opening task row");
-    insta::assert_snapshot!(opening_task.trim(), @"› ○ Untitled task");
+    // Several tests share this helper; `cargo test` runs them in one process.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(opening_task.trim(), @"› ○ Untitled task");
+    }
     let source_approval =
         exec_approval_request(current, "running", "command", /*approval_id*/ None);
     let mut resolved_approval =
@@ -2253,7 +2258,10 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
             .find(|line| line.contains("destination draft"))
             .expect("destination composer is visible")
             .trim();
-        insta::assert_snapshot!(composer, @"› destination draft");
+        // Several tests share this helper; `cargo test` runs them in one process.
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(composer, @"› destination draft");
+        }
         app.resume_backend_session(
             &mut tui,
             &mut backends,
@@ -2824,7 +2832,7 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
         app.config.sqlite = SqliteConfig::new_for_testing(home.path().abs());
         std::fs::write(
             home.path().join("config.toml"),
-            "model = \"configured-model\"\ndeveloper_instructions = 'server instructions'\nfeatures.terminal_visualization_instructions = true\n",
+            "model_provider = \"openai\"\nmodel = \"configured-model\"\ndeveloper_instructions = 'server instructions'\nfeatures.terminal_visualization_instructions = true\n",
         )?;
         app.enqueue_primary_thread_session(
             ThreadSessionState {
@@ -3147,7 +3155,7 @@ async fn provider_continuation_starts_current_provider_and_drafts_saved_referenc
         app.config.sqlite = SqliteConfig::new_for_testing(home.path().abs());
         std::fs::write(
             home.path().join("config.toml"),
-            "model = 'current-model'\n[tui]\nresume_cwd = 'current'\n",
+            "model_provider = 'openai'\nmodel = 'current-model'\n[tui]\nresume_cwd = 'current'\n",
         )?;
         crate::legacy_core::config::set_project_trust_level(
             home.path(),

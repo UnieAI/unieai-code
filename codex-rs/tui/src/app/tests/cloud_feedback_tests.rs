@@ -54,6 +54,8 @@ async fn cloud_feedback_shares_only_the_consented_threads_history() -> Result<()
         crate::ThreadParamsMode::Cloud,
     );
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    // `/feedback` is hidden here until a destination is configured.
+    app.chat_widget.enable_feedback_command_for_tests();
     let id = ThreadId::from_string("019b0000-0000-7000-8000-000000000001")?;
     app.bind_test_backend(server.backend_id());
     app.app_server_target = AppServerTarget::Cloud;
@@ -110,7 +112,7 @@ async fn cloud_feedback_shares_only_the_consented_threads_history() -> Result<()
         params.feedback,
         FeedbackParams {
             classification: "bug".into(),
-            rating: None,
+            rating: Some("down".into()),
             reason: Some("Broken menu".into()),
             thread_id: Some(id.to_string()),
             include_logs: true,

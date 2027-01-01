@@ -7,7 +7,6 @@ use crate::backend_id::BackendId;
 use crate::resume_picker::SessionSelection;
 use crate::resume_picker::SessionTarget;
 use codex_protocol::ThreadId;
-use core_test_support::load_default_config_for_test;
 use core_test_support::responses::WebSocketTestServer;
 use core_test_support::responses::start_websocket_server;
 use pretty_assertions::assert_eq;
@@ -103,7 +102,11 @@ async fn selecting_openai_skips_gateway_sign_in() -> color_eyre::Result<()> {
     .await?;
     session.model_provider_override = Some("openai".into());
     let home = tempfile::tempdir()?;
-    let config = load_default_config_for_test(&home).await;
+    // No provider may look explicitly chosen; the shared test config selects one.
+    let config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
     let prompt = super::start_if_needed(
         &mut session,
         &SessionSelection::StartFresh,
@@ -175,7 +178,11 @@ async fn resuming_a_running_thread_signs_in_to_its_saved_gateway() -> color_eyre
         cwd: None,
         history_mode: None,
     });
-    let config = load_default_config_for_test(&home).await;
+    // No provider may look explicitly chosen; the shared test config selects one.
+    let config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
     let prompt =
         super::start_if_needed(&mut session, &resume, &config, std::future::ready(true)).await?;
     assert!(prompt.is_some());
@@ -195,7 +202,11 @@ async fn start_at_startup(
     session: &mut AppServerSession,
 ) -> color_eyre::Result<Option<codex_app_server_protocol::GatewayOAuthPrompt>> {
     let home = tempfile::tempdir()?;
-    let config = load_default_config_for_test(&home).await;
+    // No provider may look explicitly chosen; the shared test config selects one.
+    let config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
     Ok(super::start_if_needed(
         session,
         &SessionSelection::StartFresh,

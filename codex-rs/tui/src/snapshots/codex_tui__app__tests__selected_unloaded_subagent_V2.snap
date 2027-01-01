@@ -8,5 +8,5 @@ expression: "format!(\"{composer}\\n\\n{exit}\")"
   ← for agents · ? for shortcuts
 
 To continue this session, run:
-  codex resume ROOT_ID
-Or run codex resume --all and select Review changes.
+  unieai resume ROOT_ID
+Or run unieai resume --all and select Review changes.
