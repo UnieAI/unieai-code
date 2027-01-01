@@ -395,6 +395,7 @@ impl ChatWidget {
             || self.input_queue.recovered_queue
             || self.input_queue.recovered_answers
             || self.input_queue.has_unconfirmed_messages()
+            || self.input_queue.steer_handoff_until.is_some()
         {
             return false;
         }

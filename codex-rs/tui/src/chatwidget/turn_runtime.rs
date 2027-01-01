@@ -107,6 +107,7 @@ impl ChatWidget {
                 self.accepted_reasoning_effort() == Some(ReasoningEffortConfig::Persistent);
         }
         self.input_queue.user_turn_pending_start = false;
+        self.input_queue.steer_handoff_until = None;
         self.reset_safety_buffering_for_turn_start();
         self.turn_lifecycle.start(Instant::now());
         self.transcript.reset_turn_flags();
@@ -199,7 +200,9 @@ impl ChatWidget {
             self.request_status_line_branch_refresh();
             self.request_status_line_git_summary_refresh();
             self.refresh_thread_usage_after_turn();
-            self.restore_undelivered_steers_after_turn();
+            if !self.hold_steers_for_follow_up_turn() {
+                self.restore_undelivered_steers_after_turn();
+            }
             self.maybe_poll_unieai_usage();
         }
         // Mark task stopped and request redraw now that all content is in history.

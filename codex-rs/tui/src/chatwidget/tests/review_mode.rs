@@ -870,6 +870,57 @@ async fn manual_interrupt_restores_pending_steers_to_composer() {
     );
 }
 
+/// A running turn with one unacknowledged steer and one Tab-queued message, on
+/// an engine that gives leftover steers a turn of their own.
+async fn steer_left_over_at_turn_end() -> (ChatWidget, tokio::sync::mpsc::UnboundedReceiver<Op>) {
+    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.input_queue.steers_continue_for_tests = true;
+    handle_turn_started(&mut chat, "turn-1");
+    for (text, key) in [("steer", KeyCode::Enter), ("queued", KeyCode::Tab)] {
+        chat.bottom_pane
+            .set_composer_text(text.to_string(), Vec::new(), Vec::new());
+        chat.handle_key_event(KeyEvent::new(key, KeyModifiers::NONE));
+    }
+    assert!(matches!(next_submit_op(&mut op_rx), Op::UserTurn { .. }));
+    chat.input_queue.pending_steers[0].admitted_turn_id = Some("turn-1".into());
+    handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+    assert_no_submit_op(&mut op_rx);
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
+    assert_eq!(chat.queued_user_message_texts(), vec!["queued"]);
+    (chat, op_rx)
+}
+
+#[tokio::test]
+async fn leftover_steer_runs_in_the_next_turn_before_the_tab_queue() {
+    let (mut chat, mut op_rx) = steer_left_over_at_turn_end().await;
+
+    handle_turn_started(&mut chat, "turn-2");
+    chat.finish_expired_steer_handoff(Instant::now() + Duration::from_secs(/*secs*/ 60));
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+    chat.input_queue.pending_steers.clear(); // The receipt of its user message.
+    assert_no_submit_op(&mut op_rx);
+
+    handle_turn_completed(&mut chat, "turn-2", /*duration_ms*/ None);
+    assert!(matches!(next_submit_op(&mut op_rx), Op::UserTurn { .. }));
+    assert!(chat.queued_user_message_texts().is_empty());
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+}
+
+#[tokio::test]
+async fn leftover_steer_returns_when_no_turn_follows() {
+    let (mut chat, mut op_rx) = steer_left_over_at_turn_end().await;
+
+    chat.finish_expired_steer_handoff(Instant::now());
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
+    chat.finish_expired_steer_handoff(Instant::now() + Duration::from_secs(/*secs*/ 60));
+    assert!(chat.input_queue.pending_steers.is_empty());
+    assert_eq!(chat.bottom_pane.composer_text(), "steer");
+    assert!(matches!(next_submit_op(&mut op_rx), Op::UserTurn { .. }));
+    assert!(chat.queued_user_message_texts().is_empty());
+}
+
 #[tokio::test]
 async fn turn_end_returns_only_the_undelivered_steer_and_sends_the_tab_queue() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
